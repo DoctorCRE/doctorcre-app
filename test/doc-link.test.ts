@@ -44,3 +44,8 @@ test("a ready Mac still shows that a queued turn is waiting for a free slot", ()
     "Doc is waiting for a free slot on your Mac.",
   );
 });
+
+test("Doc displays the plan reset in local time", () => {
+  const reset = new Date(2026, 0, 1, 4, 40).toISOString();
+  assert.equal(waitingMessage(null, "doc_plan_limit", "codex", reset), "Doc is paused until 4:40 AM.");
+});

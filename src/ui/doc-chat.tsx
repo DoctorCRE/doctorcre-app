@@ -4,7 +4,17 @@ import { createRoot } from "react-dom/client";
 import { z } from "zod";
 import { centralToday } from "./central-time";
 import { docQuestionDraft } from "./device-text";
-import { type DocLink, docLinkMessage, docLinkMessages, readDocLinkStatus, waitingMessage } from "./doc-link";
+import {
+  type DocLink,
+  docChoices,
+  docLinkMessage,
+  docLinkMessages,
+  docProvider,
+  providerNames,
+  readDocLinkStatus,
+  waitingMessage,
+} from "./doc-link";
+import { DocModelPicker } from "./doc-model-picker";
 import { submitOnEnter } from "./keyboard-input";
 import { refreshWhileVisible } from "./visible-refresh";
 
@@ -89,17 +99,21 @@ const chatTurn = z
     waiting_reason: z.string().nullable(),
     waiting_reason_code: z.string().nullish(),
     backend: z.unknown().optional(),
+    waiting_provider: docProvider.nullish(),
+    waiting_resets_at: z.string().nullish(),
   })
   .transform((turn) => ({
     ...turn,
     waiting_reason: waitingMessage(
       turn.waiting_reason,
       turn.waiting_reason_code,
-      turn.backend === "claude" || turn.backend === "codex" ? turn.backend : null,
+      turn.waiting_provider ?? docProvider.safeParse(turn.backend).data ?? null,
+      turn.waiting_resets_at,
     ),
   }));
 const conversationList = z.object({ conversations: z.array(conversation), next_before: z.guid().nullable() });
 const conversationDetail = z.object({ conversation, turns: z.array(chatTurn) });
+const savedModelChoice = z.object({ choice: docChoices });
 const sendResponse = z.object({ conversation_id: z.guid(), turn: chatTurn });
 
 type Conversation = z.infer<typeof conversation>;
@@ -481,11 +495,11 @@ function TurnStatus({
 }
 
 function MacStatus({ status: link }: { status: DocLink }) {
-  const { status, backend } = link;
+  const { status, backend, resetsAt } = link;
   return (
     <p className="doc-chat__mac" data-ready={status === "ready" || undefined}>
       <span>
-        {docLinkMessage(status, backend)}
+        {docLinkMessage(status, backend, resetsAt)}
         {status === "not_set_up" && (
           <>
             {" "}
@@ -775,6 +789,8 @@ function DocChat() {
   const privateDraft = useRef<((field: DraftField, id: string | null) => TextDraft) | null>(null);
   const [pickedRecord, setPickedRecord] = useState<PickerRecord | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const modelPickerButton = useRef<HTMLButtonElement>(null);
   const [pendingAsk, setPendingAsk] = useState<Ask | null>(null);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -798,7 +814,13 @@ function DocChat() {
   const waitingTurnId = waiting ? latest.id : undefined;
   const now = useNow(waiting && !latest.waiting_reason);
   const getWaitingReason = useEffectEvent(() => latest?.waiting_reason);
-  const [macStatus, setMacStatus] = useState<DocLink | null>(null);
+  const [macStatus, setMacStatus] = useState<DocLink | null>();
+  const modelPicker = macStatus?.picker;
+  const firstChoice = modelPicker?.choice.first;
+  const firstReport = modelPicker?.providers.find(({ provider }) => provider === firstChoice?.provider);
+  const chosenModel = firstReport?.models.find(({ id }) => id === firstChoice?.model);
+  const codexOnly = modelPicker?.providers.length === 1 && modelPicker.providers[0]?.provider === "codex";
+  const needsModel = codexOnly && !firstReport && modelPicker.choice.second?.provider !== "codex";
   // The Mac can come on, sign out or hit its plan limit while a question waits, so its status is read again when the latest question changes. A replayed ask keeps its state but gets a new id.
   const macCheck = ready && `${latest?.id}:${latest?.state}:${latest?.waiting_reason}`;
   const retry =
@@ -822,6 +844,8 @@ function DocChat() {
     ready &&
     !busy &&
     !waiting &&
+    macStatus !== undefined &&
+    !needsModel &&
     !reviewReason &&
     status !== "loadFailed" &&
     !pendingAsk &&
@@ -908,6 +932,8 @@ function DocChat() {
       setPendingAsk(null);
       setPickedRecord(null);
       setPickerOpen(false);
+      setModelPickerOpen(false);
+      setMacStatus(null);
       setDraftSendConflict(undefined);
       setReady(false);
       setBusy(false);
@@ -991,7 +1017,7 @@ function DocChat() {
     void sessionModule()
       .then(({ sessionFetch }) => readDocLinkStatus(sessionFetch, controller.signal))
       .then((status) => {
-        if (!controller.signal.aborted) setMacStatus(status);
+        if (!controller.signal.aborted && !retired.current) setMacStatus(status);
       });
     return () => controller.abort();
   }, [macCheck]);
@@ -1238,6 +1264,13 @@ function DocChat() {
               {turns.map((turn) => {
                 const suggestion = turn.state === "answered" && turn.answer?.kind === "answer" && turn.answer.proposal;
                 const storage = ready && privateDraft.current?.("doc-proposal", turn.id);
+                const provider = docProvider.safeParse(turn.answered_by).data;
+                const credited =
+                  turn.answered_by === "backup"
+                    ? "backup"
+                    : provider && provider !== "claude"
+                      ? providerNames[provider]
+                      : null;
                 return (
                   <li key={turn.id}>
                     <p className="doc-chat__question">{turn.question}</p>
@@ -1245,8 +1278,8 @@ function DocChat() {
                       <>
                         <p className="doc-chat__reply">{turn.answer.text}</p>
                         <Sources sources={turn.answer.sources} matches={turn.answer.kind === "clarification"} />
-                        {turn.state === "answered" && turn.answered_by === "backup" && (
-                          <small className="doc-chat__note">Answered by backup</small>
+                        {turn.state === "answered" && credited && (
+                          <small className="doc-chat__note">Answered by {credited}</small>
                         )}
                       </>
                     ) : (
@@ -1363,6 +1396,19 @@ function DocChat() {
                   <Icon path={icons.at} />
                 </button>
               )}
+              {ready && modelPicker && (
+                <button
+                  className="btn doc-chat__model-trigger"
+                  ref={modelPickerButton}
+                  type="button"
+                  aria-label="Choose Doc model"
+                  aria-haspopup="dialog"
+                  onClick={() => setModelPickerOpen(true)}
+                >
+                  {chosenModel?.label ??
+                    (firstChoice && firstReport ? providerNames[firstChoice.provider] : "Choose model")}
+                </button>
+              )}
               {showCount && (
                 <small id="docQuestionLength" data-over={questionLength > questionLimit || undefined}>
                   {questionLength.toLocaleString("en-US")} / {questionLimit.toLocaleString("en-US")}
@@ -1373,7 +1419,23 @@ function DocChat() {
               </button>
             </div>
           </form>
-          {ready && macStatus && <MacStatus status={macStatus} />}
+          {ready && needsModel && <p className="doc-chat__mac">Choose Codex before asking Doc.</p>}
+          {ready && macStatus && !needsModel && <MacStatus status={macStatus} />}
+          {ready && modelPickerOpen && modelPicker && (
+            <DocModelPicker
+              picker={modelPicker}
+              onClose={() => {
+                setModelPickerOpen(false);
+                modelPickerButton.current?.focus();
+              }}
+              onSave={async (choices, key) => {
+                const { choice } = await docFetch("/link/choice", savedModelChoice, {
+                  body: { idempotency_key: key, ...choices },
+                });
+                setMacStatus((link) => (link?.picker ? { ...link, picker: { ...link.picker, choice } } : link));
+              }}
+            />
+          )}
           {pickerOpen && (
             <DocRecordPicker
               onClose={() => setPickerOpen(false)}

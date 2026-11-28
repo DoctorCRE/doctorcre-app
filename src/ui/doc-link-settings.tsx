@@ -100,7 +100,7 @@ function DocLinkSettings({ request }: { request: DocLinkRequest }) {
       </div>
       <p role="status">
         {status
-          ? docLinkMessage(status.status, status.backend)
+          ? docLinkMessage(status.status, status.backend, status.resetsAt)
           : busy
             ? "Checking Doc status…"
             : "Couldn't load Doc status."}
