@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
+import { expect } from "@playwright/test";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
 import { chromium } from "./browser-harness.mjs";
@@ -132,6 +133,20 @@ for (const [partner, width, height] of [
     }
   });
 }
+
+test("closing the definition while offline focuses the board's Refresh button", async (t) => {
+  const { page } = await openBoard(t, "joe", { width: 1280, height: 640 });
+  await page.getByRole("button", { name: "What counts?" }).click();
+  const dialog = page.getByRole("dialog", { name: "Open deals" });
+  await dialog.getByText(definition.definition, { exact: true }).waitFor();
+
+  await page.context().setOffline(true);
+  await page.locator("#openDealsDefinitionOpen").waitFor({ state: "hidden" });
+  await page.keyboard.press("Escape");
+
+  await dialog.waitFor({ state: "hidden" });
+  await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeFocused({ timeout: 3000 });
+});
 
 for (const [status, message] of [
   [503, "The Open deals definition is unavailable."],

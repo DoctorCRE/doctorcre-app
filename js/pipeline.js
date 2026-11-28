@@ -2927,7 +2927,8 @@ function wireOpenDealsDefinition() {
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
     read.invalidate();
-    open.focus();
+    const target = open.checkVisibility() ? open : $('retryRead');
+    target.focus();
   });
 }
 
