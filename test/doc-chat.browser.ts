@@ -2607,3 +2607,103 @@ test("One sidebar read refreshes working chats from different pages", async (t) 
     `/api/engine/doc/conversations?ids=${encodeURIComponent([first.id, second.id].join(","))}`,
   ]);
 });
+
+for (const [width, height, hasTouch] of [
+  [1280, 640, false],
+  [390, 844, true],
+] as const) {
+  test(`Ask Doc saves the model choice and credits the answer at ${width}px`, async (t) => {
+    const first = { provider: "codex", model: "example-codex", effort: "high" };
+    const second = hasTouch ? null : { provider: "claude", model: null, effort: null };
+    let choice: { first: object; second: object | null } = {
+      first: { provider: "claude", model: null, effort: null },
+      second: null,
+    };
+    const source = {
+      ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000004" },
+      label: "Example deal",
+      href: "/deals/00000000-0000-4000-8000-000000000004",
+    };
+    const saved: unknown[] = [];
+    const { page, origin } = await docChatFixture(
+      t,
+      async (request) => {
+        switch (new URL(request.url).pathname) {
+          case "/api/engine/doc/link":
+            return Response.json({
+              status: hasTouch && saved.length === 0 ? "signed_out" : "ready",
+              backend: "codex",
+              choice,
+              providers: [
+                {
+                  provider: "codex",
+                  readiness: "ready",
+                  models: [{ id: "example-codex", label: "Example Codex", efforts: ["high"] }],
+                },
+                ...(!hasTouch ? [{ provider: "claude", readiness: "ready", models: [] }] : []),
+              ],
+            });
+          case "/api/engine/doc/link/choice": {
+            const { idempotency_key, ...change } = await request.json();
+            assert.match(idempotency_key, /^[0-9a-f-]{36}$/);
+            assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+            saved.push(change);
+            choice = change;
+            return Response.json({ choice });
+          }
+          case "/api/engine/doc/conversations":
+            return Response.json({ conversations: [], next_before: null });
+          case "/api/engine/doc/turns": {
+            const ask = await request.json();
+            assert.deepEqual(choice, { first, second });
+            return Response.json({
+              conversation_id: id,
+              turn: {
+                ...answeredTurn,
+                question: ask.question,
+                idempotency_key: ask.idempotency_key,
+                answered_by: "codex",
+                answer: { ...answeredTurn.answer, sources: [source] },
+              },
+            });
+          }
+          default:
+            return new Response(null, { status: 404 });
+        }
+      },
+      undefined,
+      { viewport: { width, height }, hasTouch },
+    );
+    const url = `${origin}/doc-chats?mode=live`;
+    await page.goto(url);
+    const questionBox = page.getByRole("textbox", { name: "Question for Doc" });
+    await questionBox.fill(question);
+    const picker = page.getByRole("button", { name: "Choose Doc model" });
+    if (hasTouch) {
+      await expect(page.getByText("Choose Codex before asking Doc.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+      await picker.tap({ timeout: 5000 });
+    } else {
+      await picker.click({ timeout: 5000 });
+    }
+    const dialog = page.getByRole("dialog", { name: "Choose Doc model" });
+    await expect(dialog).toBeInViewport();
+    await dialog.getByLabel("First provider").selectOption("codex");
+    await dialog.getByLabel("First model").selectOption("example-codex");
+    await dialog.getByLabel("First effort").selectOption("high");
+    if (second) await dialog.getByLabel("Second provider").selectOption("claude");
+    const save = dialog.getByRole("button", { name: "Save model choices" });
+    if (hasTouch) await save.tap();
+    else await save.click();
+    await expect(dialog).toHaveCount(0);
+    assert.deepEqual(saved, [{ first, second }]);
+    await expect(picker).toHaveText("Example Codex");
+    await expect(picker).toBeFocused();
+    await page.reload();
+    await expect(picker).toHaveText("Example Codex");
+    await questionBox.fill(question);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByText("Answered by Codex")).toBeVisible();
+    await expect(page.getByRole("link", { name: source.label, exact: true })).toHaveAttribute("href", source.href);
+  });
+}
