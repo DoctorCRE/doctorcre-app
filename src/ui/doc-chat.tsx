@@ -513,7 +513,7 @@ function MacStatus({ status: link }: { status: DocLink }) {
   return (
     <p className="doc-chat__mac" data-ready={status === "ready" || undefined}>
       <span>
-        {docLinkMessage(status, backend, resetsAt)}
+        {link.reason ?? docLinkMessage(status, backend, resetsAt)}
         {status === "not_set_up" && (
           <>
             {" "}
@@ -528,6 +528,70 @@ function MacStatus({ status: link }: { status: DocLink }) {
 const approvalDecision = z.enum(["approve", "deny"]);
 const approvalReceipt = z.object({ result: z.object({ id: z.guid(), decision: approvalDecision }) });
 type ApprovalDecision = z.infer<typeof approvalDecision>;
+
+function answerTable(block: string) {
+  const rows = [...block.matchAll(/[^\r\n]+/g)].map(({ 0: text, index }) => {
+    const line = text.trim();
+    const cells =
+      line.startsWith("|") && line.endsWith("|")
+        ? [...line.matchAll(/\|((?:\\\||[^|])*)(?=\|)/g)].map((cell) => ({
+            key: cell.index,
+            text: cell[1]?.trim().replaceAll("\\|", "|") ?? "",
+          }))
+        : [];
+    return { key: index, cells };
+  });
+  const [head, divider, ...body] = rows;
+  if (
+    !head ||
+    !divider ||
+    head.cells.length < 2 ||
+    !body.length ||
+    rows.some(({ cells }) => cells.length !== head.cells.length) ||
+    !divider.cells.every(({ text }) => /^:?-{3,}:?$/.test(text))
+  )
+    return null;
+  return { head: head.cells, body };
+}
+
+function DocReply({ text }: { text: string }) {
+  const blocks = [...text.matchAll(/\S.*?(?=\r?\n[ \t]*\r?\n|$)/gs)].map(({ 0: block, index }) => ({
+    key: index,
+    block,
+    table: answerTable(block),
+  }));
+  if (!blocks.some(({ table }) => table)) return <p className="doc-chat__reply">{text}</p>;
+  return blocks.map(({ key, block, table }) =>
+    table ? (
+      <div className="doc-chat__table-scroll" key={key}>
+        <table className="doc-chat__table">
+          <thead>
+            <tr>
+              {table.head.map((cell) => (
+                <th scope="col" key={cell.key}>
+                  {cell.text}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {table.body.map(({ key, cells }) => (
+              <tr key={key}>
+                {cells.map((cell) => (
+                  <td key={cell.key}>{cell.text}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    ) : (
+      <p className="doc-chat__reply" key={key}>
+        {block}
+      </p>
+    ),
+  );
+}
 
 function DocApprovalCard({ scope, onDecided }: { scope: ApprovalScope; onDecided: () => void }) {
   const request = useRef<AbortController | null>(null);
@@ -1397,7 +1461,7 @@ function DocChat() {
                     <p className="doc-chat__question">{turn.question}</p>
                     {turn.answer ? (
                       <>
-                        <p className="doc-chat__reply">{turn.answer.text}</p>
+                        <DocReply text={turn.answer.text} />
                         <Sources sources={turn.answer.sources} matches={turn.answer.kind === "clarification"} />
                         {turn.state === "answered" && credited && (
                           <small className="doc-chat__note">Answered by {credited}</small>

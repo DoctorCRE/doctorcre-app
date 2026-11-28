@@ -9,6 +9,7 @@ export const docLinkMessages = {
   not_set_up: "Doc isn't set up on your Mac yet.",
   mac_off: "Doc answers when your Mac is on.",
   signed_out: "On the Mac that runs Doc, sign in again to the AI app Doc was set up with.",
+  unavailable: "Doc cannot start chat on your Mac right now.",
   plan_limited: "Doc is paused until your model's plan resets.",
   ready: "Doc is ready on your Mac.",
 } as const;
@@ -41,6 +42,7 @@ export type DocLink = {
   status: DocLinkStatus;
   backend: DocProvider | null;
   resetsAt?: string;
+  reason?: string;
   picker?: DocPicker;
 };
 
@@ -48,6 +50,7 @@ const codeStatuses: Record<string, DocLinkStatus> = {
   doc_not_set_up: "not_set_up",
   doc_mac_off: "mac_off",
   doc_signed_out: "signed_out",
+  doc_unavailable: "unavailable",
   doc_plan_limit: "plan_limited",
   doc_ready: "ready",
 };
@@ -58,9 +61,11 @@ function statusForCode(code: unknown): DocLinkStatus | undefined {
 
 export function docLinkMessage(status: DocLinkStatus, backend: DocProvider | null, resetsAt?: string | null) {
   const reset = resetsAt ? Date.parse(resetsAt) : NaN;
-  if (status === "plan_limited" && Number.isFinite(reset))
-    return `Doc is paused until ${new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(reset)}.`;
   const model = backend ? providerNames[backend] : null;
+  if (status === "plan_limited" && Number.isFinite(reset)) {
+    const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(reset);
+    return `Doc is paused until your ${model ?? "model's"} plan resets at ${time}.`;
+  }
   if (model && status === "signed_out") return `Sign in to ${model} on your Mac.`;
   if (model && status === "plan_limited") return `Doc is paused until your ${model} plan resets.`;
   return docLinkMessages[status];
@@ -74,6 +79,7 @@ export function waitingMessage(
 ) {
   const status = statusForCode(code);
   if (status === "ready") return text;
+  if (status === "unavailable") return text || docLinkMessage(status, backend);
   if (status) return docLinkMessage(status, backend, resetsAt);
   if (text === "Sign in to Claude Code on your Mac.") return docLinkMessage("signed_out", backend);
   if (text === "Doc is paused until your Claude plan resets.") return docLinkMessage("plan_limited", backend, resetsAt);
@@ -113,8 +119,9 @@ export async function readDocLinkStatus(request: DocLinkRequest, signal?: AbortS
     const backend =
       docProvider.safeParse("provider" in data ? data.provider : "backend" in data ? data.backend : null).data ?? null;
     const resetsAt = "resets_at" in data && typeof data.resets_at === "string" ? data.resets_at : null;
+    const reason = status === "unavailable" && "reason" in data && typeof data.reason === "string" ? data.reason : null;
     const picker = docPicker.safeParse(data).data;
-    return { status, backend, ...(resetsAt && { resetsAt }), ...(picker && { picker }) };
+    return { status, backend, ...(reason && { reason }), ...(resetsAt && { resetsAt }), ...(picker && { picker }) };
   } catch {
     return null;
   }

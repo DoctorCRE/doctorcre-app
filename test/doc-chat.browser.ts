@@ -1609,6 +1609,51 @@ test("Failed turns show their reason or a fallback", async (t) => {
   }
 });
 
+test("The default deal comparison has one readable column per deal and exact chips", async (t) => {
+  const west = "00000000-0000-4000-8000-000000000004";
+  const sources = [
+    { ref: { kind: "deal", id }, label: "Example East Dental", href: `/deals?deal=${id}` },
+    { ref: { kind: "deal", id: west }, label: "Example West Dental", href: `/deals?deal=${west}` },
+  ];
+  const text = [
+    "Here are the two open deals.",
+    "",
+    "| Example East Dental | Example West Dental |",
+    "| --- | --- |",
+    "| Site Selection | Legal |",
+    "| Tour the remaining suites | Review the latest lease draft |",
+  ].join("\n");
+  const { page, origin } = await docChatFixture(t, (request) =>
+    new URL(request.url).pathname === "/api/engine/doc/conversations"
+      ? Response.json({ conversations: [conversation], next_before: null })
+      : Response.json({
+          conversation,
+          turns: [{ ...answeredTurn, idempotency_key: west, answer: { ...answeredTurn.answer, text, sources } }],
+        }),
+  );
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    const table = page.getByRole("table");
+    await expect(table.getByRole("columnheader")).toHaveText(sources.map(({ label }) => label));
+    await expect(table.getByRole("cell")).toHaveText([
+      "Site Selection",
+      "Legal",
+      "Tour the remaining suites",
+      "Review the latest lease draft",
+    ]);
+    assert.ok(
+      await table.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && element.scrollWidth <= element.clientWidth;
+      }),
+    );
+    await expect(page.getByText("Here are the two open deals.")).toBeVisible();
+    for (const { label, href } of sources)
+      await expect(page.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", href);
+  }
+});
+
 test("A failed answer has its Retry on the same line, and a short chat starts at the top", async (t) => {
   const { page, origin } = await docChatFixture(
     t,
@@ -1980,6 +2025,31 @@ test("Doc uses the engine's model and waiting code on screen", async (t) => {
   await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
   await expect(page.getByText("Doc is paused until your Claude Code plan resets.")).toBeVisible();
   await expect(page.getByText("Sign in to Codex on your Mac.")).toBeVisible();
+});
+
+test("Doc shows the chat startup blocker and names the plan with its reset time", async (t) => {
+  const reason = "Doc link needs a Mac without managed Codex settings.";
+  const { page, origin } = await docChatFixture(t, (request) => {
+    if (new URL(request.url).pathname === "/api/engine/doc/link")
+      return Response.json({ status: "unavailable", readiness_code: "doc_unavailable", provider: "codex", reason });
+    if (new URL(request.url).pathname === `/api/engine/doc/conversations/${id}`)
+      return Response.json({
+        conversation,
+        turns: [
+          {
+            ...queuedTurn,
+            waiting_reason: "old wording",
+            waiting_reason_code: "doc_plan_limit",
+            waiting_provider: "codex",
+            waiting_resets_at: "2100-01-01T00:05:00Z",
+          },
+        ],
+      });
+    return Response.json({ conversations: [conversation], next_before: null });
+  });
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  await expect(page.getByText(reason, { exact: true })).toBeVisible();
+  await expect(page.getByText(/Doc is paused until your Codex plan resets at \d+:\d+ [AP]M\./)).toBeVisible();
 });
 
 test("A conversation accepts a future backend and uses neutral waiting text", async (t) => {
@@ -2842,7 +2912,8 @@ const approval = {
   id: "00000000-0000-4000-8000-000000000013",
   capability: "file_write",
   target: "/fixture/marker.txt",
-  limits: "Write the example marker",
+  limits: "Later writes may replace the contents of this exact file.",
+  file_write: { byte_count: 12, sha256: "a".repeat(64), text: "DOC-TRACE-OK" },
 };
 
 test("Ask Doc shows the action scope and retries an approval with the same key", async (t) => {
@@ -2880,6 +2951,8 @@ test("Ask Doc shows the action scope and retries an approval with the same key",
   await expect(card.getByText("File write")).toBeVisible();
   await expect(card.getByText(approval.target)).toBeVisible();
   await expect(card.getByText(approval.limits)).toBeVisible();
+  await expect(card.getByText("Write 12 bytes now.")).toBeVisible();
+  await expect(card.getByText("DOC-TRACE-OK", { exact: true })).toBeVisible();
   assert.equal(writes.length, 0);
   await card.getByRole("button", { name: "Approve" }).click();
   await card.getByRole("button", { name: "Retry approval" }).click();

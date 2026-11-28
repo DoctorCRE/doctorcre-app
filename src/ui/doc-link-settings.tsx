@@ -102,7 +102,7 @@ function DocLinkSettings({ request }: { request: DocLinkRequest }) {
       </div>
       <p role="status">
         {status
-          ? docLinkMessage(status.status, status.backend, status.resetsAt)
+          ? (status.reason ?? docLinkMessage(status.status, status.backend, status.resetsAt))
           : busy
             ? "Checking Doc status…"
             : "Couldn't load Doc status."}
@@ -156,6 +156,9 @@ export const approvalScope = z.object({
   capability: z.enum(["file_write", "command_execution", "external_change"]),
   target: z.string(),
   limits: z.string(),
+  file_write: z
+    .object({ byte_count: z.int().nonnegative(), sha256: z.string(), text: z.string().optional() })
+    .optional(),
 });
 export type ApprovalScope = z.infer<typeof approvalScope>;
 const capabilities: Record<ApprovalScope["capability"], string> = {
@@ -169,6 +172,18 @@ export function ApprovalDetails({ scope }: { scope: ApprovalScope }) {
     <>
       <p>{capabilities[scope.capability]}</p>
       <p>{scope.target}</p>
+      {scope.file_write && (
+        <>
+          <p>
+            Write {scope.file_write.byte_count} {scope.file_write.byte_count === 1 ? "byte" : "bytes"} now.
+          </p>
+          {scope.file_write.text === undefined ? (
+            <p>SHA-256 {scope.file_write.sha256}</p>
+          ) : (
+            <p className="doc-chat__reply">{scope.file_write.text}</p>
+          )}
+        </>
+      )}
       <p>{scope.limits}</p>
     </>
   );
