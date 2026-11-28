@@ -14,6 +14,7 @@ import {
   readDocLinkStatus,
   waitingMessage,
 } from "./doc-link";
+import { ApprovalDetails, type ApprovalScope, approvalScope } from "./doc-link-settings";
 import { DocModelPicker } from "./doc-model-picker";
 import { submitOnEnter } from "./keyboard-input";
 import { refreshWhileVisible } from "./visible-refresh";
@@ -106,6 +107,7 @@ const chatTurn = z
     answer: answer.nullable(),
     answered_by: z.string().nullable().optional(),
     confirmation: confirmation.nullable(),
+    approval: approvalScope.nullish(),
     failure_reason: z.string().nullish(),
     waiting_reason: z.string().nullable(),
     waiting_reason_code: z.string().nullish(),
@@ -520,6 +522,75 @@ function MacStatus({ status: link }: { status: DocLink }) {
         )}
       </span>
     </p>
+  );
+}
+
+const approvalDecision = z.enum(["approve", "deny"]);
+const approvalReceipt = z.object({ result: z.object({ id: z.guid(), decision: approvalDecision }) });
+type ApprovalDecision = z.infer<typeof approvalDecision>;
+
+function DocApprovalCard({ scope, onDecided }: { scope: ApprovalScope; onDecided: () => void }) {
+  const request = useRef<AbortController | null>(null);
+  const [pending, setPending] = useState<{ decision: ApprovalDecision; idempotency_key: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState("");
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function submit(decision: ApprovalDecision) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const body = pending ?? { decision, idempotency_key: crypto.randomUUID() };
+    setPending(body);
+    setBusy(true);
+    try {
+      const { result } = await docFetch(`/approvals/${encodeURIComponent(scope.id)}/decision`, approvalReceipt, {
+        body,
+        signal: controller.signal,
+      });
+      if (result.id !== scope.id || result.decision !== body.decision) throw Error("Invalid Doc approval receipt");
+      if (!controller.signal.aborted) onDecided();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof DocRequestFailed && error.status >= 400 && error.status < 500 && error.status !== 429) {
+        const code = z.object({ error: z.string() }).safeParse(error.payload).data?.error;
+        setRefusal(
+          code === "doc_approval_expired" ? "Doc lost this turn; ask again" : "Doc couldn’t apply this decision.",
+        );
+      }
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  if (refusal) return <p role="status">{refusal}</p>;
+  return (
+    <section className="doc-chat__proposal doc-chat__approval" aria-labelledby={`approval-${scope.id}`}>
+      <h2 id={`approval-${scope.id}`}>Approve Doc action</h2>
+      <ApprovalDetails scope={scope} />
+      <div className="doc-chat__approval-actions">
+        {pending ? (
+          <button
+            className="btn btn-primary"
+            type="button"
+            disabled={busy}
+            onClick={() => void submit(pending.decision)}
+          >
+            {busy ? "Saving decision…" : "Retry approval"}
+          </button>
+        ) : (
+          <>
+            <button className="btn" type="button" onClick={() => void submit("deny")}>
+              Deny
+            </button>
+            <button className="btn btn-primary" type="button" onClick={() => void submit("approve")}>
+              Approve
+            </button>
+          </>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -1341,6 +1412,15 @@ function DocChat() {
                           busy={busy}
                         />
                       )
+                    )}
+                    {turn.state === "working" && turn.approval && (
+                      <DocApprovalCard
+                        key={turn.approval.id}
+                        scope={turn.approval}
+                        onDecided={() =>
+                          setTurns((rows) => rows.map((row) => (row.id === turn.id ? { ...row, approval: null } : row)))
+                        }
+                      />
                     )}
                     {suggestion && turn.confirmation ? (
                       <SavedProposal result={turn.confirmation} suggestion={suggestion} />

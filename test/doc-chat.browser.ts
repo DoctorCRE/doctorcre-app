@@ -2837,3 +2837,85 @@ test("Settings saves the shared format and resets it to the named default", asyn
     ],
   );
 });
+
+const approval = {
+  id: "00000000-0000-4000-8000-000000000013",
+  capability: "file_write",
+  target: "/fixture/marker.txt",
+  limits: "Write the example marker",
+};
+
+test("Ask Doc shows the action scope and retries an approval with the same key", async (t) => {
+  const writes: unknown[] = [];
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    switch (new URL(request.url).pathname) {
+      case "/api/engine/doc/conversations":
+        return Response.json({ conversations: [conversation], next_before: null });
+      case `/api/engine/doc/conversations/${id}`:
+        return Response.json({
+          conversation,
+          turns: [
+            {
+              ...answeredTurn,
+              idempotency_key: "00000000-0000-4000-8000-000000000003",
+              state: "working",
+              answer: null,
+              approval: writes.length > 1 ? null : approval,
+            },
+          ],
+        });
+      case `/api/engine/doc/approvals/${approval.id}/decision`:
+        assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+        writes.push(await request.json());
+        return writes.length === 1
+          ? Response.json({}, { status: 503 })
+          : Response.json({ result: { id: approval.id, decision: "approve" } });
+      default:
+        return Response.json({}, { status: 404 });
+    }
+  });
+
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  const card = page.getByRole("region", { name: "Approve Doc action" });
+  await expect(card.getByText("File write")).toBeVisible();
+  await expect(card.getByText(approval.target)).toBeVisible();
+  await expect(card.getByText(approval.limits)).toBeVisible();
+  assert.equal(writes.length, 0);
+  await card.getByRole("button", { name: "Approve" }).click();
+  await card.getByRole("button", { name: "Retry approval" }).click();
+  await expect(page.getByRole("region", { name: "Approve Doc action" })).toHaveCount(0);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0], writes[1]);
+  assert.match(JSON.stringify(writes[0]), /"decision":"approve"/);
+});
+
+test("Settings revokes the exact Doc grant", async (t) => {
+  let revoked = false;
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      switch (new URL(request.url).pathname) {
+        case "/api/engine/doc/grants":
+          return Response.json({ grants: revoked ? [] : [approval] });
+        case `/api/engine/doc/grants/${approval.id}/revoke`:
+          assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+          assert.equal(request.method, "POST");
+          assert.match(JSON.stringify(await request.json()), /"idempotency_key":/);
+          revoked = true;
+          return Response.json({ result: { id: approval.id } });
+        default:
+          return Response.json({}, { status: 404 });
+      }
+    },
+    undefined,
+    { settings: true },
+  );
+
+  await page.goto(`${origin}/settings?mode=live`);
+  const grants = page.getByRole("region", { name: "Doc approvals" });
+  await expect(grants.getByText(approval.target)).toBeVisible();
+  await expect(grants.getByText(approval.limits)).toBeVisible();
+  await grants.getByRole("button", { name: "Revoke" }).click();
+  await expect(grants.getByText("No active approvals.")).toBeVisible();
+  assert.ok(revoked);
+});

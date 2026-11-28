@@ -404,3 +404,7 @@
 @media (max-width: 420px) {
   .doc-chat__model-fields { grid-template-columns: minmax(0, 1fr); }
 }
+
+.doc-chat__approval { overflow-wrap: anywhere; }
+.doc-chat__approval h2 { margin: 0; font-size: var(--font-size-2); }
+.doc-chat__approval-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
