@@ -447,6 +447,50 @@ for (const {width,height,dismiss} of [
  assert.deepEqual(writes.map(({base_version})=>base_version),[1]);
 });
 
+for (const {width,height,filter} of [
+ {width:1024,height:768,filter:'Filter steps'},
+ {width:1280,height:599,filter:'Filter steps'},
+ {width:1024,height:768,filter:'My steps'},
+ {width:1280,height:599,filter:'Collapse Legal'},
+]) test(`${filter} cancels Drop without writing the hidden date at ${width}x${height}`,async t=>{
+ const {page}=await open(t,{width,height});
+ const writes=[];
+ await page.route('**/api/engine/critical-dates/example/resolve',async route=>{
+  writes.push(route.request().postDataJSON());
+  await route.fulfill({json:{}});
+ });
+ const deadline={id:'critical_date:example',kind:'critical_date',phase:'legal',label:'Example deadline',status:'open',on:'2026-10-15'};
+ await providePlan(page,{...plan,rows:[...planRows,deadline],own_dates:{sign:'2026-10-17'},base_version:1},{canSave:true});
+ await page.getByRole('button',{name:'Lease signing expected Oct 17',exact:true}).click();
+ const tab=page.getByRole('tabpanel',{name:'Plan'});
+ const status=page.locator('#workspacePlanStatus');
+ const items=width<1280?tab.getByRole('list',{name:'Plan items'}):tab.locator('.timeline-scroll');
+ const row=items.getByRole('button',{name:'Example deadline',exact:true}).first();
+ await row.click();
+ const detail=tab.getByRole('region',{name:'Example deadline'});
+ await detail.getByRole('button',{name:'Drop',exact:true}).click();
+ const submit=status.getByRole('button',{name:'Drop date',exact:true});
+ await status.getByRole('textbox',{name:'Reason'}).fill('Example cancellation');
+ const toggle=filter==='My steps'?tab.getByRole('button',{name:/^My steps/}):items.locator('[data-group=legal]').getByRole('button');
+ if (filter==='Filter steps') await tab.getByRole('textbox',{name:filter}).fill('No matching item');
+ else await toggle.click();
+ await row.waitFor({state:'hidden'});
+ if (await submit.isVisible()) {
+  const response=page.waitForResponse('**/api/engine/critical-dates/example/resolve');
+  await submit.click();
+  await response;
+ }
+ assert.deepEqual(writes,[],'a hidden item cannot send a Drop request');
+ assert.equal(await detail.count(),0);
+ assert.equal(await submit.count(),0);
+ await status.getByRole('button',{name:'Reset to typical',exact:true}).waitFor({timeout:2000});
+ if (filter==='Filter steps') await tab.getByRole('textbox',{name:filter}).clear();
+ else await toggle.click();
+ await row.waitFor();
+ assert.equal(await detail.count(),0);
+ assert.equal(await submit.count(),0);
+});
+
 test('Plan preserves visible filters and items across the chart boundary',async t=>{
  const {page}=await open(t,{width:1440,height:900});
  const tab=await showPlan(page);

@@ -17,7 +17,7 @@ import {
   rowDay,
   type SourceStep,
 } from "./deal-plan-model.ts";
-import { Timeline, type TimelineGroup, type TimelineLink, type TimelineRow } from "./timeline.tsx";
+import { Timeline, type TimelineGroup, type TimelineLink, type TimelineRow, useTimelineFolds } from "./timeline.tsx";
 import { dayOf, shortDate, yearOf } from "./timeline-scale.ts";
 
 type Change = { id: string; day: string };
@@ -31,6 +31,10 @@ type ChangeReceipt = {
   write_change_id?: number;
 };
 type View = "mine" | "risk" | "soon";
+type PlanPanel =
+  | { kind: "item"; id: string; edit?: "date" | "done" | "drop" }
+  | { kind: "lengths" }
+  | { kind: "reset" };
 type Milestone = {
   group: string;
   row?: string | undefined;
@@ -130,15 +134,14 @@ function PlanScreen(props: Inputs) {
   const [reveal, setReveal] = useState<
     Pick<Milestone, "group" | "row" | "day"> & { focus?: boolean; fallbackIndex?: number }
   >();
-  const [opened, setOpened] = useState<string>();
+  const [panel, setPanel] = useState<PlanPanel>();
+  const foldKey = props.mode === "plan" ? `deal-${props.deal}` : "deals";
+  const phaseFolds = useTimelineFolds(foldKey);
+  const [folds] = phaseFolds;
   const [preview, setPreview] = useState<Change | null>(null);
-  const [edit, setEdit] = useState<"date" | "done" | "drop">();
   const [status, setStatus] = useState("");
   const [undo, setUndo] = useState<Undo>();
-  const [lengths, setLengths] = useState(false);
-  const [reset, setReset] = useState(false);
   const saving = useRef(false);
-  const openedDate = useRef<((day: string) => void) | null>(null);
   const savedSteps = useRef(new Map<string, StepVersion>());
   const savedPlanVersion = useRef(0);
   const [busy, setBusy] = useState(false);
@@ -362,15 +365,7 @@ function PlanScreen(props: Inputs) {
     </>
   );
   const typical = (
-    <button
-      className="deal-plan-typical"
-      type="button"
-      onClick={() => {
-        setLengths(true);
-        closeItem();
-        setReset(false);
-      }}
-    >
+    <button className="deal-plan-typical" type="button" onClick={() => setPanel({ kind: "lengths" })}>
       Typical lengths
     </button>
   );
@@ -433,7 +428,7 @@ function PlanScreen(props: Inputs) {
       if (!response.ok) {
         if (response.status === 409) {
           setUndo(undefined);
-          closeItem();
+          setPanel(undefined);
           setStatus(
             path.startsWith("next-steps/")
               ? "This step changed. Review the latest version."
@@ -463,7 +458,9 @@ function PlanScreen(props: Inputs) {
           : success,
       );
       setUndo(receiptUndo);
-      setEdit(undefined);
+      setPanel((current) =>
+        current === panel && current?.kind === "item" && current.edit ? { kind: "item", id: current.id } : current,
+      );
       await props.reload().catch(() => false);
       return true;
     } catch {
@@ -540,10 +537,19 @@ function PlanScreen(props: Inputs) {
     if (!original) return undefined;
     return chartRow(original, original.phase ?? props.phase, today, new Map(), new Set()) ?? undefined;
   };
-  const selected = opened ? rowsById.get(opened) : undefined;
+  const selected =
+    panel?.kind === "item"
+      ? groups
+          .filter((group) => list || !(folds[group.id] ?? group.startsFolded))
+          .flatMap((group) => group.rows)
+          .find((row) => row.id === panel.id)
+      : undefined;
+  // Discard a hidden selection so showing the row again cannot revive an old edit.
+  if (panel?.kind === "item" && !selected) setPanel(undefined);
+  const edit = selected && panel?.kind === "item" ? panel.edit : undefined;
   const selectedDay = selected ? rowDay(selected) : null;
   const selectedDate = selected?.kind === "todo" ? selected.when : selectedDay && dayText(selectedDay, today);
-  const selectedFacts = opened ? factsFor(opened) : undefined;
+  const selectedFacts = selected ? factsFor(selected.id) : undefined;
   const stepVersion = selected ? sourceSteps.get(selected.id)?.change_id : null;
   const canSetDate =
     (selected?.kind === "step" &&
@@ -554,20 +560,21 @@ function PlanScreen(props: Inputs) {
       selected.state === "expected" &&
       version != null &&
       Boolean(selectedFacts?.kind === "todo" && selectedFacts.state === "expected" && selectedFacts.expected_from_on));
-  const foldKey = props.mode === "plan" ? `deal-${props.deal}` : "deals";
-  function closeItem() {
-    setOpened(undefined);
-    setEdit(undefined);
-  }
   function openItem(id: string) {
-    setOpened(id);
-    setEdit(undefined);
-    setLengths(false);
-    setReset(false);
+    setPanel({ kind: "item", id });
   }
   const canReset = planPath && props.canSave && version != null && Object.keys(own).length > 0;
   const statusHost = props.mode === "plan" ? props.statusHost : null;
-  const confirmation = reset ? "reset" : edit === "done" || edit === "drop" ? edit : undefined;
+  const reset = panel?.kind === "reset" && canReset;
+  const criticalEdit =
+    props.canSave &&
+    selectedFacts?.kind === "critical_date" &&
+    selectedFacts.status !== "cleared" &&
+    selected &&
+    (edit === "drop" || edit === "done")
+      ? { rowId: selected.id, id: selectedFacts.id, resolution: edit === "drop" ? "dropped" : "done" }
+      : undefined;
+  const confirmation = reset ? "reset" : criticalEdit?.resolution;
   useLayoutEffect(() => {
     if (!statusHost?.checkVisibility() || (!status && !confirmation)) return;
     const bounds = statusHost.getBoundingClientRect();
@@ -592,7 +599,7 @@ function PlanScreen(props: Inputs) {
       )}
     </>
   );
-  const criticalConfirmation = (edit === "drop" || edit === "done") && selectedFacts?.kind === "critical_date" && (
+  const criticalConfirmation = criticalEdit && (
     <form
       className="plan-confirmation"
       onSubmit={(event) => {
@@ -600,9 +607,9 @@ function PlanScreen(props: Inputs) {
         const reason = String(new FormData(event.currentTarget).get("reason")).trim();
         if (reason)
           void update(
-            `critical-dates/${selectedFacts.id.slice(14)}/resolve`,
-            { resolution: edit === "drop" ? "dropped" : "done", reason },
-            edit === "drop" ? "Critical date dropped." : "Critical date marked done.",
+            `critical-dates/${criticalEdit.id.slice(14)}/resolve`,
+            { resolution: criticalEdit.resolution, reason },
+            criticalEdit.resolution === "dropped" ? "Critical date dropped." : "Critical date marked done.",
           );
       }}
     >
@@ -610,11 +617,11 @@ function PlanScreen(props: Inputs) {
         Reason
         <input data-plan-confirm name="reason" required maxLength={500} />
       </label>
-      <button className="btn" type="button" onClick={() => setEdit(undefined)}>
+      <button className="btn" type="button" onClick={() => openItem(criticalEdit.rowId)}>
         Cancel
       </button>
       <button className="btn" type="submit" disabled={busy}>
-        {edit === "drop" ? "Drop date" : "Mark date done"}
+        {criticalEdit.resolution === "dropped" ? "Drop date" : "Mark date done"}
       </button>
     </form>
   );
@@ -624,21 +631,14 @@ function PlanScreen(props: Inputs) {
       <>
         {feedback}
         {canReset && !confirmation && (
-          <button
-            type="button"
-            className="btn btn-quiet"
-            onClick={() => {
-              closeItem();
-              setReset(true);
-            }}
-          >
+          <button type="button" className="btn btn-quiet" onClick={() => setPanel({ kind: "reset" })}>
             Reset to typical
           </button>
         )}
         {reset && planPath && (
           <section className="plan-confirmation" aria-label="Reset to typical">
             <span>Clear all dates you set for this deal?</span>
-            <button className="btn" type="button" onClick={() => setReset(false)}>
+            <button className="btn" type="button" onClick={() => setPanel(undefined)}>
               Cancel
             </button>
             <button
@@ -646,7 +646,7 @@ function PlanScreen(props: Inputs) {
               type="button"
               data-plan-confirm
               onClick={() => {
-                setReset(false);
+                setPanel(undefined);
                 void update(planPath, { base_version: version }, "Typical lengths restored.");
               }}
             >
@@ -660,7 +660,7 @@ function PlanScreen(props: Inputs) {
     );
   const detail = selected && (
     <section className="deal-plan-details" aria-label={selected.name}>
-      <button type="button" className="btn btn-quiet" aria-label="Close item" onClick={closeItem}>
+      <button type="button" className="btn btn-quiet" aria-label="Close item" onClick={() => setPanel(undefined)}>
         ×
       </button>
       <h3>{selected.name}</h3>
@@ -674,10 +674,7 @@ function PlanScreen(props: Inputs) {
           className="btn"
           type="button"
           disabled={busy}
-          onClick={() => {
-            openedDate.current = (day) => void changeDate(selected.id, day);
-            setEdit("date");
-          }}
+          onClick={() => setPanel({ kind: "item", id: selected.id, edit: "date" })}
         >
           {selected.kind === "todo" ? "Set your own date" : "Change date"}
         </button>
@@ -712,20 +709,28 @@ function PlanScreen(props: Inputs) {
               Confirm
             </button>
           ) : (
-            <button className="btn" type="button" onClick={() => setEdit("done")}>
+            <button
+              className="btn"
+              type="button"
+              onClick={() => setPanel({ kind: "item", id: selected.id, edit: "done" })}
+            >
               Mark done
             </button>
           )}
-          <button className="btn" type="button" onClick={() => setEdit("drop")}>
+          <button
+            className="btn"
+            type="button"
+            onClick={() => setPanel({ kind: "item", id: selected.id, edit: "drop" })}
+          >
             Drop
           </button>
         </>
       )}
-      {edit === "date" && (
+      {edit === "date" && props.canSave && canSetDate && (
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            openedDate.current?.(String(new FormData(event.currentTarget).get("day")));
+            void changeDate(selected.id, String(new FormData(event.currentTarget).get("day")));
           }}
         >
           <label>
@@ -748,14 +753,14 @@ function PlanScreen(props: Inputs) {
   );
   const auxiliary = (
     <>
-      {lengths && props.mode === "plan" && (
+      {panel?.kind === "lengths" && props.mode === "plan" && (
         <TypicalLengths
           kind={props.kind ?? "lease"}
           request={props.request}
           reload={props.reload}
           canSave={props.canSave}
           report={setStatus}
-          close={() => setLengths(false)}
+          close={() => setPanel(undefined)}
         />
       )}
     </>
@@ -766,7 +771,7 @@ function PlanScreen(props: Inputs) {
         {planStatus}
         {controls}
         {auxiliary}
-        <PlanDateList groups={groups} today={today} opened={opened} open={openItem} detail={detail} />
+        <PlanDateList groups={groups} today={today} opened={selected?.id} open={openItem} detail={detail} />
       </div>
     );
   return (
@@ -803,6 +808,7 @@ function PlanScreen(props: Inputs) {
           {...range(groups, today)}
           key={foldKey}
           foldKey={foldKey}
+          phaseFolds={phaseFolds}
           today={today}
           groups={displayedGroups}
           links={links}

@@ -126,6 +126,7 @@ export interface TimelineProps {
 }
 
 type TimelineViewProps = TimelineProps & {
+  phaseFolds: ReturnType<typeof useTimelineFolds>;
   controls?: ReactNode;
   cornerLabel?: string;
   toolsHost?: HTMLElement | undefined;
@@ -164,6 +165,10 @@ function readFolds(key: string): Folds {
   } catch {
     return {};
   }
+}
+
+export function useTimelineFolds(key: string) {
+  return useState(() => readFolds(key));
 }
 
 function writeFolds(key: string, folds: Folds) {
@@ -918,6 +923,7 @@ function DateGrip({
 
 export function Timeline({
   foldKey,
+  phaseFolds,
   today,
   from,
   to,
@@ -933,7 +939,7 @@ export function Timeline({
 }: TimelineViewProps) {
   // middle is the day to centre after a zoom change; null puts today a third of the way in.
   const [view, setView] = useState<{ zoom: Zoom; middle: number | null }>({ zoom: "week", middle: null });
-  const [folds, setFolds] = useState(() => readFolds(foldKey));
+  const [folds, setFolds] = phaseFolds;
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const rootRef = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLElement>(null);
@@ -1031,7 +1037,7 @@ export function Timeline({
         row.querySelector<HTMLElement>(".timeline-grip") ?? row.querySelector<HTMLElement>("button.timeline-name");
       (target ?? scroll).focus({ preventScroll: true });
     }
-  }, [reveal, folds, groups, start, px]);
+  }, [reveal, folds, groups, start, px, setFolds]);
 
   function changeZoom(next: Zoom) {
     const left = scroller.current?.scrollLeft ?? 0;
@@ -1331,12 +1337,17 @@ export function Timeline({
   );
 }
 
+function StandaloneTimeline(props: TimelineProps) {
+  const phaseFolds = useTimelineFolds(props.foldKey);
+  return <Timeline {...props} phaseFolds={phaseFolds} />;
+}
+
 export function mountTimeline(host: HTMLElement, initial: TimelineProps) {
   const root = createRoot(host);
   let disposed = false;
   function update(props: TimelineProps) {
     if (disposed) return;
-    flushSync(() => root.render(<Timeline key={props.foldKey} {...props} />));
+    flushSync(() => root.render(<StandaloneTimeline key={props.foldKey} {...props} />));
   }
   update(initial);
   return {
