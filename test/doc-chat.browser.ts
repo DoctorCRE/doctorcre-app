@@ -29,12 +29,16 @@ async function docChatFixture(
   t: TestContext,
   respond: (request: Request) => Response | Promise<Response>,
   actor = () => "joe",
-  pageOptions: { viewport?: { width: number; height: number }; hasTouch?: boolean } = {},
+  {
+    settings,
+    ...pageOptions
+  }: { viewport?: { width: number; height: number }; hasTouch?: boolean; settings?: boolean } = {},
 ) {
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
     env: {
       PARTNER_SIGN_IN: "engine",
+      ...(settings && { WORKSPACE_COMMAND_CENTER_READ_ENABLED: "true" }),
       PARTNER_APP: {
         async fetch(request: Request) {
           const slug = actor();
@@ -2707,3 +2711,129 @@ for (const [width, height, hasTouch] of [
     await expect(page.getByRole("link", { name: source.label, exact: true })).toHaveAttribute("href", source.href);
   });
 }
+
+test("Ask Doc shows the exact preference and scope before confirmation", async (t) => {
+  const proposal = {
+    kind: "preference",
+    key: "draft_length",
+    label: "Draft length",
+    scope: "personal",
+    value: "short",
+    value_label: "Short",
+  };
+  const turn = {
+    ...answeredTurn,
+    idempotency_key: "00000000-0000-4000-8000-000000000003",
+    answer: { kind: "answer", text: "Confirm to change your Doc preference.", sources: [], proposal },
+  };
+  const writes: { idempotency_key: string; edits: unknown }[] = [];
+  const result = { kind: "preference" };
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    switch (new URL(request.url).pathname) {
+      case "/api/engine/doc/conversations":
+        return Response.json({ conversations: [conversation], next_before: null });
+      case `/api/engine/doc/conversations/${id}`:
+        return Response.json({ conversation, turns: [{ ...turn, confirmation: writes.length > 1 ? result : null }] });
+      case confirmationPath:
+        writes.push(await request.json());
+        return writes.length === 1 ? Response.json({}, { status: 503 }) : Response.json({ result });
+      default:
+        return Response.json({}, { status: 404 });
+    }
+  });
+
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  await expect(page.getByText("Draft length · Short · Personal")).toBeVisible();
+  assert.equal(writes.length, 0);
+  await page.getByRole("button", { name: "Save preference" }).click();
+  await page.getByRole("button", { name: "Retry save" }).click();
+  await expect(page.getByText("Saved preference · Draft length · Short · Personal")).toBeVisible();
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0], writes[1]);
+  assert.deepEqual(writes[0]?.edits, {});
+  await page.reload();
+  await expect(page.getByText("Saved preference · Draft length · Short · Personal")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save preference" })).toHaveCount(0);
+});
+
+test("Settings saves the shared format and resets it to the named default", async (t) => {
+  const options = [
+    { value: "side_by_side_table", label: "Side-by-side table" },
+    { value: "one_section_per_deal", label: "One section per deal" },
+  ];
+  type Write = { key: string; value: string | null; idempotency_key: string };
+  const writes: Write[] = [];
+  let saved: string | null = null;
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      if (new URL(request.url).pathname !== "/api/engine/doc/preferences") return Response.json({}, { status: 404 });
+      if (request.method === "POST") {
+        assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+        const body: Write = await request.json();
+        writes.push(body);
+        saved = body.value;
+        if (writes.length === 1) return Response.json({}, { status: 503 });
+        return Response.json({ ok: true });
+      }
+      return Response.json({
+        preferences: [
+          {
+            key: "deal_comparison_format",
+            label: "Deal comparison format",
+            scope: "team",
+            value: saved ?? "side_by_side_table",
+            default_value: "side_by_side_table",
+            options,
+            saved: saved !== null,
+          },
+          {
+            key: "draft_length",
+            label: "Draft length",
+            scope: "personal",
+            value: "standard",
+            default_value: "standard",
+            saved: false,
+            options: [
+              { value: "standard", label: "Standard" },
+              { value: "short", label: "Short" },
+              { value: "detailed", label: "Detailed" },
+            ],
+          },
+        ],
+      });
+    },
+    undefined,
+    { settings: true },
+  );
+
+  await page.goto(`${origin}/settings?mode=live`);
+  const section = page.getByRole("region", { name: "Doc preferences" });
+  const format = section.getByRole("combobox", { name: "Deal comparison format" });
+  const length = section.getByRole("combobox", { name: "Draft length" });
+  const save = section.getByRole("button", { name: "Save deal comparison format" });
+  await expect(format).toHaveValue("side_by_side_table");
+  await expect(length).toHaveValue("standard");
+  await expect(length.locator("option")).toHaveText(["Standard", "Short", "Detailed"]);
+  await format.selectOption("one_section_per_deal");
+  assert.equal(writes.length, 0);
+  await save.click();
+  await expect(section.getByRole("status")).toHaveText("Couldn’t save the preference. Try again.");
+  await save.click();
+  await expect(section.getByRole("status")).toHaveText("Preference saved.");
+  assert.deepEqual(writes[0], writes[1]);
+  await page.reload();
+  await expect(format).toHaveValue("one_section_per_deal");
+  await section.getByRole("button", { name: "Reset deal comparison format" }).click();
+  await expect(format).toHaveValue("side_by_side_table");
+  await expect(section.getByRole("status")).toHaveText("Default restored.");
+  await expect(length).toHaveValue("standard");
+  assert.deepEqual(
+    writes.map(({ key, value }) => [key, value]),
+    [
+      ["deal_comparison_format", "one_section_per_deal"],
+      ["deal_comparison_format", "one_section_per_deal"],
+      ["deal_comparison_format", null],
+    ],
+  );
+});

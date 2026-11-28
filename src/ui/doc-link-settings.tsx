@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
 import { type DocLink, type DocLinkRequest, docLinkMessage, readDocLinkStatus, requestDocLink } from "./doc-link";
+import { DocPreferenceSettings } from "./doc-preference-settings";
 
 function DocLinkSettings({ request }: { request: DocLinkRequest }) {
   const [status, setStatus] = useState<DocLink | null>(null);
@@ -150,5 +151,10 @@ function DocLinkSettings({ request }: { request: DocLinkRequest }) {
 }
 
 export function mountDocLinkSettings(element: Element, request: DocLinkRequest) {
-  createRoot(element).render(<DocLinkSettings request={request} />);
+  createRoot(element).render(
+    <>
+      <DocLinkSettings request={request} />
+      <DocPreferenceSettings request={request} />
+    </>,
+  );
 }

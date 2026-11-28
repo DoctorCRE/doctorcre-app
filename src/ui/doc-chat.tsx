@@ -47,7 +47,17 @@ const stepFields = z.object({ what: z.string(), due_on: z.iso.date().nullable() 
 const replyFields = z.object({ subject: z.string(), body: z.string() });
 const revisionFields = replyFields.partial();
 const revisionTarget = source.extend({ ref: draftRef, version: draftVersion });
+const preferenceProposal = z.object({
+  kind: z.literal("preference"),
+  key: z.string(),
+  label: z.string(),
+  scope: z.enum(["personal", "team"]),
+  value: z.string().nullable(),
+  value_label: z.string(),
+});
+const preferenceEdits = z.strictObject({});
 const proposal = z.discriminatedUnion("kind", [
+  preferenceProposal,
   noteFields.extend({ kind: z.literal("note"), target: source }),
   stepFields.extend({ kind: z.literal("next_step"), target: source }),
   replyFields.extend({ kind: z.literal("reply_draft"), target: source }),
@@ -66,6 +76,7 @@ const answer = z.object({
   proposal: proposal.nullable(),
 });
 const confirmation = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("preference") }),
   z.object({ kind: z.enum(["note", "next_step"]), id: z.guid(), href: z.string() }),
   z.object({ kind: z.literal("reply_draft"), id: z.guid(), href: z.string(), existing: z.boolean() }),
   z.object({ kind: z.literal("reply_revision"), id: z.guid(), href: z.string(), version: draftVersion }),
@@ -430,6 +441,7 @@ function DocRecordPicker({ onClose, onPick }: { onClose: () => void; onPick: (re
 }
 
 const proposalCopy = {
+  preference: { save: "Save preference", saved: "Saved preference" },
   note: { what: "Note on", save: "Save note", saved: "Saved note on" },
   next_step: { what: "Next step on", save: "Save next step", saved: "Saved next step on" },
   reply_draft: { what: "Reply to", save: "Save draft and open review", saved: "Saved reply to" },
@@ -511,7 +523,24 @@ function MacStatus({ status: link }: { status: DocLink }) {
   );
 }
 
-function SavedProposal({ result, target }: { result: Confirmation; target: Proposal["target"] }) {
+function preferenceSummary(suggestion: z.infer<typeof preferenceProposal>) {
+  return `${suggestion.label} · ${suggestion.value_label} · ${suggestion.scope === "team" ? "Team" : "Personal"}`;
+}
+
+function SavedProposal({ result, suggestion }: { result: Confirmation; suggestion: Proposal }) {
+  if (result.kind !== suggestion.kind) return null;
+  if (suggestion.kind === "preference")
+    return (
+      <p className="doc-chat__saved" data-tone="ok">
+        <Icon path={icons.check} />
+        <span>
+          {suggestion.value === null ? "Restored default" : proposalCopy.preference.saved} ·{" "}
+          {preferenceSummary(suggestion)}
+        </span>
+      </p>
+    );
+  if (result.kind === "preference") return null;
+  const { target } = suggestion;
   const href = recordHref(result.href);
   if (keptSavedDraft(result))
     return (
@@ -535,8 +564,10 @@ function SavedProposal({ result, target }: { result: Confirmation; target: Propo
 }
 
 function readProposalDraft(storage: TextDraft, suggestion: Proposal): ProposalDraft {
-  const { kind, target, ...initial } = suggestion;
+  const { kind, target, ...initial } =
+    suggestion.kind === "preference" ? { kind: suggestion.kind, target: null } : suggestion;
   const schema = {
+    preference: preferenceEdits,
     note: noteFields,
     next_step: stepFields,
     reply_draft: replyFields,
@@ -628,8 +659,9 @@ function ProposalEditor({
   const [saving, setSaving] = useState(false);
   const request = useRef<AbortController | null>(null);
   const { edits, idempotency_key } = draft;
-  const { target, kind } = suggestion;
-  const targetHref = recordHref(target.href);
+  const { kind } = suggestion;
+  const target = kind === "preference" ? null : suggestion.target;
+  const targetHref = target && recordHref(target.href);
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -656,11 +688,11 @@ function ProposalEditor({
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      if (result.kind !== kind || (result.kind === "reply_revision" && result.id !== target.ref.id))
+      if (result.kind !== kind || (result.kind === "reply_revision" && result.id !== target?.ref.id))
         throw Error("Invalid Doc confirmation");
       storage.write("");
       onSaved(result);
-      const href = recordHref(result.href);
+      const href = "href" in result ? recordHref(result.href) : null;
       // A kept saved draft stays on the chat so the partner reads that Doc's wording was not used.
       if ((result.kind === "reply_draft" || result.kind === "reply_revision") && href && !keptSavedDraft(result))
         location.assign(href);
@@ -668,7 +700,7 @@ function ProposalEditor({
       if (controller.signal.aborted) return;
       if (error instanceof DocRequestFailed && error.status >= 400 && error.status < 500 && error.status !== 429) {
         writeDraft({ edits });
-        setNotice(proposalRefusal(error, kind === "reply_revision" ? target.ref.id : undefined));
+        setNotice(proposalRefusal(error, kind === "reply_revision" ? suggestion.target.ref.id : undefined));
       } else {
         setNotice({ text: saveUncertain });
       }
@@ -691,62 +723,74 @@ function ProposalEditor({
       }}
     >
       <p className="doc-chat__proposal-for">
-        {proposalCopy[kind].what} {targetHref ? <a href={targetHref}>{target.label}</a> : target.label}
-      </p>
-      <fieldset disabled={Boolean(idempotency_key)}>
-        {"text" in edits ? (
+        {kind === "preference" ? (
           <>
-            <textarea
-              aria-label="Note"
-              required
-              maxLength={4000}
-              value={edits.text}
-              onChange={(event) => writeDraft({ edits: { text: event.currentTarget.value } })}
-            />
-            {fieldNotice("text")}
-          </>
-        ) : "what" in edits ? (
-          <>
-            <textarea
-              aria-label="Next step"
-              required
-              maxLength={4000}
-              value={edits.what}
-              onChange={(event) => writeDraft({ edits: { ...edits, what: event.currentTarget.value } })}
-            />
-            {fieldNotice("what")}
-            {fieldNotice("due_on")}
+            {suggestion.value === null && "Reset to default · "}
+            {preferenceSummary(suggestion)}
           </>
         ) : (
           <>
-            {edits.subject !== undefined && (
-              <>
-                <input
-                  aria-label="Subject"
-                  placeholder="Subject"
-                  required
-                  type="text"
-                  maxLength={998}
-                  value={edits.subject}
-                  onChange={(event) => writeDraft({ edits: { ...edits, subject: event.currentTarget.value } })}
-                />
-                {fieldNotice("subject")}
-              </>
-            )}
-            {edits.body !== undefined && (
-              <>
-                <textarea
-                  aria-label="Reply"
-                  required
-                  value={edits.body}
-                  onChange={(event) => writeDraft({ edits: { ...edits, body: event.currentTarget.value } })}
-                />
-                {fieldNotice("body")}
-              </>
-            )}
+            {proposalCopy[kind].what}{" "}
+            {targetHref ? <a href={targetHref}>{suggestion.target.label}</a> : suggestion.target.label}
           </>
         )}
-      </fieldset>
+      </p>
+      {kind !== "preference" && (
+        <fieldset disabled={Boolean(idempotency_key)}>
+          {"text" in edits ? (
+            <>
+              <textarea
+                aria-label="Note"
+                required
+                maxLength={4000}
+                value={edits.text}
+                onChange={(event) => writeDraft({ edits: { text: event.currentTarget.value } })}
+              />
+              {fieldNotice("text")}
+            </>
+          ) : "what" in edits ? (
+            <>
+              <textarea
+                aria-label="Next step"
+                required
+                maxLength={4000}
+                value={edits.what}
+                onChange={(event) => writeDraft({ edits: { ...edits, what: event.currentTarget.value } })}
+              />
+              {fieldNotice("what")}
+              {fieldNotice("due_on")}
+            </>
+          ) : (
+            <>
+              {edits.subject !== undefined && (
+                <>
+                  <input
+                    aria-label="Subject"
+                    placeholder="Subject"
+                    required
+                    type="text"
+                    maxLength={998}
+                    value={edits.subject}
+                    onChange={(event) => writeDraft({ edits: { ...edits, subject: event.currentTarget.value } })}
+                  />
+                  {fieldNotice("subject")}
+                </>
+              )}
+              {edits.body !== undefined && (
+                <>
+                  <textarea
+                    aria-label="Reply"
+                    required
+                    value={edits.body}
+                    onChange={(event) => writeDraft({ edits: { ...edits, body: event.currentTarget.value } })}
+                  />
+                  {fieldNotice("body")}
+                </>
+              )}
+            </>
+          )}
+        </fieldset>
+      )}
       {notice && !notice.fields && (
         <p role="alert">
           {notice.text} {notice.link && <a href={notice.link.href}>{notice.link.label}</a>}
@@ -766,7 +810,13 @@ function ProposalEditor({
           </>
         )}
         <button className="btn btn-primary" type="submit" disabled={saving || notice?.requiresReview}>
-          {saving ? "Saving…" : idempotency_key ? "Retry save" : proposalCopy[kind].save}
+          {saving
+            ? "Saving…"
+            : idempotency_key
+              ? "Retry save"
+              : kind === "preference" && suggestion.value === null
+                ? "Reset preference"
+                : proposalCopy[kind].save}
         </button>
       </div>
     </form>
@@ -1293,7 +1343,7 @@ function DocChat() {
                       )
                     )}
                     {suggestion && turn.confirmation ? (
-                      <SavedProposal result={turn.confirmation} target={suggestion.target} />
+                      <SavedProposal result={turn.confirmation} suggestion={suggestion} />
                     ) : (
                       suggestion &&
                       storage && (
