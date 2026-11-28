@@ -71,7 +71,10 @@
         <button class="btn btn-primary" type="button" id="addDealOpen" aria-haspopup="dialog">Add deal</button>
     </div>
 
-    <p id="boardLive" aria-live="polite" role="status">Updating…</p>
+    <div id="boardSummary">
+      <p id="boardLive" aria-live="polite" role="status">Updating…</p>
+      <button class="btn" id="openDealsDefinitionOpen" type="button" aria-haspopup="dialog" aria-controls="openDealsDefinition" hidden>What counts?</button>
+    </div>
     <p class="sr-only" id="dragLive" aria-live="assertive"></p>
 
     <div class="pending-bar" id="pendingWrites" role="alert" hidden></div>
@@ -93,6 +96,21 @@
 
     </div>
   </main>
+
+  <dialog id="openDealsDefinition" class="dialog" aria-labelledby="openDealsDefinitionTitle">
+    <form method="dialog">
+      <header>
+        <h2 id="openDealsDefinitionTitle">Open deals</h2>
+        <button class="btn icon-btn" id="openDealsDefinitionClose" type="submit" aria-label="Close" autofocus>×</button>
+      </header>
+      <div class="dialog-body" role="status">
+        <p id="openDealsDefinitionText"></p>
+        <p id="openDealsDefinitionLocal" hidden></p>
+        <p class="dialog-context" id="openDealsDefinitionApproval" hidden></p>
+      </div>
+      <button class="btn" id="openDealsDefinitionRetry" type="button" hidden>Retry</button>
+    </form>
+  </dialog>
 
   <dialog id="addDealDialog" class="dialog" aria-labelledby="addDealTitle">
     <form id="addDealForm">
