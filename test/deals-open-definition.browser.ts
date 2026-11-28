@@ -19,8 +19,9 @@ const definition = {
   effective_on: "2026-11-28",
 };
 
+const firstDeal = { id: "1", name: "Example Orthodontics", owner: "joe", phase: "pending" };
 const deals = [
-  { id: "1", name: "Example Orthodontics", owner: "joe", phase: "pending" },
+  firstDeal,
   { id: "2", name: "Example Imaging", owner: "dell", phase: "legal" },
   { id: "3", name: "Example Dental", owner: "joe", phase: "research", operating_state: "parked" },
   { id: "4", name: "Example Eye Care", owner: "dell", phase: null },
@@ -63,6 +64,7 @@ async function openBoard(
               closed_deals: [],
               lost_deals: [],
             });
+          if (path === `/api/engine/deals/${firstDeal.id}`) return Response.json(firstDeal);
           return new Response(null, { status: 404 });
         },
       },
@@ -134,18 +136,53 @@ for (const [partner, width, height] of [
   });
 }
 
-test("closing the definition while offline focuses the board's Refresh button", async (t) => {
+for (const disableRefresh of [false, true]) {
+  test(
+    disableRefresh
+      ? "closing the offline definition with Refresh disabled focuses the Local Deals heading"
+      : "closing the offline definition focuses the Local Deals heading",
+    async (t) => {
+      const { page } = await openBoard(t, "joe", { width: 1280, height: 640 });
+      const trigger = page.getByRole("button", { name: "What counts?" });
+      if (disableRefresh) {
+        const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+        await refresh.evaluate((button) => button.setAttribute("disabled", ""));
+        await expect(refresh).toBeDisabled();
+      }
+      await trigger.click();
+      const dialog = page.getByRole("dialog", { name: "Open deals" });
+      await dialog.getByText(definition.definition, { exact: true }).waitFor();
+
+      await page.context().setOffline(true);
+      await trigger.waitFor({ state: "hidden" });
+      await page.keyboard.press("Escape");
+
+      await dialog.waitFor({ state: "hidden" });
+      await expect(page.getByRole("heading", { name: "Local Deals", level: 1 })).toBeFocused();
+    },
+  );
+}
+
+test("closing the definition after going forward to a deal focuses the deal heading", async (t) => {
   const { page } = await openBoard(t, "joe", { width: 1280, height: 640 });
-  await page.getByRole("button", { name: "What counts?" }).click();
+  const trigger = page.getByRole("button", { name: "What counts?" });
   const dialog = page.getByRole("dialog", { name: "Open deals" });
+  const dealHeading = page.getByRole("heading", { name: firstDeal.name, level: 1 });
+  const detailRefresh = page.getByRole("button", { name: "Refresh deal", exact: true });
+
+  await page.getByRole("button", { name: firstDeal.name, exact: true }).click();
+  await detailRefresh.waitFor();
+  await page.goBack();
+  await trigger.click();
   await dialog.getByText(definition.definition, { exact: true }).waitFor();
 
-  await page.context().setOffline(true);
-  await page.locator("#openDealsDefinitionOpen").waitFor({ state: "hidden" });
+  await page.goForward();
+  await detailRefresh.waitFor();
+  await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape");
 
   await dialog.waitFor({ state: "hidden" });
-  await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeFocused({ timeout: 3000 });
+  await expect(dealHeading).toBeFocused();
 });
 
 for (const [status, message] of [
