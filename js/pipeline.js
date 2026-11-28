@@ -25,7 +25,7 @@ import { clearPrivateTextDrafts, privateSession, privateTextDraft, sessionFetch 
 import { pageDocContext, selectDocRecord, setDocFilters, publishDocRead } from './doc-context.js';
 import { createCommandDock } from './command-dock.js';
 import { readWithDeadline } from './auto-refresh.mjs';
-import { fetchRead } from './current-read.mjs';
+import { createCurrentRead, fetchRead } from './current-read.mjs';
 import { preserveBoardFocus } from './board-focus.mjs';
 import { showScrollThumbs } from './ui-scroll-thumb.generated.js';
 import { performCommand, pendingCommand } from './command-feedback.mjs';
@@ -412,7 +412,9 @@ function visibleBoardDeals() {
     .filter(d => state.scopeFilter !== 'no-next-step' || missingNextStep(d));
 }
 function renderBoardMessage(status = state.boardSync?.status()) {
-  if (status && (!status.online || [HEALTH.FAILED,HEALTH.RENDER_FAILED].includes(status.board_health))) {
+  const failed = status && (!status.online || [HEALTH.FAILED,HEALTH.RENDER_FAILED].includes(status.board_health));
+  $('openDealsDefinitionOpen').hidden = failed || !state.boardRead;
+  if (failed) {
     say('The board is unavailable. Refresh to try again.');
     return;
   }
@@ -477,10 +479,10 @@ function renderBoard() {
     const topbar = $('appTopbar');
     if (topbar && heading.parentElement !== topbar) topbar.append(heading);
   } else if (heading.parentElement !== $('main')) {
-    $('boardLive').before(heading);
+    $('boardSummary').before(heading);
   }
   board.hidden = timeline || ['closed','lost'].includes(state.view);
-  $('boardLive').hidden = timeline || ['closed','lost'].includes(state.view);
+  $('boardSummary').hidden = timeline || ['closed','lost'].includes(state.view);
   $('closedDealsView').hidden = !['closed','lost'].includes(state.view);
   $('parkedToggle').hidden = timeline || ['closed','lost'].includes(state.view);
   if (['closed','lost'].includes(state.view)) { renderClosedDeals(); return; }
@@ -2867,8 +2869,80 @@ function positionPathList(more) {
   Object.assign(panel.style, { top: `${tile.bottom}px`, left: `${Math.max(0, Math.min(tile.left, innerWidth - width))}px`, width: `${width}px`, maxHeight: `${Math.max(0, innerHeight - tile.bottom)}px` });
 }
 
+const openDealsDefinitionPath = '/api/engine/ontology/definitions/open_deals';
+
+function restoreOpenDealsDefinitionFocus(opener) {
+  const openerAvailable = opener.isConnected && !opener.matches(':disabled') &&
+    opener.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  const heading = $('recordPanel').hidden ? $('pageTitle') : $('panelTitle');
+  (openerAvailable ? opener : heading).focus({preventScroll:true});
+}
+
+function wireOpenDealsDefinition() {
+  const dialog = $('openDealsDefinition');
+  const open = $('openDealsDefinitionOpen');
+  const close = $('openDealsDefinitionClose');
+  const text = $('openDealsDefinitionText');
+  const local = $('openDealsDefinitionLocal');
+  const approval = $('openDealsDefinitionApproval');
+  const retry = $('openDealsDefinitionRetry');
+  const read = createCurrentRead({ timeoutMs: 10000 });
+
+  function load() {
+    text.textContent = 'Loading the Open deals definition…';
+    local.hidden = approval.hidden = retry.hidden = true;
+    void read.run(async ({ signal }) => {
+      const response = await sessionFetch(openDealsDefinitionPath, { signal });
+      if (response.status === 204) return null;
+      if (!response.ok) throw new Error('Definition unavailable');
+      const result = await response.json();
+      if (result === null) return null;
+      const { key, definition, scope_definitions, revision, effective_on } = result;
+      const localDeals = scope_definitions?.local_deals;
+      const effective = typeof effective_on === 'string' && formatCalendarDate(effective_on);
+      if (key !== 'open_deals' || typeof definition !== 'string' || !definition.trim() ||
+          typeof localDeals !== 'string' || !localDeals.trim() || !Number.isSafeInteger(revision) || revision < 1 || !effective)
+        throw new Error('Invalid Open deals definition');
+      return { definition, localDeals, revision, effective };
+    }, {
+      success(result) {
+        if (!dialog.open) return;
+        if (!result) {
+          text.textContent = 'There is no approved Open deals definition yet.';
+          retry.hidden = false;
+          return;
+        }
+        text.textContent = result.definition;
+        local.textContent = result.localDeals;
+        approval.textContent = `Version ${result.revision} · Approved definition · Effective ${result.effective}`;
+        local.hidden = approval.hidden = false;
+      },
+      failure() {
+        if (!dialog.open) return;
+        text.textContent = 'The Open deals definition is unavailable.';
+        retry.hidden = false;
+      },
+    });
+  }
+
+  open.addEventListener('click', () => {
+    dialog.showModal();
+    load();
+  });
+  retry.addEventListener('click', () => {
+    close.focus();
+    load();
+  });
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    read.invalidate();
+    restoreOpenDealsDefinitionFocus(open);
+  });
+}
+
 function wire() {
   wireBoard();
+  wireOpenDealsDefinition();
   const repositionPathList = () => {
     const more = $('panelBody')?.querySelector('.deal-path-more[open]');
     if (more) positionPathList(more);
