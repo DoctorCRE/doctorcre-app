@@ -2869,6 +2869,13 @@ function positionPathList(more) {
 
 const openDealsDefinitionPath = '/api/engine/ontology/definitions/open_deals';
 
+function restoreOpenDealsDefinitionFocus(opener) {
+  const openerAvailable = opener.isConnected && !opener.matches(':disabled') &&
+    opener.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  const heading = $('recordPanel').hidden ? $('pageTitle') : $('panelTitle');
+  (openerAvailable ? opener : heading).focus({preventScroll:true});
+}
+
 function wireOpenDealsDefinition() {
   const dialog = $('openDealsDefinition');
   const open = $('openDealsDefinitionOpen');
@@ -2927,8 +2934,7 @@ function wireOpenDealsDefinition() {
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
     read.invalidate();
-    const target = open.checkVisibility() ? open : $('retryRead');
-    target.focus();
+    restoreOpenDealsDefinitionFocus(open);
   });
 }
 
