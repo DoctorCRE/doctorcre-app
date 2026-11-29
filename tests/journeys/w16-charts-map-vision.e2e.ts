@@ -25,13 +25,13 @@ test("W16 the By phase chart draws its bars in proportion to the board", async (
   await serveFixtures(browser);
   await app.open("/?view=charts&mode=live");
   await expect(browser.locator("#chartPhase tbody tr").first()).toBeVisible();
-  test.skip(await browser.evaluate(() => innerWidth < 480), "the phone view draws no bars");
   const rows = await browser.evaluate(() =>
     Array.from(document.querySelectorAll("#chartPhase tbody tr"), (row) => {
       const count = Number(row.querySelector(".chart-count")?.textContent);
       const bar = row.querySelector(".chart-bar");
       const cell = row.querySelector(".chart-bar-cell");
       return {
+        phase: row.querySelector("th")?.textContent?.trim() ?? "",
         count,
         width: bar?.getBoundingClientRect().width ?? 0,
         cellWidth: cell
@@ -42,6 +42,20 @@ test("W16 the By phase chart draws its bars in proportion to the board", async (
       };
     }),
   );
+  assert.deepEqual(
+    rows.map(({ phase, count }) => [phase, count]),
+    [
+      ["Prospective Client", 31],
+      ["Research", 17],
+      ["Site Selection", 1],
+      ["Negotiating", 9],
+      ["Legal", 6],
+      ["Due Diligence", 5],
+      ["Closing", 1],
+      ["Closed", 4],
+    ],
+  );
+  test.skip(await browser.evaluate(() => matchMedia("(max-width: 480px)").matches), "the phone view draws no bars");
   const largest = Math.max(...rows.map((row) => row.count));
   assert.ok(largest > 0);
   for (const row of rows) {
