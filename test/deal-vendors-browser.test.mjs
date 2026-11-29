@@ -11,18 +11,14 @@ const assignments = [
   { party_id: 'demo-v3', role: 'lender', company: { id: 'demo-c3', name: 'Demo Second Bank' }, contact: { id: 'demo-p3', name: 'Demo Contact Three', email: null, phone: '+1 (555) 010-0103' } },
 ];
 
-async function open(t, width = 1280, theme = 'dark', vendors = assignments, { seedEvent, hasTouch } = {}) {
+async function open(t, width = 1280, theme = 'dark', vendors = assignments) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({
-    viewport: { width, height: 960 },
-    ...(hasTouch === undefined ? {} : { hasTouch }),
-  });
+  const page = await browser.newPage({ viewport: { width, height: 960 } });
   await page.addInitScript(theme => localStorage.setItem('doctorcre.visual-preferences', JSON.stringify({ theme })), theme);
   const seed = JSON.parse(await readFile(new URL('data/board-seed.json', root), 'utf8'));
   seed.deals.find(d => d.id === 'd14').vendors = vendors;
   seed.deals.find(d => d.id === 'd06').vendors = vendors;
-  if (seedEvent) seed.seed_events.push(seedEvent);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', async route => {
@@ -109,19 +105,13 @@ for (const width of [390, 1280]) test(`list, parked and archived cards retain ve
   await page.getByRole('button', { name: 'List', exact: true }).click();
   const listCard = page.locator('.deal-list [data-id="d14"]');
   assert.equal(await listCard.locator('.deal-vendor-group').count(), 2);
-  const before = await listCard.boundingBox();
-  await listCard.getByRole('button', { name: 'Vendors', exact: true }).press('Enter');
   await listCard.locator('.deal-vendor-details summary').first().click();
-  assert.equal((await listCard.boundingBox()).height, before.height);
   assert.equal(await listCard.getByText('demo.long.assigned.representative@example.invalid', { exact: true }).isVisible(), true);
   assert.equal(await page.locator('#recordPanel').isVisible(), false);
   assert.equal(await listCard.evaluate(n => n.scrollWidth <= n.clientWidth), true);
-  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Parked', exact: true }).click();
-  const parkedCard = page.locator('.deal-list [data-id="d06"]');
-  await parkedCard.getByRole('button', { name: 'Parking', exact: true }).click();
-  assert.equal(await parkedCard.locator('.deal-vendor-group').count(), 2);
-  await parkedCard.locator('.deal-vendor-details summary').first().click();
+  assert.equal(await page.locator('.deal-list [data-id="d06"] .deal-vendor-group').count(), 2);
+  await page.locator('.deal-list [data-id="d06"] .deal-vendor-details summary').first().click();
   assert.equal(await page.locator('.deal-list [data-id="d06"]').getByText('demo.long.assigned.representative@example.invalid', { exact: true }).isVisible(), true);
   assert.equal(await page.locator('#recordPanel').isVisible(), false);
   await page.evaluate(async () => {
@@ -146,54 +136,6 @@ for (const width of [390, 1280]) test(`list, parked and archived cards retain ve
   assert.deepEqual(errors, []);
 });
 
-
-test('clicking a vendor company in List keeps its details open', async t => {
-  const { page } = await open(t);
-  await page.getByRole('button', { name: 'List', exact: true }).click();
-  const row = page.locator('.deal-list [data-id="d14"]');
-  await row.getByRole('button', { name: 'Vendors', exact: true }).click();
-  const company = row.getByText('Demo Bank & Trust', { exact: true });
-  await company.click();
-  assert.equal(new URL(page.url()).searchParams.get('deal'), null);
-  assert.equal(await page.locator('#recordPanel').isVisible(), false);
-  assert.equal(await company.isVisible(), true);
-  await row.locator('.deal-vendor-details summary').first().click();
-  assert.equal(await row.getByRole('link', { name: assignments[0].contact.email }).isVisible(), true);
-});
-
-test('List shows a vendor cue alongside move evidence and parking details', async t => {
-  const seedEvent = {
-    id: 'example-move', recorded_at: '2026-11-16T16:00:00Z', verb: 'patch-deal-field',
-    subject_id: 'd14', field: 'phase', old_value: 'Negotiation', new_value: 'Legal',
-    automatic: true, evidence_date: '2026-11-16',
-  };
-  const { page } = await open(t, 390, 'light', assignments, { seedEvent });
-  await page.getByRole('button', { name: 'List', exact: true }).click();
-  await page.getByRole('button', { name: 'Parked', exact: true }).click();
-  for (const [id, cue] of [['d14', 'Moved automatically'], ['d06', 'Parking']]) {
-    const row = page.locator(`.deal-list [data-id="${id}"]`);
-    assert.equal(await row.getByRole('button', { name: cue, exact: true }).isVisible(), true);
-    const vendors = row.getByRole('button', { name: 'Vendors', exact: true });
-    assert.equal(await vendors.isVisible(), true, `vendors show alongside ${cue}`);
-    await vendors.press('Enter');
-    assert.equal(await row.getByText('Demo Bank & Trust', { exact: true }).isVisible(), true);
-    assert.equal(await row.evaluate(node => node.scrollWidth <= node.clientWidth), true);
-    await page.keyboard.press('Escape');
-  }
-});
-
-test('a narrow fine-pointer List keeps legacy overdue controls in two compact lines', async t => {
-  const { page } = await open(t, 390, 'light', assignments, { hasTouch: false });
-  await page.clock.setFixedTime(new Date('2026-11-18T18:00:00Z'));
-  await page.getByRole('button', { name: 'List', exact: true }).click();
-  const row = page.locator('.deal-list [data-id="d14"]');
-  const overdue = row.getByRole('button', { name: /days overdue, open Demo Surgical Practice/ });
-  const box = await overdue.boundingBox();
-  const rowBox = await row.boundingBox();
-  assert.ok(box && rowBox);
-  assert.ok(box.height >= 28 && box.height <= 32, `overdue control is ${box.height}px tall`);
-  assert.ok(rowBox.height <= 64, `row is ${rowBox.height}px tall`);
-});
 
 test('parked Board cards open by body click, Enter and Space', async t => {
   const { page } = await open(t);

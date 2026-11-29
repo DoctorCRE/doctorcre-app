@@ -185,9 +185,9 @@
 .deal-list-phase small { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 
 .deal-list .deal-row {
-  grid-template-columns: minmax(var(--touch), 1fr) minmax(0, auto) 22px;
-  grid-template-areas: "name actions owner" "step attention attention";
-  align-items: center; gap: 0 var(--space-2); padding: 0 var(--space-3) var(--space-1);
+  grid-template-columns: minmax(var(--touch), 1fr) auto;
+  grid-template-areas: "name meta" "step step";
+  align-items: center; gap: 0 var(--space-2); padding: 0 var(--space-3);
 }
 .deal-list .deal-row .work-card-title { grid-area: name; min-width: 0; }
 .deal-list .deal-row .card-open, .deal-list-next-step {
@@ -195,7 +195,11 @@
 }
 .deal-list .deal-row .card-open { width: 100%; }
 .deal-list .deal-row :is(button, summary, a) { min-width: var(--touch); min-height: var(--touch); }
-.deal-list .deal-row .work-card-body, .deal-list .deal-row .work-card-meta { display: contents; }
+.deal-list .deal-row .work-card-body { display: contents; }
+.deal-list .deal-row .work-card-meta {
+  grid-area: meta; display: flex; justify-content: end; align-items: center; gap: var(--space-2);
+}
+.deal-list .deal-row .owner { margin-inline-start: 0; }
 .deal-list .deal-row .deal-row-next {
   grid-area: step; display: flex; min-width: 0; align-items: center; gap: var(--space-2);
   color: var(--fg-muted); font-size: var(--font-size-1);
@@ -205,66 +209,34 @@
 .deal-row-next [data-tone="today"] { color: var(--status-warn-ink); }
 .deal-row-next [data-tone="late"] { color: var(--status-danger-ink); }
 .deal-list .deal-row-next .attention-flag { padding-inline: 0; }
-.deal-list .deal-row .owner { grid-area: owner; justify-self: end; }
 .deal-attention-label {
-  grid-area: attention; justify-self: end; padding: 2px var(--space-1); border-radius: var(--radius-1);
+  padding: 2px var(--space-1); border-radius: var(--radius-1);
   background: color-mix(in srgb, var(--status-warn) 12%, var(--surface-2)); color: var(--status-warn-ink);
-  font-size: var(--font-size-1); white-space: nowrap;
+  white-space: nowrap;
 }
-.deal-list .deal-row .work-card-actions {
-  grid-area: actions; display: flex; flex-wrap: nowrap; gap: var(--space-1); min-width: 0;
+.deal-list .work-card-actions {
+  grid-column: 1 / -1; min-width: 0; padding-block-end: var(--space-1);
+  color: var(--fg-muted); font-size: var(--font-size-1);
 }
-.deal-list .work-card-actions > :is(.client-portal-link, [data-revive]) {
-  flex: none; padding: 0 var(--space-1); white-space: nowrap;
+.deal-list .work-card-actions > :is(.client-portal-link, [data-revive]) { padding: 0 var(--space-1); }
+.deal-list .auto-move, .deal-list .auto-move > :is(span, div) { display: inline; }
+.deal-list .auto-move > div::before { content: " · "; }
+.deal-row-parking { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
+.deal-list .deal-vendors { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-3); margin: 0; }
+.deal-list :is(.deal-vendor-group, .deal-vendor-group li) {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0;
 }
-.deal-list .deal-row .deal-row-details {
-  padding: 0 var(--space-1); border: 0; background: transparent; color: var(--fg-muted);
-  font: inherit; font-size: var(--font-size-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
-}
-.deal-list .deal-row .deal-row-details:hover { color: var(--fg); }
-.deal-list .deal-row .auto-move:has(summary) { min-width: var(--touch); }
-.deal-list .deal-row .auto-move summary {
-  display: flex; align-items: center; min-width: 0; padding: 0 var(--space-1);
-  cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
-}
-.deal-list .deal-row .auto-move summary > span:first-child {
-  display: block; white-space: nowrap; text-overflow: ellipsis;
-}
-.deal-list .deal-row .auto-move .phase-move-evidence { display: none; }
-.deal-list .deal-row .auto-move details[open] .phase-move-evidence {
-  display: block; position: absolute; z-index: 1; inset: auto var(--space-3) 0 auto;
-  max-width: calc(100% - 2 * var(--space-3)); padding: var(--space-1) var(--space-2);
-  border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2);
-  background: var(--surface-1); box-shadow: var(--shadow-overlay);
-}
-.deal-row-panel {
-  width: min(24rem, calc(100vw - 2 * var(--space-4))); max-height: 60dvh; overflow: auto;
-  padding: var(--space-4); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-3);
-  background: var(--surface-1); color: var(--fg); box-shadow: var(--shadow-overlay); font-size: var(--font-size-1);
-}
-.deal-row-panel:popover-open { display: grid; gap: var(--space-2); }
-.deal-row-panel dl { margin: 0; }
-@supports (position-area: block-end) {
-  .deal-row-panel { inset: auto; margin: var(--space-1) 0; position-area: block-end span-inline-start; position-try-fallbacks: flip-block; }
-}
-@media (width < 1024px) {
-  .deal-list .deal-row:has([data-revive]) {
-    grid-template-columns: minmax(var(--touch), 1fr) minmax(0, auto) auto 22px;
-    grid-template-areas: "name name attention owner" "step actions actions actions";
-  }
+.deal-list .deal-vendor-record {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); text-underline-offset: 3px;
 }
 @media (pointer: fine) and (width < 1024px) {
-  .deal-list .deal-row:has(.attention-flag, [data-revive]) { padding-block-end: 0; }
-  .deal-list .deal-row-next .attention-flag,
-  .deal-list .deal-row:has([data-revive]) :is(.work-card-actions > button, .auto-move summary) {
-    min-height: calc(var(--touch) - var(--space-1));
-  }
+  .deal-list .deal-row-next .attention-flag { min-height: calc(var(--touch) - 2px); }
 }
 @media (min-width: 1024px) {
   .deal-list .deal-row {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) 8rem auto 22px;
-    grid-template-areas: "name step attention actions owner"; min-height: 36px; padding-block-end: 0;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(8rem, max-content);
+    grid-template-areas: "name step meta";
+    min-height: 36px;
   }
 }
 @media (hover: hover) {

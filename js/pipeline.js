@@ -199,7 +199,7 @@ function listNextStepHtml(deal) {
   const overdue = legacyToday && overdueLabel(overdueSince(deal, legacyToday), legacyToday);
   const caption = overdue ? renderOverdueFlag(deal.id, dealTitle(deal), overdue, due?.text, label) : label;
   const missing = state.boardFromEngine ? 'No next step set' : 'Next step missing';
-  return `<div class="deal-row-next"><p class="deal-list-next-step"${text ? ` title="${esc(text)}"` : ''}>${esc(text || missing)}</p>${caption}</div>`;
+  return `<div class="deal-row-next"><p class="next-line deal-list-next-step"${text ? ` title="${esc(text)}"` : ''}>${esc(text || missing)}</p>${caption}</div>`;
 }
 function dealAttentionHtml(deal) {
   return attentionReason(deal) ? '<span class="deal-attention-label">Needs attention</span>' : '';
@@ -228,28 +228,17 @@ function cardHtml(deal) {
 function rowHtml(deal) {
   const parked = deal.operating_state === 'parked';
   const attention = attentionReason(deal) !== null;
-  const parking = parked ? `<span class="deal-stage">${esc(columnLabel(deal.phase))}</span>${parkingSummaryHtml(deal)}` : '';
+  const parking = parked ? `<div class="deal-row-parking"><span class="deal-stage">${esc(columnLabel(deal.phase))}</span>${parkingSummaryHtml(deal)}</div>` : '';
   const website = parked && state.nextDealSaves ? renderClientPortalLink(deal.client_portal_url, deal.id) : '';
   const revive = parked ? `<button class="btn btn-quiet" type="button" data-revive="${esc(deal.id)}">Revive</button>` : '';
-  const phaseReceipt = automaticPhaseReceipt(deal, null, { showEngineMoves: state.boardFromEngine, canUndo: false });
-  const receipt = renderPhaseReceipt(deal, phaseReceipt, '', true);
-  const legacyReceipt = receipt ? '' : autoHtml(deal);
-  const vendors = renderDealVendors(deal.vendors);
-  const details = `${legacyReceipt}${parking}${vendors}`;
-  const detailsId = `deal-row-details-${esc(deal.id)}`;
-  const detailLabels = [
-    legacyReceipt ? 'Moved automatically' : parked ? 'Parking' : '',
-    vendors ? 'Vendors' : '',
-  ];
-  const detailButtons = detailLabels.filter(Boolean).map(label =>
-    `<button class="deal-row-details" type="button" popovertarget="${detailsId}">${esc(label)}</button>`,
-  ).join('');
-  const detailsPanel = details ? `<div class="deal-row-panel" id="${detailsId}" popover>${details}</div>` : '';
+  const move = automaticPhaseReceipt(deal, null, { showEngineMoves: state.boardFromEngine, canUndo: false });
+  const receipt = renderPhaseReceipt(deal, move, autoHtml(deal));
+  const vendors = renderDealVendors(deal.vendors, { linkRecords: true });
   return workCard({ variant: 'row', className: `kanban-card deal-row${parked && !state.boardFromEngine ? ' parked-card' : ''}`, heading: 'h4', attributes: `data-id="${esc(deal.id)}" data-shortcut-card tabindex="0" data-attention="${attention}"`,
     title: `<button class="card-open" type="button" data-open="${esc(deal.id)}" data-shortcut-open>${esc(dealTitle(deal))}</button>`,
     meta: `${dealAttentionHtml(deal)}${ownerMarkHtml(actorName(deal.owner))}`,
     body: listNextStepHtml(deal),
-    actions: `${receipt}${detailButtons}${detailsPanel}${website}${revive}` });
+    actions: `${receipt}${parking}${website}${revive}${vendors}` });
 }
 function parkingSummaryHtml(deal) {
   return state.nextDealSaves ? parkingDetailsHtml(deal)
@@ -450,7 +439,8 @@ function toggleParked() {
 
 function dealListGroupHtml({ slug, label, deals }, expanded) {
   const headingId = `deal-list-${slug}`;
-  return `<section class="deal-list-phase" data-column="${slug}" aria-labelledby="${headingId}">
+  const region = slug === 'parked' ? `aria-label="${label} · ${deals.length}"` : `aria-labelledby="${headingId}"`;
+  return `<section class="deal-list-phase" data-column="${slug}" ${region}>
     <h3 id="${headingId}"><button type="button" data-collapse-stage="${slug}" aria-expanded="${expanded}">${label} <small>${deals.length}</small></button></h3>
     ${expanded ? urgencyOrder(deals).map(rowHtml).join('') : ''}
   </section>`;
@@ -2798,7 +2788,6 @@ function wireBoard() {
   ];
   bindCardQuickMenu(board, {
     card: '.kanban-card',
-    exclude: '.deal-row-panel, .auto-move summary',
     name: card => card.querySelector('.card-open')?.textContent?.trim() || '',
     actions: card => (card.classList.contains('deal-row') ? quickControls : quickControls.slice(0, 1))
       .map(([label, selector]) => [label, card.querySelector(selector)])
@@ -2851,7 +2840,7 @@ function wireBoard() {
     if (!card) return;
     // A lifted card keeps focus, even from its own controls: j/k would leave the lift and its target column behind.
     if ((event.key === 'j' || event.key === 'k') && state.lifted && state.lifted === card.dataset.id) { event.preventDefault(); return; }
-    if (event.target.closest('button,input,select,a,summary,.deal-vendor-details,.deal-row-panel')) return;
+    if (event.target.closest('button,input,select,a,summary,.deal-vendors')) return;
     if (state.view === 'list' || card.classList.contains('parked-card')) { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openWorkspace(card.dataset.id, card); } return; }
     const id = card.dataset.id;
     const deal = state.deals.get(id);
@@ -3041,7 +3030,7 @@ function wire() {
     if (undo) { runUndo(undo.dataset.undo); return; }
     const openDeal = event.target.closest('button[data-open-deal]');
     const card = event.target.closest('.kanban-card');
-    if (card && card.dataset.dragging !== 'true' && !event.target.closest('button,input,select,a,summary,.deal-vendor-details,.deal-board-reason,.deal-row-panel')) { openWorkspace(card.dataset.id, card); return; }
+    if (card && card.dataset.dragging !== 'true' && !event.target.closest('button,input,select,a,summary,.deal-vendors,.deal-board-reason')) { openWorkspace(card.dataset.id, card); return; }
     if (openDeal) {
       openWorkspace(openDeal.dataset.openDeal, null);
     }

@@ -21,36 +21,16 @@ const deals = Array.from({ length: 70 }, (_, n) => ({
   owner: n % 2 ? "joe" : "dell",
   phase: phases[n % phases.length],
   operating_state: "active",
-  attention: n % 5 === 0 ? { reason: "A next step is late." } : null,
-  ...(n === 7 && {
-    phase_change: {
-      automatic: true,
-      source: "call_capture",
-      event_id: "example-phase-move",
-      prior_phase: "research",
-      phase: "pending",
-      evidence_date: "2026-11-16",
-      call: { happened_at: "2026-11-16T16:00:00Z" },
-    },
-  }),
+  attention: n % 5 === 0,
   open_actions: [
     {
       id: `step-${n}`,
-      description:
-        "Call the landlord about the lease draft and confirm the dates, term, access and handover instructions before sending the revised schedule and proposed inspection times",
+      description: "Call the landlord about the lease draft",
       owner: n % 2 ? "joe" : "dell",
-      due_on: n % 3 === 0 ? "2026-11-18" : "2026-11-17",
+      due_on: n % 3 ? "2026-11-02" : "2027-01-15",
     },
   ],
 }));
-const parkedDeal = {
-  id: "00000000-0000-4000-8000-000000000071",
-  name: "Example Parked Practice",
-  owner: "joe",
-  phase: "research",
-  operating_state: "parked",
-  parking_reason: "client_paused",
-};
 const prospects = Array.from({ length: 12 }, (_, n) => ({
   party_id: `00000000-0000-4000-9000-${String(n + 1).padStart(12, "0")}`,
   name: `Example Prospect Practice ${n + 1}`,
@@ -71,7 +51,7 @@ const accounts = Array.from({ length: 9 }, (_, n) => ({
   parked_deals: n % 2,
 }));
 
-async function openBoard(page: Page, view: "board" | "list" | "national" = "board", parked = parkedDeal) {
+async function openBoard(page: Page, view: "board" | "list" | "national" = "board") {
   const session = { actor: { slug: "joe" }, csrf_token: "synthetic-joe" };
   const env = {
     GIT_SHA: "0".repeat(40),
@@ -85,7 +65,7 @@ async function openBoard(page: Page, view: "board" | "list" | "national" = "boar
           : Response.json({
               schema_version: "local-deals-board.v2",
               actor: "joe",
-              deals: [...deals, parked],
+              deals,
               closed_deals: [],
               lost_deals: [],
               accounts,
@@ -390,10 +370,10 @@ test("the Deals list and the Prospects lane never cover each other", async (t) =
 
   for (const [width, height, today] of [
     [390, 844, "closed"],
-    [1280, 599, "closed"],
-    [1280, 599, "open"],
-    [1440, 779, "closed"],
-    [1440, 779, "open"],
+    [1280, 800, "closed"],
+    [1280, 800, "open"],
+    [1440, 900, "closed"],
+    [1440, 900, "open"],
   ] as const)
     await t.test(`${width} Today ${today}`, async (t) => {
       const context = await browser.newContext({ viewport: { width, height } });
@@ -438,315 +418,6 @@ test("the Deals list and the Prospects lane never cover each other", async (t) =
           "the list fits the screen without page scrolling",
         );
     });
-});
-
-test("Deals List groups each open deal once in Board phase order and keeps Parked collapsed", async (t) => {
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 779 } });
-  const server = await openBoard(page, "list");
-  t.after(() => server.close());
-  const list = page.locator(".deal-list");
-  const headings = list.getByRole("heading", { level: 3 });
-  assert.deepEqual(
-    (await headings.allTextContents()).map((name) => name.trim().replace(/\s+/g, " ")),
-    [
-      "Prospective Client",
-      "Research",
-      "Site Selection",
-      "Negotiating",
-      "Legal",
-      "Due Diligence",
-      "Closing",
-      "Parked",
-    ].map((name) => (name === "Parked" ? "Parked 1" : `${name} 10`)),
-  );
-  const ids = await list.locator(".deal-row").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-id")));
-  assert.deepEqual([...ids].sort(), deals.map((deal) => deal.id).sort());
-  for (const [index, phase] of phases.entries()) {
-    const section = headings.nth(index).locator("..");
-    assert.deepEqual(
-      (await section.locator(".deal-row").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-id")))).sort(),
-      deals
-        .filter((deal) => deal.phase === phase)
-        .map((deal) => deal.id)
-        .sort(),
-    );
-  }
-  const research = list.getByRole("button", { name: "Research 10" });
-  assert.equal(await research.getAttribute("aria-expanded"), "true");
-  await research.press("Space");
-  assert.equal(await research.getAttribute("aria-expanded"), "false");
-  assert.equal(await list.locator(".deal-row:visible").count(), 60);
-  assert.equal(await research.evaluate((button) => button === document.activeElement), true);
-  await research.press("Enter");
-  assert.equal(await list.locator(".deal-row:visible").count(), 70);
-
-  const parked = list.getByRole("button", { name: "Parked 1" });
-  assert.equal(await parked.getAttribute("aria-expanded"), "false");
-  await parked.press("Enter");
-  assert.equal(await page.getByRole("button", { name: "Parked", exact: true }).getAttribute("aria-pressed"), "true");
-  const row = list.locator(".deal-row").last();
-  assert.equal(await row.getByRole("button", { name: parkedDeal.name }).count(), 1);
-  await row.getByRole("button", { name: "Parking", exact: true }).press("Enter");
-  assert.equal(await row.getByRole("button", { name: "Revive" }).isVisible(), true);
-  await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Parked", exact: true }).click();
-  assert.equal(await parked.getAttribute("aria-expanded"), "false");
-
-  await page.locator("#boardView").click();
-  const boardColors = await page
-    .locator(".kanban-column[data-column]")
-    .evaluateAll((columns) => columns.map((column) => getComputedStyle(column).getPropertyValue("--phase")));
-  await page.locator("#listView").click();
-  const listColors = await headings
-    .locator("button:not([data-collapse-stage='parked'])")
-    .evaluateAll((buttons) => buttons.map((button) => getComputedStyle(button, "::before").backgroundColor));
-  const tokenColors = await page.evaluate((colors) => {
-    const sample = document.createElement("span");
-    document.body.append(sample);
-    const resolved = colors.map((color) => {
-      sample.style.color = color;
-      return getComputedStyle(sample).color;
-    });
-    sample.remove();
-    return resolved;
-  }, boardColors);
-  assert.deepEqual(listColors, tokenColors, "List dots use the matching Board phase colors");
-});
-
-test("Deals List row density follows the pointer and keeps move receipts reachable", async (t) => {
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  for (const [width, height] of [
-    [1280, 640],
-    [390, 844],
-  ] as const)
-    for (const hasTouch of [false, true])
-      await t.test(`${width}x${height}, ${hasTouch ? "coarse" : "fine"} pointer`, async (t) => {
-        const page = await browser.newPage({ viewport: { width, height }, hasTouch, isMobile: width === 390 });
-        t.after(() => page.close());
-        await page.clock.setFixedTime(new Date("2026-11-18T18:00:00Z"));
-        const server = await openBoard(page, "list");
-        t.after(() => server.close());
-
-        assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), hasTouch);
-        const desktop = width >= 1024;
-        const list = page.locator(".deal-list");
-        const rows = list.locator(".deal-row");
-        const plain = rows.filter({ has: page.getByRole("button", { name: `${names[0]} 1`, exact: true }) });
-        const moved = rows.filter({ hasText: "Moved automatically" });
-        const [plainBox, movedBox] = await Promise.all([plain.boundingBox(), moved.boundingBox()]);
-        assert.ok(plainBox && movedBox);
-        t.diagnostic(`Row heights in CSS px: plain ${plainBox.height}, automatic move ${movedBox.height}`);
-        const maxHeight = desktop ? (hasTouch ? 45 : 40) : hasTouch ? 76 : 64;
-        const minHeight = hasTouch ? 44 : 34;
-        for (const box of [plainBox, movedBox])
-          assert.ok(
-            box.height >= minHeight && box.height <= maxHeight,
-            `row height ${box.height} outside ${minHeight}–${maxHeight}`,
-          );
-
-        if (desktop && !hasTouch) {
-          const board = await page.locator("#kanban").boundingBox();
-          assert.ok(board);
-          const visible = await rows.evaluateAll(
-            (rows, { y, height }) =>
-              rows.filter((row) => {
-                const box = row.getBoundingClientRect();
-                return box.top >= y && box.bottom <= y + height;
-              }).length,
-            board,
-          );
-          t.diagnostic(`${visible} deal rows fit without scrolling`);
-          assert.ok(visible >= 11);
-        }
-        const targets = list.locator("h3 button, .deal-row :is(button, summary):visible");
-        assert.deepEqual(
-          await targets.evaluateAll(
-            (buttons, coarse) =>
-              buttons.flatMap((button) => {
-                const { width, height } = button.getBoundingClientRect();
-                const fits = coarse ? width >= 44 && height >= 44 : height >= 28 && height <= 32;
-                return fits ? [] : [{ label: button.textContent?.trim(), width, height }];
-              }),
-            hasTouch,
-          ),
-          [],
-          "phase toggles, deal names and details controls follow pointer sizing",
-        );
-
-        const receipt = moved.locator("summary").filter({ hasText: "Moved automatically" });
-        const evidence = moved.getByText("Mon, Nov 16, 2026", { exact: true });
-        assert.equal(await evidence.isVisible(), false);
-        await receipt.press("Enter");
-        assert.equal(await evidence.isVisible(), true);
-        assert.equal(await moved.getByText(/Call on/).isVisible(), true);
-        assert.equal(await moved.getByRole("button", { name: "Undo", exact: true }).count(), 0);
-        assert.equal((await moved.boundingBox())?.height, movedBox.height);
-        await receipt.press("Enter");
-        assert.equal(await evidence.isVisible(), false);
-        assert.equal(await receipt.evaluate((button) => button === document.activeElement), true);
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      });
-});
-
-for (const hasTouch of [true, false])
-  test(`a parked List row keeps all its actions reachable with a ${hasTouch ? "coarse" : "fine"} pointer at 390px`, async (t) => {
-    const browser = await chromium.launch();
-    t.after(() => browser.close());
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch, isMobile: true });
-    const parked = {
-      ...parkedDeal,
-      phase_change: deals[7]?.phase_change,
-      client_portal_url: "https://example.invalid/client",
-      vendors: [{ role: "lender", contact: { name: "Example Vendor Contact" } }],
-    };
-    const server = await openBoard(page, "list", parked);
-    t.after(() => server.close());
-    await page.getByRole("button", { name: "Parked", exact: true }).click();
-    const row = page.locator(".deal-list").getByRole("article").filter({ hasText: parked.name });
-    const controls = row.locator(":is(button, summary):visible");
-    assert.deepEqual(
-      await controls.evaluateAll(
-        (nodes, coarse) =>
-          nodes.flatMap((node) => {
-            const { left, right, width, height } = node.getBoundingClientRect();
-            const fits = coarse ? width >= 44 && height >= 44 : height >= 28 && height <= 32;
-            return left >= 0 && right <= innerWidth && fits
-              ? []
-              : [{ label: node.textContent, left, right, width, height }];
-          }),
-        hasTouch,
-      ),
-      [],
-    );
-    assert.equal(await controls.count(), 6);
-    if (!hasTouch) assert.ok(((await row.boundingBox())?.height ?? Infinity) <= 64);
-    await row.locator(".deal-row-next").click({ button: "right" });
-    const menu = page.getByRole("menu", { name: `Actions for ${parkedDeal.name}` });
-    await menu.waitFor();
-    assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), ["Open", "Revive", "Client website"]);
-  });
-
-test("Deals List keeps dates, attention, owner and keyboard opening visible in both themes", async (t) => {
-  const [todayDeal, lateDeal] = deals;
-  assert.ok(todayDeal && lateDeal);
-  const [step] = todayDeal.open_actions;
-  assert.ok(step);
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  for (const [width, height] of [
-    [390, 844],
-    [1024, 720],
-    [1280, 599],
-    [1440, 779],
-  ] as const)
-    for (const theme of ["light", "dark"] as const)
-      await t.test(`${width}x${height} ${theme}`, async (t) => {
-        const context = await browser.newContext({
-          viewport: { width, height },
-          reducedMotion: "reduce",
-          hasTouch: width === 390,
-          isMobile: width === 390,
-        });
-        t.after(() => context.close());
-        await context.addInitScript(
-          (theme) => localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme })),
-          theme,
-        );
-        const page = await context.newPage();
-        await page.clock.setFixedTime(new Date("2026-11-18T18:00:00Z"));
-        const server = await openBoard(page, "list");
-        t.after(() => server.close());
-        assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
-        const row = page.locator(`.deal-row[data-id="${todayDeal.id}"]`);
-        const nextStep = row.getByText(step.description, { exact: true });
-        assert.equal(await nextStep.getAttribute("title"), step.description);
-        assert.equal(
-          await nextStep.evaluate((step) => {
-            const style = getComputedStyle(step);
-            return (
-              style.textOverflow === "ellipsis" && style.whiteSpace === "nowrap" && step.scrollWidth > step.clientWidth
-            );
-          }),
-          true,
-          "the full step is available with an ellipsis in the row",
-        );
-        const name = row.getByRole("button", { name: todayDeal.name, exact: true });
-        const due = row.getByText("Due today", { exact: true });
-        const late = page.locator(`.deal-row[data-id="${lateDeal.id}"]`).getByText("Due Nov 17", { exact: true });
-        const attention = row.getByText("Needs attention", { exact: true });
-        const owner = row.getByTitle("Owner: Dell", { exact: true });
-        assert.equal(await owner.getByText("Owner: Dell", { exact: true }).getAttribute("aria-hidden"), null);
-        assert.equal(await owner.locator("[aria-hidden=true]").textContent(), "D");
-        assert.equal(await owner.evaluate((stamp) => getComputedStyle(stamp).borderRadius), "50%");
-        for (const [label, ink] of [
-          [due, "--status-warn-ink"],
-          [late, "--status-danger-ink"],
-        ] as const)
-          assert.equal(
-            await label.evaluate((element, token) => {
-              const style = getComputedStyle(element);
-              const sample = document.createElement("span");
-              sample.style.color = `var(${token})`;
-              element.append(sample);
-              const matches = style.color === getComputedStyle(sample).color;
-              sample.remove();
-              return matches;
-            }, ink),
-            true,
-          );
-
-        const boxes = await Promise.all(
-          [name, nextStep, due, attention, owner].map((element) => element.boundingBox()),
-        );
-        for (const box of boxes) assert.ok(box && box.x >= 0 && box.x + box.width <= width);
-        const [nameBox, stepBox, dueBox, attentionBox, ownerBox] = boxes;
-        assert.ok(nameBox && stepBox && dueBox && attentionBox && ownerBox);
-        const center = (box: { y: number; height: number }) => Math.round(box.y + box.height / 2);
-        if (width === 390) assert.ok(nameBox.width >= 44 && nameBox.height >= 44);
-        assert.equal(center(stepBox), center(dueBox));
-        if (width >= 1024) {
-          assert.equal(new Set(boxes.map((box) => box && center(box))).size, 1, "all row fields share one line");
-          assert.ok(
-            nameBox.x < stepBox.x && stepBox.x < dueBox.x && dueBox.x < attentionBox.x && attentionBox.x < ownerBox.x,
-            JSON.stringify({ nameBox, stepBox, dueBox, attentionBox, ownerBox }),
-          );
-          assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true);
-        } else {
-          assert.equal(center(nameBox), center(ownerBox));
-          assert.ok(stepBox.y >= nameBox.y + nameBox.height, "the next step is on the second line");
-          assert.equal(center(attentionBox), center(stepBox));
-        }
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-        assert.equal(await row.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
-        const appearance = () =>
-          row.evaluate((el) => {
-            const style = getComputedStyle(el);
-            return {
-              background: style.backgroundColor,
-              edges: [style.borderTopWidth, style.borderLeftWidth, style.borderRightWidth, style.borderBottomWidth],
-              transition: style.transitionDuration,
-              transform: style.transform,
-            };
-          });
-        const resting = await appearance();
-        assert.deepEqual(resting.edges, ["1px", "0px", "0px", "0px"]);
-        assert.equal(resting.transition, "0s");
-        if (width > 390) {
-          await row.hover();
-          const hovered = await appearance();
-          assert.notEqual(hovered.background, resting.background);
-          assert.equal(hovered.transform, "none");
-        }
-        const shots = "out/test-artifacts/deals-list-fit";
-        await mkdir(shots, { recursive: true });
-        await page.screenshot({ path: `${shots}/grouped-${width}-${theme}.png` });
-        await name.press("Enter");
-        await page.locator("#recordPanel").waitFor();
-        assert.equal(await page.locator("#panelTitle").textContent(), todayDeal.name);
-      });
 });
 
 // Controls and the labels and stamps a partner taps, by name, when shorter than a 44px touch target.

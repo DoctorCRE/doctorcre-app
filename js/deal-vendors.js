@@ -6,7 +6,7 @@ function phoneParts(phone) {
   return { digits, extension: extension?.[1] || '' };
 }
 
-export function renderDealVendors(vendors = []) {
+export function renderDealVendors(vendors = [], { linkRecords = false } = {}) {
   if (!vendors.length) return '';
   const roles = new Map();
   const seen = new Map();
@@ -43,11 +43,17 @@ export function renderDealVendors(vendors = []) {
     return `<div class="deal-vendor-group"><dt class="deal-vendor-role">${esc(label.charAt(0).toUpperCase() + label.slice(1))}</dt><dd><ul>${rows.map(vendor => {
       const company = vendor.company?.name?.trim();
       const contact = vendor.contact?.name?.trim();
+      const name = company || contact;
+      const href = linkRecords && name ? (vendor.party_id ? `/vendors?record=${encodeURIComponent(vendor.party_id)}`
+        : `/vendors?q=${encodeURIComponent(name)}`) : '';
+      const names = (company ? `<span class="deal-vendor-company">${esc(company)}</span>` : '')
+        + (contact ? `<span class="deal-vendor-contact">${esc(contact)}</span>` : '');
+      const identity = href ? `<a class="deal-vendor-record" href="${esc(href)}">${names}</a>` : names;
       const email = vendor.contact?.email?.trim();
       const phone = vendor.contact?.phone?.trim();
       const { digits, extension } = phoneParts(phone || '');
       const phoneHref = digits ? `${phone.startsWith('+') ? '+' : ''}${digits}${extension ? `;ext=${extension}` : ''}` : '';
-      return `<li>${company ? `<span class="deal-vendor-company">${esc(company)}</span>` : ''}${contact ? `<span class="deal-vendor-contact">${esc(contact)}</span>` : ''}${email || phone ? `<details class="deal-vendor-details"><summary>Contact details</summary>${email ? `<p>Email <a href="mailto:${esc(encodeURIComponent(email).replaceAll('%40', '@'))}">${esc(email).replaceAll('@', '<wbr>@').replaceAll('.', '<wbr>.')}</a></p>` : ''}${phone ? `<p>Phone ${phoneHref ? `<a href="tel:${esc(phoneHref)}">${esc(phone)}</a>` : esc(phone)}</p>` : ''}</details>` : ''}</li>`;
+      return `<li>${identity}${email || phone ? `<details class="deal-vendor-details"><summary>Contact details</summary>${email ? `<p>Email <a href="mailto:${esc(encodeURIComponent(email).replaceAll('%40', '@'))}">${esc(email).replaceAll('@', '<wbr>@').replaceAll('.', '<wbr>.')}</a></p>` : ''}${phone ? `<p>Phone ${phoneHref ? `<a href="tel:${esc(phoneHref)}">${esc(phone)}</a>` : esc(phone)}</p>` : ''}</details>` : ''}</li>`;
     }).join('')}</ul></dd></div>`;
   }).join('')}</dl>`;
 }
