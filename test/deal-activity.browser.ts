@@ -645,3 +645,90 @@ test("an opened imported change shows each fact once, and suggestions wait for s
   await pane.getByRole("listitem", { name: "Send Rob the signed plan" }).waitFor();
   assert.equal(await pane.getByRole("button", { name: "Accept" }).count(), 0, "no dead buttons while saves are off");
 });
+
+test("Deal notes continue dash bullets and reopen as plain text", async (t) => {
+  const saved: { id: string; kind: string; text: string; actor: string; created_at: string }[] = [];
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(),
+    env: {
+      CARR: { fetch: async () => Response.json(session) },
+      ENGINE_ROUTING: { get: async () => "on" },
+      ENGINE: {
+        fetch: async (request: Request) => {
+          const path = new URL(request.url).pathname;
+          if (request.method === "POST" && path === "/api/engine/activities") {
+            const body = await request.json();
+            const id = "00000000-0000-4000-8000-00000000d162";
+            saved.push({ id, kind: body.kind, text: body.summary, actor: "joe", created_at: now });
+            return Response.json({ activity_id: id }, { status: 201 });
+          }
+          if (path === `/api/engine/deals/${dealId}`) return Response.json({ ...none(), thread: saved });
+          if (path === "/api/engine/deals")
+            return Response.json({ schema_version: "local-deals-board.v2", actor: "joe", deals: [none()] });
+          return Response.json({ error: "not_found" }, { status: 404 });
+        },
+      },
+    },
+  });
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 500, height: 900 } });
+  t.after(async () => {
+    await page.unrouteAll({ behavior: "wait" });
+    await browser.close();
+    await server.close();
+  });
+  await page.route("**/api/engine/**", (route) => route.continue());
+  await page.clock.setFixedTime(new Date(now));
+  await page.goto(`${server.origin}/deals?mode=live&deal=${dealId}`);
+
+  const overview = page.getByRole("textbox", { name: "Deal note", exact: true });
+  await overview.fill("- Call");
+  await overview.press("Enter");
+  assert.equal(await overview.inputValue(), "- Call\n- ");
+  await overview.press("Enter");
+  assert.equal(await overview.inputValue(), "- Call\n");
+  assert.equal(saved.length, 0);
+
+  await page.getByRole("tab", { name: "Activity" }).click();
+  const activity = page.getByRole("tabpanel", { name: "Activity" });
+  const note = activity.getByRole("textbox", { name: "Note", exact: true });
+  const firstLine = "- Call about lease";
+  await note.fill(firstLine);
+  await note.evaluate((element) => {
+    if (element instanceof HTMLTextAreaElement) element.setSelectionRange(12, 12);
+  });
+  await note.press("Enter");
+  assert.equal(await note.inputValue(), "- Call about\n-  lease");
+  await note.press("ControlOrMeta+Z");
+  assert.equal(await note.inputValue(), firstLine);
+  assert.equal(
+    await note.evaluate((element) =>
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }),
+      ),
+    ),
+    true,
+  );
+  await note.press("End");
+  await note.press("Enter");
+  await note.press("Enter");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.origin });
+  const pasted = '- Review the lease\n  - Keep <span id="synthetic-markup">draft</span> text';
+  await page.evaluate((text) => navigator.clipboard.writeText(text), pasted);
+  await note.press("ControlOrMeta+V");
+  const expected = `${firstLine}\n${pasted}`;
+  assert.equal(await note.inputValue(), expected);
+  await activity.getByRole("button", { name: "Add note" }).click();
+  await activity.getByRole("button", { name: new RegExp(firstLine) }).waitFor();
+  assert.deepEqual(
+    saved.map(({ kind, text }) => ({ kind, text })),
+    [{ kind: "note", text: expected }],
+  );
+
+  await page.reload();
+  await page.getByRole("tab", { name: "Activity" }).click();
+  await activity.getByRole("button", { name: new RegExp(firstLine) }).click();
+  const reopened = activity.getByRole("region", { name: firstLine, exact: true });
+  assert.deepEqual(await reopened.locator(".activity-pane-body p").allTextContents(), pasted.split("\n"));
+  assert.equal(await reopened.locator("#synthetic-markup").count(), 0);
+});

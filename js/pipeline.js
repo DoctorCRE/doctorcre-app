@@ -64,6 +64,7 @@ import { uuidv4 } from './uuid.js';
 import { linkRecordNames } from './ui-record-links.generated.js';
 import { mountVisibilityPoll } from './visibility-poll.mjs';
 import { mountSavedListViews } from './ui-saved-list-views.generated.js';
+import { bindNoteBullets } from './ui-note-bullets.generated.js';
 import { pageScroller } from './touch-layout.js';
 
 
@@ -3170,6 +3171,14 @@ function wireOpenDealsDefinition() {
 }
 
 function wire() {
+  const noteEditors = new WeakSet();
+  document.addEventListener('focusin', ({ target }) => {
+    if (!(target instanceof HTMLTextAreaElement) || noteEditors.has(target)) return;
+    if (!target.matches('#addDealNotes, #dealUpdate, #overviewNote, #activityNote, #detailParkForm [name="note"]')) return;
+    bindNoteBullets(target);
+    noteEditors.add(target);
+  });
+
   wireBoard();
   wireOpenDealsDefinition();
   const repositionPathList = () => {
