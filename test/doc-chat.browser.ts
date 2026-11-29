@@ -65,7 +65,7 @@ async function docChatFixture(
   return { page, origin: server.origin };
 }
 
-async function filingReviewFixture(t: TestContext, grouped = false) {
+async function filingReviewFixture(t: TestContext, grouped = false, legacy = false) {
   const proposalId = "00000000-0000-4000-8000-000000000011";
   const activityId = "00000000-0000-4000-8000-000000000012";
   const displayId = "00000000-0000-4000-8000-000000000013";
@@ -73,6 +73,9 @@ async function filingReviewFixture(t: TestContext, grouped = false) {
   const siblingId = "00000000-0000-4000-8000-000000000014";
   const reads: string[] = [];
   const decisions: unknown[] = [];
+  const previews: unknown[] = [];
+  const deal = { id, name: "Example Clinic" };
+  const hint = "This deal's client isn't linked to this email. Explain why it belongs on this deal.";
   const reviewPath = `/inbox/card/${encodeURIComponent(reviewKey)}`;
   const advice = "The east suite deal looks like the best match.";
   const context = { kind: "email", id: activityId };
@@ -137,7 +140,7 @@ async function filingReviewFixture(t: TestContext, grouped = false) {
             id: grouped ? siblingId : proposalId,
             activity_id: grouped ? displayId : activityId,
             activity_kind: "email",
-            kind: "possible_new_deal",
+            kind: legacy ? "file_to_deal" : "possible_new_deal",
           },
         ],
         context_label: null,
@@ -148,16 +151,22 @@ async function filingReviewFixture(t: TestContext, grouped = false) {
         action_version: null,
         completed_at: null,
       };
+    } else if (name === "deal-room-board") {
+      payload = { deals: [deal] };
+    } else if (name === "read-engine-home-proposal" && args.deal_id) {
+      previews.push(args);
+      payload = { reason_required: true, hint };
     } else if (name === "read-engine-home-proposal") {
       reads.push(args.id);
       assert.ok(args.id === proposalId || (grouped && args.id === siblingId));
       payload = {
         proposal_id: args.id,
-        kind: "possible_new_deal",
+        kind: legacy ? "file_to_deal" : "possible_new_deal",
+        ...(legacy && { deal_id: deal.id, target_name: deal.name }),
         evidence: "Synthetic filing evidence",
         filing_choices: [
           { kind: "deal", label: "Choose deal" },
-          { kind: "vendor", label: "Choose vendor" },
+          ...(!legacy ? [{ kind: "vendor", label: "Choose vendor" }] : []),
         ],
         source_activity: { kind: "email", id: displayId, subject: "Suite plans" },
         thread: [
@@ -178,7 +187,22 @@ async function filingReviewFixture(t: TestContext, grouped = false) {
   await openReview();
   const filing = page.getByRole("region", { name: "File this email", exact: true });
   const askDoc = filing.getByRole("link", { name: "Ask Doc", exact: true });
-  return { page, openReview, filing, askDoc, asks, writes, context, advice, reads, proposalId, decisions };
+  return {
+    page,
+    openReview,
+    filing,
+    askDoc,
+    asks,
+    writes,
+    context,
+    advice,
+    reads,
+    proposalId,
+    decisions,
+    previews,
+    deal,
+    hint,
+  };
 }
 
 test("Home opens a new reply about the exact email under review", async (t) => {
@@ -224,6 +248,22 @@ test("A linked filing hidden in a grouped Home row opens the requested proposal"
         idempotency_key: expect.any(String),
       },
     ]);
+});
+
+test("An exact legacy filing in Home requires a reason before accepting", async (t) => {
+  const { filing, previews, decisions, deal, hint, proposalId } = await filingReviewFixture(t, false, true);
+  await filing.getByRole("button", { name: "Choose deal" }).click();
+  await filing.getByRole("combobox", { name: "Selected deal" }).selectOption({ label: deal.name });
+  await expect(filing.getByText(hint)).toBeVisible();
+  const file = filing.getByRole("button", { name: "File email" });
+  await expect(file).toBeDisabled();
+  assert.deepEqual(previews, [{ id: proposalId, deal_id: deal.id }]);
+  assert.deepEqual(decisions, []);
+  const reason = "The sender confirmed this is the right deal.";
+  await filing.getByRole("textbox", { name: "Reason for filing" }).fill(reason);
+  await file.click();
+  await expect(filing).toHaveCount(0);
+  assert.partialDeepStrictEqual(decisions, [{ id: proposalId, decision: "accept", deal_id: deal.id, reason }]);
 });
 
 test("An email without a pending filing shows the authorized source without inventing a link", async (t) => {
