@@ -82,9 +82,11 @@ export function mountNavigation(root = document, pathname = root.defaultView?.lo
     if (root.readyState === "complete") activate();
     else root.defaultView.addEventListener("load", activate, { once: true });
   }
-  const engineSignIn = root.documentElement.dataset.partnerSignIn === "engine";
-  const items = engineSignIn ? navigationItems.filter(item => !item.carrOnly) : navigationItems;
-  host.innerHTML = appShellMarkup(pathname, location?.search || "", items);
+  if (!root.body?.hasAttribute("data-first-paint") || !host.firstElementChild) {
+    const engineSignIn = root.documentElement.dataset.partnerSignIn === "engine";
+    const items = engineSignIn ? navigationItems.filter(item => !item.carrOnly) : navigationItems;
+    host.innerHTML = appShellMarkup(pathname, location?.search || "", items);
+  }
   const moreButton = host.querySelector(".app-shell-more-toggle");
   const moreList = host.querySelector(".app-shell-more-list");
   moreButton.addEventListener("click", () => {

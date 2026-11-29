@@ -184,7 +184,9 @@ function PlanScreen(props: Inputs) {
     for (const row of props.plan.rows)
       if (row.kind === "step") sourceSteps.set(row.id, stepVersionFor(row, steps.get(row.id)?.change_id ?? null));
     const ranks = Object.keys(PHASES);
-    count = `${plan.rows.filter((row) => row.kind === "todo").length} to-dos · ${plan.rows.filter((row) => row.kind === "step").length} steps`;
+    const todos = plan.rows.filter((row) => row.kind === "todo").length;
+    const planSteps = plan.rows.filter((row) => row.kind === "step").length;
+    count = `${todos} to-do${todos === 1 ? "" : "s"} · ${planSteps} step${planSteps === 1 ? "" : "s"}`;
     const risk = new Set(plan.arrows.filter((arrow) => arrow.at_risk).map((arrow) => arrow.from));
     for (const span of plan.phases) {
       const facts = plan.rows.filter((row) => (row.phase ?? phase) === span.phase);

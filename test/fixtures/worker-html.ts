@@ -1,8 +1,12 @@
 import { JSDOM } from "jsdom";
 
+type HtmlElement = Element & {
+  setInnerContent(content: string, options?: { html?: boolean }): void;
+};
+
 export class FixtureHtmlRewriter {
-  handlers = new Map<string, { element(node: Element): void }>();
-  on(selector: string, handler: { element(node: Element): void }) {
+  handlers = new Map<string, { element(node: HtmlElement): void }>();
+  on(selector: string, handler: { element(node: HtmlElement): void }) {
     this.handlers.set(selector, handler);
     return this;
   }
@@ -21,7 +25,14 @@ export class FixtureHtmlRewriter {
           try {
             for (const [selector, handler] of handlers) {
               dom.window.document.querySelectorAll(selector).forEach((element) => {
-                handler.element(element);
+                handler.element(
+                  Object.assign(element, {
+                    setInnerContent(content: string, options?: { html?: boolean }) {
+                      if (options?.html) element.innerHTML = content;
+                      else element.textContent = content;
+                    },
+                  }),
+                );
               });
             }
             stream.enqueue(new TextEncoder().encode(dom.serialize()));

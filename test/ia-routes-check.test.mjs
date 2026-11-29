@@ -5,6 +5,9 @@ import test from "node:test";
 import { routeContract as routeContract } from "../js/routes.js";
 import { appShellMarkup, navigationItems } from "../js/navigation.js";
 import { handleDoctorcreRequest } from "../src/worker.js";
+import { FixtureHtmlRewriter } from "./fixtures/worker-html.ts";
+
+Object.defineProperty(globalThis, "HTMLRewriter", { configurable: true, value: FixtureHtmlRewriter });
 
 const origin = "https://app.doctorcre.com";
 const originalPaths = [

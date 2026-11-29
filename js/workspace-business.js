@@ -1,3 +1,4 @@
+import { directoryTilePlaceholderHtml } from "./ui-page-placeholders.generated.js";
 import { BUSINESS_TIME_ZONE } from './business-date.js';
 import { partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
 import { mountLocalTicker } from './visibility-poll.mjs';
@@ -925,7 +926,6 @@ function tileHtml({ label, count, query, mix, foot = "" }) {
 }
 
 const mixItem = (n, word, { lead = "", attrs = "" } = {}) => n > 0 ? `<li${attrs}>${lead}<span class="tile-n">${n}</span> ${word}</li>` : "";
-const TILE_SKELETON = '<li><span class="directory-tile"><span class="skeleton-line"></span><span class="skeleton-line short"></span></span></li>';
 
 function vendorTiles(payload, base) {
   const tile = (label, counts, changes) => tileHtml({
@@ -994,7 +994,7 @@ function renderTiles() {
     dom.summary.textContent = failed ? "Nothing loaded" : "Checking…";
     paintTiles(failed
       ? `<div class="record-empty" role="alert"><p class="empty-title">This did not load</p><p class="empty-copy">${escapeHtml(refusalCopy("DEPENDENCY_UNAVAILABLE"))}</p><button type="button" class="action secondary-action" data-retry="tiles" aria-label="Refresh" title="Refresh"><span aria-hidden="true">↻</span></button></div>`
-      : `<ul class="directory-tile-grid">${TILE_SKELETON.repeat(vendors ? 12 : 8)}</ul>`);
+      : directoryTilePlaceholderHtml(vendors ? 12 : 8));
     return;
   }
   setHealth(status === "refreshing" ? "refreshing" : "available");

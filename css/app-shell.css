@@ -130,7 +130,7 @@ body .shell, body .workspace-shell, body .system-shell { max-width: none; width:
 /* Page controls fill slots without changing owners. */
 :root { --layout-rail: 64px; --layout-bottom: 0px; --topbar-height: 48px; }
 html, .app-layout-main { scroll-padding-bottom: 150px; }
-body.has-app-layout { margin: 0; padding: 0 0 var(--layout-bottom) var(--layout-rail) !important; overflow-x: clip; background: var(--ground); color: var(--fg); font-family: var(--font-text); }
+body:is(.has-app-layout, [data-first-paint]) { margin: 0; padding: 0 0 var(--layout-bottom) var(--layout-rail) !important; overflow-x: clip; background: var(--ground); color: var(--fg); font-family: var(--font-text); }
 #appShell { position: fixed !important; inset: 8px auto calc(var(--layout-bottom) + 8px) 6px; width: calc(var(--layout-rail) - 12px); min-height: 0; background: transparent; z-index: 1100; }
 #appShell::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: var(--radius-3); background: color-mix(in srgb, var(--surface-2) 84%, transparent); }
 .app-shell-header { height: 100%; min-height: 0; padding: var(--space-2) 0 !important; display: flex; flex-direction: column; align-items: center; flex-wrap: nowrap; gap: var(--space-2) !important; border: 0; background: transparent; }
@@ -156,6 +156,28 @@ body.has-app-layout { margin: 0; padding: 0 0 var(--layout-bottom) var(--layout-
 .app-shell-control, .app-shell-avatar { flex: none; }
 .doc-chat { bottom: calc(var(--layout-bottom) + 82px) !important; max-width: calc(100vw - 28px); }
 
+body[data-first-paint]:not(.has-app-layout) > .app-section-tabs {
+  min-height: var(--topbar-height);
+  padding-inline: var(--space-3);
+  border-bottom: var(--hairline-width) solid var(--hairline);
+}
+body[data-first-paint]:not(.has-app-layout) > :is(main, .shell) {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  padding: var(--pad);
+  box-sizing: border-box;
+}
+body[data-first-paint]:not(.has-app-layout) > .footer,
+body[data-first-paint]:not(.has-app-layout) #appShell :is(.app-shell-search, [data-pref="theme"], #colorAssistButton) { display: none; }
+
+body[data-first-paint]:not(.has-app-layout) :is(#boardLive, #resultSummary) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 .app-layout { --layout-left: 236px; --layout-right: 260px; display: grid; grid-template-columns: var(--layout-left) minmax(0, 1fr) var(--layout-right); min-height: calc(100dvh - var(--layout-bottom)); isolation: isolate; }
 .app-layout[data-sidebar=closed] { --layout-left: 0px; }
 .app-layout[data-today=closed] { --layout-right: 0px; }

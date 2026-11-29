@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Page, Route } from "@playwright/test";
 import { buildArtifact } from "../scripts/artifact.mjs";
+import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
+import { startWorkerFixture } from "../scripts/fixture-http.mjs";
 import { temporaryDirectory } from "../scripts/temp-directory.mjs";
 import { chromium } from "./browser-harness.mjs";
 import { ownedFixtureServer } from "./fixture-probe.ts";
@@ -158,6 +160,52 @@ after(async () => {
   await browser?.close();
   await closeServer?.();
   if (outDir) await rm(outDir, { recursive: true, force: true });
+});
+
+test("Deals, a linked deal and Clients paint their rail, title and loading shape before modules arrive", async (t) => {
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(join(outDir, "site")),
+    env: {
+      CARR: { fetch: async () => new Response(null) },
+      ENGINE_ROUTING: { get: async (key: string) => (key === "deals-from-engine" ? "on" : null) },
+    },
+  });
+  t.after(() => server.close());
+  const screens = [
+    { path: "/deals", title: "Deals", heading: "Local Deals", shape: ".board-placeholder-card" },
+    { path: "/clients", title: "Clients", heading: "Clients", shape: ".directory-tile-grid .skeleton-line" },
+    { path: "/deals?deal=demo-deal", title: "Deal", heading: "Deal", shape: ".deal-placeholder .skeleton-line" },
+  ];
+  for (const screen of screens)
+    for (const width of [1440, 390]) {
+      await t.test(`${screen.path} at ${width}px`, async (t) => {
+        const page = await browser.newPage({ viewport: { width, height: 900 } });
+        t.after(() => page.close());
+        await page.route(/\/js\/(app-shell|pipeline|workspace-business)\.js$/, (route) => route.abort());
+        await page.goto(server.origin + screen.path);
+        await page.waitForFunction(() => performance.getEntriesByName("first-contentful-paint").length > 0);
+        assert.equal(await page.title(), `${screen.title} · DoctorCRE`);
+        const rail = page.getByRole("navigation", { name: "Primary navigation" });
+        assert.equal(await rail.getByRole("link", { name: "Deals" }).isVisible(), true);
+        const railBox = await rail.boundingBox();
+        const shape = await page.locator(screen.shape).first().boundingBox();
+        assert.ok(railBox && shape);
+        if (width === 1440) assert.ok(shape.x >= railBox.x + railBox.width, "the rail leaves room for the page");
+        else assert.ok(shape.y + shape.height <= railBox.y, "the bottom rail leaves room for the page");
+        const title =
+          screen.title === "Deals"
+            ? page.getByRole("link", { name: screen.heading, exact: true })
+            : page.getByRole("heading", { name: screen.heading, exact: true });
+        assert.equal(await title.isVisible(), true);
+        assert.equal(await page.getByText("DoctorCRE · Records", { exact: true }).isVisible(), false);
+        if (screen.title === "Deal") {
+          assert.deepEqual(
+            await page.getByRole("tablist", { name: "Deal workspace tabs" }).getByRole("tab").allTextContents(),
+            ["Overview", "Plan", "Activity", "Tours", "Documents", "Client portal"],
+          );
+        }
+      });
+    }
 });
 
 type Answer = (route: Route, name: string) => Promise<void>;

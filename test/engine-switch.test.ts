@@ -2565,8 +2565,7 @@ test("workspace HTML selects engine switches independently", async (t) => {
   const transform = t.mock.fn((asset: Response) => asset);
   class Rewriter {
     on(selector: string, handler: { element: (node: { setAttribute: typeof setAttribute }) => void }) {
-      assert.equal(selector, "html");
-      handler.element({ setAttribute });
+      if (selector === "html") handler.element({ setAttribute });
       return this;
     }
     transform = transform;
@@ -2660,7 +2659,7 @@ test("workspace HTML selects engine switches independently", async (t) => {
         const date = setAttribute.mock.calls.find(({ arguments: args }) => args[0] === "data-deals-saves-from-engine");
         if (saves)
           assert.equal(date?.arguments[1], ["/", "/inbox", "/deals", "/leases"].includes(path) ? "2025-06-12" : "");
-        assert.equal(transform.mock.callCount(), Number(expected.length > 0));
+        assert.equal(transform.mock.callCount(), Number(expected.length > 0 || path === "/deals"));
         if (!expected.length) {
           assert.equal(await response.text(), html);
         }
