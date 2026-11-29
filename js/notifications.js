@@ -718,8 +718,33 @@ function mountDock() {
 
 /* ------------------------------------------------------------------------ boot */
 
+function mountOpeningPageSetting() {
+  const select = $("openingPage");
+  if (!select) return;
+  const key = "dealroom-open-on";
+  const message = $("openingPageMessage");
+  let saved = select.value;
+  try {
+    const stored = localStorage.getItem(key);
+    if (Array.from(select.options).some(option => option.value === stored)) saved = stored;
+  } catch {}
+  select.value = saved;
+  select.disabled = false;
+  select.addEventListener("change", () => {
+    try {
+      localStorage.setItem(key, select.value);
+      saved = select.value;
+      message.textContent = "";
+    } catch {
+      select.value = saved;
+      message.textContent = "Couldn’t save on this device.";
+    }
+  });
+}
+
 async function boot() {
   mountPrefs();
+  mountOpeningPageSetting();
 
   mountDock();
   const location = globalThis.location || { hostname: "", search: "" };
