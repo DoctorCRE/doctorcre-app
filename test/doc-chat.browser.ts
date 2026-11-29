@@ -2609,6 +2609,103 @@ for (const followUp of [false, true]) {
   });
 }
 
+test("Deal follow-up launch sends the exact subject and workflow", async (t) => {
+  const context = { kind: "deal", id, workflow: "deal_follow_up" };
+  const asks: unknown[] = [];
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    switch (new URL(request.url).pathname) {
+      case "/api/engine/doc/conversations":
+        return Response.json({ conversations: [], next_before: null });
+      case "/api/engine/doc/turns": {
+        const ask = await request.json();
+        asks.push(ask.context);
+        return Response.json({
+          conversation_id: id,
+          turn: { ...answeredTurn, context, idempotency_key: ask.idempotency_key },
+        });
+      }
+      default:
+        return new Response(null, { status: 404 });
+    }
+  });
+  await page.goto(`${origin}/doc-chats?mode=live&deal=${id}&workflow=deal_follow_up`);
+  await expect(page.getByLabel("Question for Doc")).toHaveValue("What needs attention on this deal?");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => asks).toEqual([context]);
+});
+
+for (const width of [390, 1280]) {
+  test(`deal choices and approved Knowledge open exact sources at ${width}px`, async (t) => {
+    const first = "00000000-0000-4000-8000-000000000021";
+    const second = "00000000-0000-4000-8000-000000000022";
+    const third = "00000000-0000-4000-8000-000000000023";
+    const deal = (id: string, phase: string, owner: string) => ({
+      ref: { kind: "deal", id },
+      label: "Example Cedar Lease",
+      phase,
+      owner,
+      href: `/deals?deal=${id}`,
+    });
+    const clarification = {
+      ...answeredTurn,
+      answer: {
+        kind: "clarification",
+        text: "Which lease?",
+        proposal: null,
+        sources: [deal(first, "Pending", "Joe"), deal(second, "Closed", "Dell"), deal(third, "Pending", "Joe")],
+      },
+      idempotency_key: id,
+    };
+    const answer = {
+      ...answeredTurn,
+      id: third,
+      position: 2,
+      idempotency_key: third,
+      answer: {
+        kind: "answer",
+        text: "The lease is pending.",
+        proposal: null,
+        sources: [
+          deal(first, "Pending", "Joe"),
+          {
+            ref: { kind: "knowledge", id: second },
+            label: "Example follow-up",
+            version: 2,
+            href: `/api/engine/knowledge/${second}/2`,
+          },
+        ],
+      },
+    };
+    const { page, origin } = await docChatFixture(
+      t,
+      (request) =>
+        new URL(request.url).pathname === "/api/engine/doc/conversations"
+          ? Response.json({ conversations: [conversation], next_before: null })
+          : Response.json({ conversation, turns: [clarification, answer] }),
+      undefined,
+      { viewport: { width, height: 844 } },
+    );
+    await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+    const matches = page.getByRole("list", { name: "Matches" });
+    await expect(matches.getByRole("link", { name: "Example Cedar Lease · Pending · Joe · Option 1" })).toHaveAttribute(
+      "href",
+      `/deals?deal=${first}`,
+    );
+    await expect(matches.getByRole("link", { name: "Example Cedar Lease · Closed · Dell" })).toHaveAttribute(
+      "href",
+      `/deals?deal=${second}`,
+    );
+    await expect(matches.getByRole("link", { name: "Example Cedar Lease · Pending · Joe · Option 2" })).toHaveAttribute(
+      "href",
+      `/deals?deal=${third}`,
+    );
+    await expect(page.getByRole("link", { name: "Example follow-up · Version 2" })).toHaveAttribute(
+      "href",
+      `/knowledge?item=${second}&version=2`,
+    );
+  });
+}
+
 test("A match chip shows the city and deal count and opens the exact record", async (t) => {
   const href = `/clients?record=${id}`;
   const turn = {

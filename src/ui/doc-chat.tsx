@@ -26,6 +26,8 @@ const recordRef = z.object({
   kind: z.enum(["deal", "lead", "client", "email"]),
   id: z.guid(),
 });
+const dealFollowUp = recordRef.extend({ kind: z.literal("deal"), workflow: z.literal("deal_follow_up") });
+const knowledgeRef = recordRef.extend({ kind: z.enum(["knowledge", "knowledge_source"]) });
 const pickerRecord = z.object({
   ref: recordRef.extend({ kind: z.enum(["deal", "lead", "client"]) }),
   label: z.string(),
@@ -37,11 +39,14 @@ const draftVersion = z.int().positive();
 const draftRequest = draftRef.extend({ version: draftVersion });
 const draftContext = draftRequest.extend({ activity_id: z.guid(), mailbox_user_id: z.guid() });
 const source = z.object({
-  ref: z.union([recordRef, draftRef]),
+  ref: z.union([recordRef, draftRef, knowledgeRef]),
   label: z.string(),
   href: z.string(),
   city: z.string().nullable().optional(),
   deal_count: z.int().nonnegative().optional(),
+  phase: z.string().nullish(),
+  owner: z.string().nullish(),
+  version: draftVersion.optional(),
 });
 const noteFields = z.object({ text: z.string() });
 const stepFields = z.object({ what: z.string(), due_on: z.iso.date().nullable() });
@@ -101,7 +106,7 @@ const chatTurn = z
     created_at: z.iso.datetime({ offset: true }),
     question: z.string(),
     idempotency_key: z.guid(),
-    context: z.union([recordRef, draftContext]).nullable(),
+    context: z.union([dealFollowUp, recordRef, draftContext]).nullable(),
     draft_review: draftReview.nullable(),
     state: z.enum(["queued", "working", "failed", "answered"]),
     answer: answer.nullable(),
@@ -138,7 +143,7 @@ type ProposalDraft = z.infer<typeof proposalDraft>;
 type DraftField = "doc-question" | "doc-proposal";
 type Ask = Pick<Turn, "question" | "idempotency_key"> & {
   conversation_id?: string;
-  context?: z.infer<typeof recordRef> | z.infer<typeof draftRequest>;
+  context?: z.infer<typeof recordRef> | z.infer<typeof draftRequest> | z.infer<typeof dealFollowUp>;
 };
 type Session = {
   verify(options: { fresh: boolean; waitForBudget?: boolean }): Promise<{ actor: { slug: string } }>;
@@ -183,8 +188,12 @@ const initialEmail =
   !initialId && !initialDraft && !initialInvoice
     ? recordRef.safeParse({ kind: "email", id: params.get("email") }).data
     : undefined;
-const initialContext = initialDraft ?? initialInvoice?.deal ?? initialEmail;
-const composerId = initialDraft?.id ?? initialInvoice?.key ?? initialEmail?.id ?? null;
+const initialDealFollowUp =
+  !initialId && !initialDraft && !initialInvoice && !initialEmail
+    ? dealFollowUp.safeParse({ kind: "deal", id: params.get("deal"), workflow: params.get("workflow") }).data
+    : undefined;
+const initialContext = initialDraft ?? initialInvoice?.deal ?? initialEmail ?? initialDealFollowUp;
+const composerId = initialDraft?.id ?? initialInvoice?.key ?? initialEmail?.id ?? initialDealFollowUp?.id ?? null;
 const draftChangeText = {
   changed: "This draft has a newer revision.",
   gone: "This draft is no longer pending.",
@@ -289,6 +298,8 @@ const sourceIcon = {
   client: icons.person,
   email: icons.mail,
   reply_draft: icons.mail,
+  knowledge: icons.deal,
+  knowledge_source: icons.deal,
 };
 const topbar = document.getElementById("docTopbar");
 const topbarStart = document.getElementById("docTopbarStart");
@@ -454,20 +465,39 @@ function keptSavedDraft(result: Confirmation) {
   return result.kind === "reply_draft" && result.existing;
 }
 
-function Sources({ sources, matches }: { sources: z.infer<typeof source>[]; matches: boolean }) {
+type AnswerSource = z.infer<typeof source>;
+const dealMatchLabel = ({ label, phase, owner }: AnswerSource) => [label, phase, owner].filter(Boolean).join(" · ");
+
+function sourceLabel(item: AnswerSource, matches: AnswerSource[] | null) {
+  const { ref, label, city, deal_count, version } = item;
+  if (!matches) return ref.kind === "knowledge" && version ? `${label} · Version ${version}` : label;
+  if (ref.kind === "deal") {
+    const details = dealMatchLabel(item);
+    const sameDeals = matches.filter((other) => other.ref.kind === "deal" && dealMatchLabel(other) === details);
+    return sameDeals.length > 1 ? `${details} · Option ${sameDeals.indexOf(item) + 1}` : details;
+  }
+  const count = deal_count === undefined ? null : `${deal_count} ${deal_count === 1 ? "deal" : "deals"}`;
+  return [label, city, count].filter(Boolean).join(" · ");
+}
+
+function sourceHref({ ref, href }: AnswerSource) {
+  if (ref.kind !== "knowledge" && ref.kind !== "knowledge_source") return recordHref(href);
+  const revision = /^\/api\/engine\/knowledge\/([a-f0-9-]+)\/([1-9]\d*)$/i.exec(href);
+  if (revision && z.guid().safeParse(revision[1]).success)
+    return `/knowledge?item=${revision[1]}&version=${revision[2]}`;
+}
+
+function Sources({ sources, matches }: { sources: AnswerSource[]; matches: boolean }) {
   if (sources.length === 0) return null;
   return (
     <ul className="doc-chat__sources" aria-label={matches ? "Matches" : "Sources"}>
-      {sources.map(({ ref, label, href, city, deal_count }) => {
-        const path = recordHref(href);
+      {sources.map((item) => {
+        const { ref, href } = item;
+        const path = sourceHref(item);
         const chip = (
           <>
             <Icon path={sourceIcon[ref.kind]} />
-            {matches
-              ? [label, city, deal_count === undefined ? null : `${deal_count} ${deal_count === 1 ? "deal" : "deals"}`]
-                  .filter(Boolean)
-                  .join(" · ")
-              : label}
+            {sourceLabel(item, matches ? sources : null)}
           </>
         );
         return <li key={`${ref.kind}:${ref.id}${href}`}>{path ? <a href={path}>{chip}</a> : <span>{chip}</span>}</li>;
@@ -1091,7 +1121,11 @@ function DocChat() {
           !chatId && (initialInvoice || initialEmail)
             ? new URLSearchParams(location.hash.slice(1)).get("question")
             : null;
-        const question = initialEmail && savedQuestion ? savedQuestion : prefill || savedQuestion;
+        const question =
+          initialEmail && savedQuestion
+            ? savedQuestion
+            : (prefill ??
+              (savedQuestion || (!chatId && initialDealFollowUp ? "What needs attention on this deal?" : "")));
         if (prefill) {
           if (question !== savedQuestion) draft.write(question);
           history.replaceState(history.state, "", location.pathname + location.search);
