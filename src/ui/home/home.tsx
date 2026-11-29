@@ -235,9 +235,6 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
     refetchInterval: () =>
       navigator.onLine && document.visibilityState === "visible" && !saving.size ? 60_000 : false,
   });
-  useLayoutEffect(() => {
-    if (home) document.dispatchEvent(new Event("doctorcre:page-painted"));
-  }, [home]);
   const meetings = useQuery({
     queryKey: ["home-meetings"],
     queryFn: ({ signal }) => readMeetings(signal),

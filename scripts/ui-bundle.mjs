@@ -72,7 +72,6 @@ export const UI_ENTRIES = {
   'ui-deal-tours': 'deal-tours',
   'ui-deal-tour-plans': 'deal-tour-plans',
   'ui-inbox': 'inbox-entry',
-  'ui-first-paint': 'first-paint',
   'ui-email-fold': 'home/email-signature',
   'ui-deal-activity': 'deal-activity',
   'ui-deal-overview-side': 'deal-overview-side',

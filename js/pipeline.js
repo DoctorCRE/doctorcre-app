@@ -3509,7 +3509,18 @@ async function boot() {
 
   addDealRequested = takeAddDealRequest();
   window.addEventListener('doctorcre-session-invalidated', () => { addDealRequested = false; }, { once: true });
-  state.client = resolved.mode === 'live' ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
+  try {
+    state.client = resolved.mode === 'live' ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
+  } catch {
+    const reload = document.createElement('button');
+    reload.type = 'button';
+    reload.className = 'btn';
+    reload.textContent = 'Reload page';
+    reload.onclick = () => location.reload();
+    document.querySelector('.app-first-loading').replaceChildren('The board is unavailable. ', reload);
+    document.documentElement.setAttribute('data-first-paint', '');
+    return;
+  }
   mountDock();
   wire();
   renderChips();
@@ -3532,7 +3543,7 @@ async function boot() {
   $('listView').setAttribute('aria-pressed',String(state.view === 'list'));
   $('lostView').setAttribute('aria-pressed',String(state.view === 'lost'));
   $('closedView').setAttribute('aria-pressed',String(state.view === 'closed'));
-  document.dispatchEvent(new Event("doctorcre:page-painted"));
+  document.documentElement.removeAttribute('data-first-paint');
   const linkedDeal = incomingScope.get('deal');
   const opening = linkedDeal && openWorkspace(linkedDeal);
   const board = loadBoard();

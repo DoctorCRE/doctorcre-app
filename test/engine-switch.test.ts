@@ -2653,6 +2653,7 @@ test("workspace HTML selects engine switches independently", async (t) => {
             : []),
           ...(deals ? ["data-deals-from-engine"] : []),
           ...(saves ? ["data-deals-saves-from-engine"] : []),
+          ...(["/deals", "/clients"].includes(path) ? ["data-first-paint"] : []),
           ...(home ? ["data-home-today-from-engine"] : []),
           ...(path === "/vendors" && deals ? ["data-vendor-territory-tiles"] : []),
         ];
@@ -2660,9 +2661,8 @@ test("workspace HTML selects engine switches independently", async (t) => {
         const date = setAttribute.mock.calls.find(({ arguments: args }) => args[0] === "data-deals-saves-from-engine");
         if (saves)
           assert.equal(date?.arguments[1], ["/", "/inbox", "/deals", "/leases"].includes(path) ? "2025-06-12" : "");
-        const rewritesPage = expected.length > 0 || path === "/deals" || path === "/clients";
-        assert.equal(transform.mock.callCount(), Number(rewritesPage), path);
-        if (!rewritesPage) {
+        assert.equal(transform.mock.callCount(), Number(expected.length > 0));
+        if (!expected.length) {
           assert.equal(await response.text(), html);
         }
       }

@@ -1,7 +1,18 @@
 <!doctype html>
-<html lang="en" data-first-paint>
+<html lang="en">
 <head>
   <meta charset="utf-8">
+  <script>
+    (() => {
+      const navigation = performance.getEntriesByType("navigation")[0];
+      if (location.href !== location.origin + "/" || document.referrer.startsWith(location.origin + "/")
+        || navigation?.type !== "navigate" || navigation.redirectCount !== 0) return;
+      try {
+        const page = localStorage.getItem("dealroom-open-on");
+        if (page === "/deals" || page === "/calendar") location.replace(page);
+      } catch {}
+    })();
+  </script>
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="description" content="DoctorCRE Home">
   <title>Home · DoctorCRE</title>
@@ -20,13 +31,11 @@
   <link rel="stylesheet" href="/css/app-shell.css">
 </head>
 <body>
-  <div id="appShell"></div>
-  <p class="app-first-loading" role="status" data-failure="Inbox unavailable.">Loading…</p>
-  <script src="/js/ui-first-paint.generated.js"></script>
-  <script type="module" src="/js/app-shell.js"></script>
+  <div id="appShell"></div><script type="module" src="/js/app-shell.js"></script>
   <a class="skip" href="#main">Skip to Home</a>
 
 
   <main id="main"><h1 class="sr-only">Home</h1><div class="inbox-shell" id="homeRoot" data-inbox></div></main>
+  <script type="module" src="/js/ui-inbox.generated.js"></script>
 </body>
 </html>

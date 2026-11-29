@@ -202,9 +202,13 @@ function secure(response, path) {
   const headers = new Headers(response.headers);
   const capture = path === "/tours/day.html" || path === "/calls" || path === "/calls.html";
   const tourEditor = path === '/tours/route-editor.html';
+  // This hash must match the inline script in workspace.html byte for byte.
+  const scriptSource = path === '/workspace.html'
+    ? "script-src 'self' 'sha256-ZQOvYToMEIrNx53KivSME59FBJx2z9eGzyhNjydGFbo='"
+    : "script-src 'self'";
   headers.set("content-security-policy", [
     "default-src 'self'", "base-uri 'none'", "object-src 'none'", `frame-ancestors ${tourEditor ? "'self'" : "'none'"}`,
-    "form-action 'self'", "script-src 'self'", "style-src 'self' https://fonts.googleapis.com",
+    "form-action 'self'", scriptSource, "style-src 'self' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data:",
     "connect-src 'self' http://127.0.0.1:4682", "worker-src 'self'",
     ...(capture ? ["media-src 'self' blob:"] : []),
@@ -282,6 +286,7 @@ ${await response.text()}`;
     : null;
   const rewriter = new HTMLRewriter().on('html', {
     element(node) {
+      if (workPage) node.setAttribute('data-first-paint', '');
       if (homeToday) node.setAttribute('data-home-today-from-engine', '');
       if (partnerSignIn) {
         node.setAttribute('data-updates-from-engine', '');

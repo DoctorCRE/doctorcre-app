@@ -26,8 +26,15 @@
     <h1 class="sr-only">Settings</h1>
     <div class="settings-group">
       <div class="setting-row">
-        <label class="setting-name" for="openingPage">Open on</label>
-        <select id="openingPage" disabled></select>
+        <div class="setting-text">
+          <label class="setting-name" for="openingPage">Open on</label>
+          <span class="setting-hint" id="openingPageHint">Applies on this device</span>
+        </div>
+        <select id="openingPage" aria-describedby="openingPageHint" disabled>
+          <option value="/">Home</option>
+          <option value="/deals">Deals</option>
+          <option value="/calendar">Calendar</option>
+        </select>
       </div>
       <p class="caption pref-message" id="openingPageMessage" role="status"></p>
     </div>

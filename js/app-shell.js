@@ -8,10 +8,9 @@ import { mountPrefs } from "./shell.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountAutoRefresh } from "./auto-refresh.mjs";
 import { mountNavigation } from "./navigation.js";
-import { isOpeningPageLaunch, mountOpeningPageSetting, openingPagePreference } from "./routes.js";
 import { mountNewVersionNotice } from "./ui-new-version.generated.js";
 
-export function mountAppShell(root = document, pathname = globalThis.location?.pathname || "/", initialSession) {
+export function mountAppShell(root = document, pathname = globalThis.location?.pathname || "/") {
   const location = globalThis.location;
   const host = mountNavigation(root, pathname, { location });
   if (!host) return;
@@ -86,7 +85,7 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
     ? new Promise(resolve => home.addEventListener('doctorcre:home-ready', resolve, { once: true }))
     : Promise.resolve();
   const reactWorkspace = new URLSearchParams(location?.search || "").get("ui") === "react";
-  mountAccount(root, host, pathname, reactWorkspace, ready, initialSession);
+  mountAccount(root, host, pathname, reactWorkspace, ready);
   mountAppLayout(root, host, pathname);
   const topbar = root.getElementById("appTopbar");
   mountNewVersionNotice(root, topbar);
@@ -115,28 +114,6 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
 export function partnerIdentity(session) {
   const slug = session?.actor?.slug;
   return slug === "joe" || slug === "dell" ? { slug, name: slug === "joe" ? "Joe" : "Dell", initial: slug === "joe" ? "J" : "D" } : null;
-}
-
-async function readPartnerSession(boot, boundary) {
-  return boot.mode === "fixture" ? { actor: { slug: boot.options.selfActor || "joe" } } : boundary.verify();
-}
-
-async function mountHome(root) {
-  const { location } = root.defaultView;
-  const boundary = privateSession();
-  let initialSession;
-  if (isOpeningPageLaunch(root)) {
-    initialSession = readPartnerSession(resolveDealroomBoot(location), boundary);
-    const identity = partnerIdentity(await initialSession.catch(() => null));
-    const destination = identity && openingPagePreference(root.defaultView, identity.slug);
-    if (!boundary?.revoked && destination && destination !== "/") {
-      location.replace(destination);
-      return;
-    }
-  }
-  if (boundary?.revoked) return;
-  mountAppShell(root, location.pathname, initialSession);
-  await import("./ui-inbox.generated.js");
 }
 
 function mountFlaggedWorkspace(root, pathname, sessionIsValid) {
@@ -203,7 +180,7 @@ function mountFlaggedWorkspace(root, pathname, sessionIsValid) {
   };
 }
 
-function mountAccount(root, host, pathname, reactWorkspaceRequested, ready, initialSession) {
+function mountAccount(root, host, pathname, reactWorkspaceRequested, ready) {
   const preferences = mountPrefs();
   const avatar = host.querySelector("#selfAvatar");
   const panel = host.querySelector("#accountMenu");
@@ -262,16 +239,16 @@ function mountAccount(root, host, pathname, reactWorkspaceRequested, ready, init
   const sessionStatus = root.createElement('p');
   sessionStatus.setAttribute('role','status'); sessionStatus.hidden = true;
   host.after(sessionStatus);
-  const readIdentity = async (sessionRead) => {
+  const readIdentity = async () => {
     try {
-      session = await (sessionRead ?? readPartnerSession(boot, boundary));
-      if (boot.mode === "live") {
+      if (boot.mode === "fixture") session = { actor: { slug: boot.options.selfActor || "joe" } };
+      else {
+        session = await boundary.verify();
         for (const link of askDocLinks) link.hidden = !boundary.engineSignIn;
         lastVerified = new Date().toLocaleTimeString(); sessionStatus.hidden = true;
         panel.querySelector("#accountStatus").textContent = "";
       }
       const identity = partnerIdentity(session);
-      if (identity) mountOpeningPageSetting(root, identity.slug);
       showPartner(identity);
       workspace?.setIdentity(identity);
       if (boot.mode === "live" && pathname === "/" && identity && help && !preferences.hasSeenWalkthrough(identity.slug)) {
@@ -288,8 +265,8 @@ function mountAccount(root, host, pathname, reactWorkspaceRequested, ready, init
       }
     }
   };
-  readIdentity(initialSession);
-  mountAutoRefresh({ document: root, window: globalThis.window, refresh: () => readIdentity() });
+  readIdentity();
+  mountAutoRefresh({ document: root, window: globalThis.window, refresh: readIdentity });
   panel.querySelector("#accountSignOut").onclick = async (event) => {
     if (boot.mode === "fixture") { panel.querySelector("#accountStatus").textContent = "Demo account"; return; }
     if (!session?.csrf_token) { panel.querySelector("#accountStatus").textContent = "Sign-in unavailable"; return; }
@@ -324,8 +301,7 @@ function mountAccount(root, host, pathname, reactWorkspaceRequested, ready, init
 }
 
 if (typeof document !== "undefined") {
-  if (document.getElementById("homeRoot") && document.documentElement.hasAttribute("data-first-paint")) void mountHome(document);
-  else mountAppShell();
+  mountAppShell();
   const knowledgeHost = document.getElementById('knowledgeReview');
   if (knowledgeHost) {
     const boot = resolveDealroomBoot(location);

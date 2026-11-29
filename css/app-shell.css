@@ -158,9 +158,6 @@ body.has-app-layout, html[data-first-paint] body { margin: 0; padding: 0 0 var(-
 
 .app-first-loading { display: none; }
 html[data-first-paint] body > .app-first-loading { display: block; margin: 0; padding: var(--pad); color: var(--fg-muted); }
-.app-first-loading button { min-height: var(--touch); padding: var(--space-1) var(--space-3); border: var(--hairline-width) solid var(--hairline); border-radius: var(--radius-2); background: var(--surface-1); color: var(--fg); font: inherit; cursor: pointer; touch-action: manipulation; }
-.app-first-loading button:hover { background: var(--surface-2); }
-.app-first-loading button:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
 html[data-first-paint] body > :not(#appShell, .app-first-loading),
 html[data-first-paint] #appShell :is(.app-shell-search, [data-pref="theme"], #colorAssistButton, #callModeButton) { display: none; }
 
