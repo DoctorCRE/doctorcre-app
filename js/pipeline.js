@@ -232,15 +232,24 @@ function rowHtml(deal) {
   const website = parked && state.nextDealSaves ? renderClientPortalLink(deal.client_portal_url, deal.id) : '';
   const revive = parked ? `<button class="btn btn-quiet" type="button" data-revive="${esc(deal.id)}">Revive</button>` : '';
   const phaseReceipt = automaticPhaseReceipt(deal, null, { showEngineMoves: state.boardFromEngine, canUndo: false });
-  const receipt = renderPhaseReceipt(deal, phaseReceipt, autoHtml(deal));
-  const details = `${receipt}${parking}${renderDealVendors(deal.vendors)}${website}${revive}`;
+  const receipt = renderPhaseReceipt(deal, phaseReceipt, '', true);
+  const legacyReceipt = receipt ? '' : autoHtml(deal);
+  const vendors = renderDealVendors(deal.vendors);
+  const details = `${legacyReceipt}${parking}${vendors}`;
   const detailsId = `deal-row-details-${esc(deal.id)}`;
-  const detailsLabel = receipt ? phaseReceipt.move?.label || 'Moved automatically' : parked ? 'Parking' : 'Vendors';
+  const detailLabels = [
+    legacyReceipt ? 'Moved automatically' : parked ? 'Parking' : '',
+    vendors ? 'Vendors' : '',
+  ];
+  const detailButtons = detailLabels.filter(Boolean).map(label =>
+    `<button class="deal-row-details" type="button" popovertarget="${detailsId}">${esc(label)}</button>`,
+  ).join('');
+  const detailsPanel = details ? `<div class="deal-row-panel" id="${detailsId}" popover>${details}</div>` : '';
   return workCard({ variant: 'row', className: `kanban-card deal-row${parked && !state.boardFromEngine ? ' parked-card' : ''}`, heading: 'h4', attributes: `data-id="${esc(deal.id)}" data-shortcut-card tabindex="0" data-attention="${attention}"`,
     title: `<button class="card-open" type="button" data-open="${esc(deal.id)}" data-shortcut-open>${esc(dealTitle(deal))}</button>`,
     meta: `${dealAttentionHtml(deal)}${ownerMarkHtml(actorName(deal.owner))}`,
     body: listNextStepHtml(deal),
-    actions: details ? `<button class="deal-row-details" type="button" popovertarget="${detailsId}">${esc(detailsLabel)}</button><div class="deal-row-panel" id="${detailsId}" popover>${details}</div>` : '' });
+    actions: `${receipt}${detailButtons}${detailsPanel}${website}${revive}` });
 }
 function parkingSummaryHtml(deal) {
   return state.nextDealSaves ? parkingDetailsHtml(deal)
@@ -2789,6 +2798,7 @@ function wireBoard() {
   ];
   bindCardQuickMenu(board, {
     card: '.kanban-card',
+    exclude: '.deal-row-panel, .auto-move summary',
     name: card => card.querySelector('.card-open')?.textContent?.trim() || '',
     actions: card => (card.classList.contains('deal-row') ? quickControls : quickControls.slice(0, 1))
       .map(([label, selector]) => [label, card.querySelector(selector)])
@@ -2841,7 +2851,7 @@ function wireBoard() {
     if (!card) return;
     // A lifted card keeps focus, even from its own controls: j/k would leave the lift and its target column behind.
     if ((event.key === 'j' || event.key === 'k') && state.lifted && state.lifted === card.dataset.id) { event.preventDefault(); return; }
-    if (event.target.closest('button,input,select,a,.deal-vendor-details')) return;
+    if (event.target.closest('button,input,select,a,summary,.deal-vendor-details,.deal-row-panel')) return;
     if (state.view === 'list' || card.classList.contains('parked-card')) { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openWorkspace(card.dataset.id, card); } return; }
     const id = card.dataset.id;
     const deal = state.deals.get(id);
@@ -3031,7 +3041,7 @@ function wire() {
     if (undo) { runUndo(undo.dataset.undo); return; }
     const openDeal = event.target.closest('button[data-open-deal]');
     const card = event.target.closest('.kanban-card');
-    if (card && card.dataset.dragging !== 'true' && !event.target.closest('button,input,select,a,.deal-vendor-details,.deal-board-reason')) { openWorkspace(card.dataset.id, card); return; }
+    if (card && card.dataset.dragging !== 'true' && !event.target.closest('button,input,select,a,summary,.deal-vendor-details,.deal-board-reason,.deal-row-panel')) { openWorkspace(card.dataset.id, card); return; }
     if (openDeal) {
       openWorkspace(openDeal.dataset.openDeal, null);
     }
