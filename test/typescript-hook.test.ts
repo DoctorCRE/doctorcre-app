@@ -114,3 +114,43 @@ test("hook keeps session state bounded per checkout", (t) => {
   assert.equal(readdirSync(root).filter((name) => name.startsWith("typescript-hook-")).length, 0);
   assert.equal(readdirSync(join(root, "node_modules/.cache")).length, 1);
 });
+
+for (const { scenario, cacheExists } of [
+  { scenario: "read-only cache and marker", cacheExists: true },
+  { scenario: "missing cache under read-only node_modules", cacheExists: false },
+]) {
+  test(`hook runs both lint checks with a ${scenario}`, (t) => {
+    const root = temporaryDirectory("typescript-hook-unwritable-", t);
+    const modules = join(root, "node_modules");
+    const cache = join(modules, ".cache");
+    mkdirSync(modules);
+    symlinkSync(new URL("../node_modules/.bin", import.meta.url).pathname, join(modules, ".bin"), "dir");
+    copyFileSync(new URL("../biome.json", import.meta.url), join(root, "biome.json"));
+    writeFileSync(join(root, "good.ts"), "export const value = 1;\n");
+    writeFileSync(join(root, "bad.ts"), "export const value: any=1;");
+
+    if (cacheExists) {
+      const marker = join(cache, "typescript-hook-session");
+      mkdirSync(cache);
+      writeFileSync(marker, "previous-session");
+      chmodSync(marker, 0o444);
+    }
+
+    const readOnlyDirectory = cacheExists ? cache : modules;
+    chmodSync(readOnlyDirectory, 0o555);
+    const script = new URL("../scripts/agent-typescript-hook.ts", import.meta.url).pathname;
+    const run = (file: string) =>
+      spawnSync(process.execPath, [script, "current-session", file], { cwd: root, encoding: "utf8" });
+    try {
+      const good = run("good.ts");
+      assert.equal(good.status, 0, good.stderr);
+      assert.match(good.stdout, /Use unknown/);
+      const bad = run("bad.ts");
+      assert.equal(bad.status, 1);
+      assert.match(bad.stderr, /TSAnyKeyword is forbidden/);
+      assert.match(bad.stderr + bad.stdout, /noExplicitAny/);
+    } finally {
+      chmodSync(readOnlyDirectory, 0o755);
+    }
+  });
+}
