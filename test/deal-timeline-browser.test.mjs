@@ -205,7 +205,7 @@ async function showPlan(page, options={}) {
  return page.getByRole('tabpanel',{name:'Plan'});
 }
 
-for(const [width,height] of [[1280,640],[1440,900]]) {
+for(const [width,height] of [[1280,599],[1280,640],[1440,779],[1440,900]]) {
  test(`Plan keeps the chart on screen at ${width} × ${height}`,async t=>{
   const {page,errors}=await open(t,{width,height});
   const tab=await showPlan(page);
@@ -433,10 +433,13 @@ for (const {width,height,dismiss} of [
  const detail=tab.getByRole('region',{name:'Example deadline'});
  await detail.getByRole('button',{name:'Drop',exact:true}).click();
  await status.getByRole('button',{name:'Drop date',exact:true}).waitFor();
- for (const node of await status.locator('input, button').all()) {
+ const controls=page.locator('#appTopbar, .workspace-header').locator('button:visible, a[href]:visible, input:visible, select:visible, summary:visible');
+ assert.ok(await controls.count()>0);
+ for (const node of await controls.all()) {
   assert.ok(await node.evaluate(el=>{
    const r=el.getBoundingClientRect();
-   if (r.left<0 || r.right>innerWidth || r.top<0 || r.bottom>innerHeight) return false;
+   const top=el.closest('.workspace-header') ? document.getElementById('appTopbar').getBoundingClientRect().bottom : 0;
+   if (r.left<0 || r.right>innerWidth || r.top<top-1 || r.bottom>innerHeight) return false;
    for (let parent=el.parentElement;parent;parent=parent.parentElement) {
     const b=parent.getBoundingClientRect(), css=getComputedStyle(parent);
     if (css.overflowX!=='visible' && (r.left<b.left-1 || r.right>b.right+1)) return false;

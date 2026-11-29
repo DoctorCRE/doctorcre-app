@@ -580,7 +580,7 @@ function PlanScreen(props: Inputs) {
     const bounds = statusHost.getBoundingClientRect();
     const top = document.getElementById("appTopbar")?.getBoundingClientRect().bottom ?? 0;
     if (bounds.top < top || bounds.bottom > innerHeight)
-      statusHost.scrollIntoView({ block: "start", inline: "nearest" });
+      (statusHost.closest(".workspace-header") ?? statusHost).scrollIntoView({ block: "start", inline: "nearest" });
     if (confirmation) statusHost.querySelector<HTMLElement>("[data-plan-confirm]")?.focus({ preventScroll: true });
   }, [statusHost, status, confirmation]);
 
