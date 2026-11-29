@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { Locator, Page } from "playwright";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
@@ -140,7 +140,7 @@ async function openList(page: Page, origin: string, theme: string, mode = "live"
   return list;
 }
 
-test("Deals List groups rows in board order and keeps move receipts and Parked actions visible", async (t) => {
+async function listFixture(t: TestContext, boardDeals: object[]) {
   const env = {
     GIT_SHA: "0".repeat(40),
     APP_ENV: "fixture",
@@ -153,7 +153,7 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
           : Response.json({
               schema_version: "local-deals-board.v2",
               actor: "joe",
-              deals: [...deals, parked, ...crowdedParkedDeals],
+              deals: boardDeals,
               closed_deals: [],
               lost_deals: [],
             }),
@@ -163,6 +163,11 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
   t.after(() => server.close());
   const browser = await chromium.launch();
   t.after(() => browser.close());
+  return { server, browser };
+}
+
+test("Deals List groups rows in board order and keeps move receipts and Parked actions visible", async (t) => {
+  const { server, browser } = await listFixture(t, [...deals, parked, ...crowdedParkedDeals]);
 
   for (const { width, height, hasTouch, theme } of dimensions) {
     await t.test(`${width}x${height} ${theme}, ${hasTouch ? "coarse" : "fine"} pointer`, async (t) => {
@@ -421,4 +426,80 @@ test("Deals List shows copied moves and vendor links on the same row", async (t)
   assert.equal(new URL(page.url()).pathname, "/vendors");
   assert.equal(new URL(page.url()).searchParams.get("record"), vendor.party_id);
   assert.equal(new URL(page.url()).searchParams.get("q"), vendor.company.name);
+});
+
+test("Deals List groups the same deals and remembers folds and columns", async (t) => {
+  const sample = deals.slice(0, 3).map((deal, index) => ({
+    ...deal,
+    owner: index === 0 ? "dell" : "joe",
+    client_id: index === 2 ? null : `example-client-${index}`,
+    client_name: index === 2 ? null : "Example Clinic",
+    market_id: index === 2 ? null : "example-market",
+    market: index === 2 ? null : "Example Market",
+    next_critical_date: { due_on: "2026-12-01" },
+    last_touch: "2026-11-16",
+    open_actions:
+      index === 0
+        ? [{ ...plainStep, description: "Confirm the example appointment", client_step: true }]
+        : deal.open_actions,
+  }));
+  const { server, browser } = await listFixture(t, [...sample, parked]);
+
+  for (const width of [1440, 390]) {
+    await t.test(`${width}px`, async (t) => {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      t.after(async () => {
+        await page.unrouteAll({ behavior: "wait" });
+        await page.close();
+      });
+      await page.route("**/mcp", (route) => route.continue());
+      const list = await openList(page, server.origin, "light");
+      assert.equal(await list.getByText("Client step: Confirm the example appointment", { exact: true }).count(), 1);
+      await page.getByRole("button", { name: "List options" }).click();
+      const group = page.getByLabel("Group by");
+      async function chooseGroup(name: string) {
+        await group.selectOption({ label: name });
+        assert.equal(await list.locator(".deal-row").count(), sample.length);
+      }
+
+      await chooseGroup("Phase");
+      assert.equal(await list.getByRole("button", { name: "Prospective Client 3", exact: true }).count(), 1);
+      await chooseGroup("Owner");
+      assert.equal(await list.getByRole("button", { name: "Dell 1", exact: true }).count(), 1);
+      assert.equal(await list.getByRole("button", { name: "Joe 2", exact: true }).count(), 1);
+      await chooseGroup("Market");
+      assert.equal(await list.getByRole("button", { name: "Example Market 2", exact: true }).count(), 1);
+      assert.equal(await list.getByRole("button", { name: "Not recorded 1", exact: true }).count(), 1);
+      await chooseGroup("Client");
+
+      await page.keyboard.press("Escape");
+      const clinics = list.getByRole("button", { name: "Example Clinic 1", exact: true });
+      assert.equal(await clinics.count(), 2);
+      await clinics.first().click();
+      assert.equal(await clinics.first().getAttribute("aria-expanded"), "false");
+      assert.equal(await clinics.last().getAttribute("aria-expanded"), "true");
+      assert.equal(await list.locator(".deal-row").count(), 2);
+
+      await page.getByRole("button", { name: "List options" }).click();
+      const market = page.getByRole("checkbox", { name: "Market", exact: true });
+      await market.check();
+      for (const name of ["Next critical date", "Next step date", "Last activity"]) {
+        await page.getByRole("checkbox", { name, exact: true }).check();
+      }
+      const firstRow = list.locator(".deal-row").first();
+      assert.equal(await firstRow.getByText("Tue, Dec 1, 2026", { exact: true }).count(), 1);
+      assert.equal(await firstRow.getByText("Wed, Nov 18, 2026", { exact: true }).count(), 1);
+      assert.equal(await firstRow.getByText("Mon, Nov 16, 2026", { exact: true }).count(), 1);
+      assert.equal(await firstRow.evaluate((row) => row.scrollWidth <= row.clientWidth), true);
+      assert.equal(await list.locator(".deal-row").getByText("Example Market", { exact: true }).isVisible(), true);
+      await page.reload();
+      await list.locator(".deal-row").first().waitFor();
+      assert.equal(await clinics.first().getAttribute("aria-expanded"), "false");
+      assert.equal(await clinics.last().getAttribute("aria-expanded"), "true");
+      assert.equal(await list.locator(".deal-row").getByText("Example Market", { exact: true }).isVisible(), true);
+      await page.getByRole("button", { name: "List options" }).click();
+      await market.uncheck();
+      assert.equal(await list.locator(".deal-row").getByText("Example Market", { exact: true }).count(), 0);
+    });
+  }
 });

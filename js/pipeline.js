@@ -70,6 +70,13 @@ const $ = (id) => document.getElementById(id);
 const esc = escapeText;
 const actorName = (slug) => ACTOR_LABEL[slug] || slug || 'Unassigned';
 const incomingScope = new URLSearchParams(globalThis.location?.search);
+const listGrouping = new Set(['phase', 'owner', 'market', 'client']);
+const listColumns = {
+  critical: 'Next critical date',
+  'step-date': 'Next step date',
+  market: 'Market',
+  activity: 'Last activity',
+};
 
 const state = {
   client: null,
@@ -94,7 +101,7 @@ const state = {
   lostDeals: null,
   parkedOpen: false,
   boardFolds: new Set(),
-  listFolds: new Set(),
+  list: { groupBy: 'phase', folds: new Set(), columns: new Set(), parkedOpen: false },
   /** Ids, never rows: a lifted card, a chosen column, an open panel, a move in hand. */
   lifted: null,
   target: null,
@@ -189,10 +196,15 @@ function dealOwnerFirstSteps(deal, actions) {
   const ownerStep = steps.find(step => step.owner === deal.owner);
   return ownerStep ? [ownerStep, ...steps.filter(step => step !== ownerStep)] : steps;
 }
-function listNextStepHtml(deal) {
+function listNextStep(deal) {
   const [step] = state.boardFromEngine ? dealOwnerFirstSteps(deal, deal.open_actions) : [];
   const text = state.boardFromEngine ? (step ? stepText(step) : '') : noteText(deal.next_step).trim();
-  const day = calendarDay(state.boardFromEngine ? step?.due_on : text ? deal.next_date : null);
+  return {
+    text,
+    day: calendarDay(state.boardFromEngine ? step?.due_on : text ? deal.next_date : null),
+  };
+}
+function listNextStepHtml(deal, { text, day }) {
   const today = businessDay();
   const due = day && cardDueLabel(day, today);
   const label = due ? `<time datetime="${day}" data-tone="${due.tone}">${esc(due.text)}</time>`
@@ -204,7 +216,7 @@ function listNextStepHtml(deal) {
     : late ? `<span> · </span><span>${esc(late)}</span>` : '';
   const caption = label ? `<span class="deal-row-due" data-tone="${due?.tone || ''}">${label}${age}</span>` : age;
   const missing = state.boardFromEngine ? 'No next step set' : 'Next step missing';
-  return `<div class="deal-row-next"><p class="next-line deal-list-next-step"${text ? ` title="${esc(text)}"` : ''}>${esc(text || missing)}</p>${caption}</div>`;
+  return `<div class="deal-row-next"><p class="next-line deal-list-next-step"${text ? ` title="${esc(text)}"` : ''}>${esc(text || missing)}</p>${state.list.columns.has('step-date') ? '' : caption}</div>`;
 }
 function dealAttentionHtml(deal) {
   return attentionReason(deal) ? '<span class="deal-attention-label">Needs attention</span>' : '';
@@ -239,10 +251,11 @@ function rowHtml(deal) {
   const move = automaticPhaseReceipt(deal, null, { showEngineMoves: state.boardFromEngine, canUndo: false });
   const receipt = renderPhaseReceipt(deal, move, autoHtml(deal));
   const vendors = renderDealVendors(deal.vendors, { linkRecords: true });
+  const nextStep = listNextStep(deal);
   return workCard({ variant: 'row', className: `kanban-card deal-row${parked && !state.boardFromEngine ? ' parked-card' : ''}`, heading: 'h4', attributes: `data-id="${esc(deal.id)}" data-shortcut-card tabindex="0" data-attention="${attention}"`,
     title: `<button class="card-open" type="button" data-open="${esc(deal.id)}" data-shortcut-open>${esc(dealTitle(deal))}</button>`,
     meta: `${ownerMarkHtml(actorName(deal.owner))}${dealAttentionHtml(deal)}`,
-    body: listNextStepHtml(deal),
+    body: listNextStepHtml(deal, nextStep) + dealListFactsHtml(deal, nextStep.day),
     actions: `${receipt}${parking}${website}${revive}${vendors}` });
 }
 function parkingSummaryHtml(deal) {
@@ -437,27 +450,64 @@ function renderBoardMessage(status = state.boardSync?.status()) {
 }
 
 function toggleParked() {
-  state.parkedOpen = !state.parkedOpen;
-  $('parkedToggle').setAttribute('aria-pressed', String(state.parkedOpen));
+  if (state.view === 'list') {
+    state.list.parkedOpen = !state.list.parkedOpen;
+    saveDealListPreferences();
+  } else state.parkedOpen = !state.parkedOpen;
   renderBoard();
 }
 
-function dealListGroupHtml({ slug, label, deals }, expanded) {
-  const headingId = `deal-list-${slug}`;
+function dealListFactsHtml(deal, stepDate) {
+  if (!state.list.columns.size) return '';
+  const facts = {
+    critical: formatCalendarDate(deal.next_critical_date?.due_on),
+    'step-date': formatCalendarDate(stepDate),
+    market: deal.market,
+    activity: formatCalendarDate(deal.last_touch),
+  };
+  return `<div class="deal-list-facts">${Object.entries(listColumns)
+    .filter(([key]) => state.list.columns.has(key))
+    .map(([key, label]) => {
+      const value = facts[key] || 'Not recorded';
+      return `<div class="deal-list-fact" title="${esc(value)}"><span class="deal-list-fact-label">${label}: </span><span>${esc(value)}</span></div>`;
+    }).join('')}</div>`;
+}
+
+function dealListGroups({ columns, unplaced }) {
+  const groupBy = state.list.groupBy;
+  if (groupBy === 'phase') {
+    return unplaced.length ? [...columns, { slug: 'unplaced', label: 'Not recorded', deals: unplaced }] : columns;
+  }
+  const groups = new Map();
+  for (const deal of [...columns.flatMap(column => column.deals), ...unplaced]) {
+    const [id, name] = groupBy === 'owner' ? [deal.owner, actorName(deal.owner)]
+      : groupBy === 'market' ? [deal.market_id || deal.market, deal.market]
+      : [deal.client_id, deal.client_name];
+    const label = id && name ? name : 'Not recorded';
+    const slug = `${groupBy}:${id && name ? id : ''}`;
+    if (!groups.has(slug)) groups.set(slug, { slug, label, deals: [] });
+    groups.get(slug).deals.push(deal);
+  }
+  return [...groups.values()].sort((a, b) => a.label.localeCompare(b.label) || a.slug.localeCompare(b.slug));
+}
+
+function dealListGroupHtml({ slug, label, deals }, expanded, index) {
+  const headingId = `deal-list-group-${index}`;
   const region = slug === 'parked' ? `aria-label="${label} · ${deals.length}"` : `aria-labelledby="${headingId}"`;
-  return `<section class="deal-list-phase" data-column="${slug}" ${region}>
-    <h3 id="${headingId}"><button type="button" data-collapse-stage="${slug}" aria-expanded="${expanded}">${label} <small>${deals.length}</small></button></h3>
+  return `<section class="deal-list-phase" data-column="${esc(slug)}" ${region}>
+    <h3 id="${headingId}"><button type="button" data-collapse-stage="${esc(slug)}" aria-expanded="${expanded}">${esc(label)} <small>${deals.length}</small></button></h3>
     ${expanded ? urgencyOrder(deals).map(rowHtml).join('') : ''}
   </section>`;
 }
 
-function dealListHtml({ columns, parked, unplaced }) {
-  const phases = columns.map(column => dealListGroupHtml(column, !state.listFolds.has(column.slug)));
-  if (unplaced.length) phases.push(dealListGroupHtml(
-    { slug: 'unplaced', label: 'Deals that need a phase', deals: unplaced }, !state.listFolds.has('unplaced'),
-  ));
-  phases.push(dealListGroupHtml({ slug: 'parked', label: 'Parked', deals: parked }, state.parkedOpen));
-  return `<div class="deal-list"><div class="deal-list-head" aria-hidden="true"><span>Deal</span><span>Next step</span><span>Owner</span></div>${phases.join('')}</div>`;
+function dealListHtml(grouped) {
+  const groups = dealListGroups(grouped).map((group, index) =>
+    dealListGroupHtml(group, !state.list.folds.has(group.slug), index));
+  groups.push(dealListGroupHtml({ slug: 'parked', label: 'Parked', deals: grouped.parked }, state.list.parkedOpen, groups.length));
+  const columns = Object.entries(listColumns).filter(([key]) => state.list.columns.has(key));
+  const layout = columns.length ? ` data-facts="${columns.length}"` : '';
+  const headers = columns.map(([, label]) => `<span>${label}</span>`).join('');
+  return `<div class="deal-list"${layout}><div class="deal-list-head" aria-hidden="true"><span>Deal</span><span>Next step</span><span>Owner</span>${headers}</div>${groups.join('')}</div>`;
 }
 
 // Until the first snapshot lands the board shows its shape; a failed or offline first read leaves it empty.
@@ -526,6 +576,8 @@ function renderBoard() {
   summary.hidden = timeline || ['closed','lost'].includes(state.view);
   $('closedDealsView').hidden = !['closed','lost'].includes(state.view);
   $('parkedToggle').hidden = timeline || ['closed','lost'].includes(state.view);
+  $('parkedToggle').setAttribute('aria-pressed', String(state.view === 'list' ? state.list.parkedOpen : state.parkedOpen));
+  syncDealListOptions();
   if (['closed','lost'].includes(state.view)) { renderClosedDeals(); return; }
   if (!state.boardRead) { renderBoardPlaceholder(); return; }
   board.removeAttribute('aria-busy');
@@ -673,6 +725,37 @@ function readBoardFolds(actor) {
   return new Set();
 }
 
+const listPreferencesKey = actor => `dealroom-list-preferences:${actor}`;
+
+function readDealListPreferences(actor) {
+  let saved;
+  try { if (actor) saved = JSON.parse(localStorage.getItem(listPreferencesKey(actor))); } catch {}
+  return {
+    groupBy: listGrouping.has(saved?.groupBy) ? saved.groupBy : 'phase',
+    parkedOpen: saved?.parkedOpen === true,
+    folds: new Set(Array.isArray(saved?.folds) ? saved.folds.filter(value => typeof value === 'string') : []),
+    columns: new Set(Array.isArray(saved?.columns) ? saved.columns.filter(value => Object.hasOwn(listColumns, value)) : []),
+  };
+}
+
+function saveDealListPreferences() {
+  if (!state.selfActor) return;
+  const { groupBy, folds, columns, parkedOpen } = state.list;
+  try {
+    localStorage.setItem(listPreferencesKey(state.selfActor), JSON.stringify({ groupBy, folds: [...folds], columns: [...columns], parkedOpen }));
+  } catch {}
+}
+
+function syncDealListOptions() {
+  const visible = state.view === 'list' && state.boardRead;
+  $('dealListOptionsOpen').hidden = !visible;
+  if (!visible && $('dealListOptions').matches(':popover-open')) $('dealListOptions').hidePopover();
+  $('dealListGroup').value = state.list.groupBy;
+  for (const input of $('dealListOptions').querySelectorAll('input[type="checkbox"]')) {
+    input.checked = state.list.columns.has(input.value);
+  }
+}
+
 function applyBoardSnapshot(board) {
   const previousPanelRow = state.deals.get(state.panelDeal);
   const previousActor = state.selfActor;
@@ -688,11 +771,13 @@ function applyBoardSnapshot(board) {
   syncProspects(board.engine_prospects === true);
   if (boardSourceChanged || saveSwitchChanged) renderReceipts();
   const actorChanged = previousActor && previousActor !== state.selfActor;
-  if (firstRead || previousActor !== state.selfActor) state.boardFolds = readBoardFolds(state.selfActor);
+  if (firstRead || previousActor !== state.selfActor) {
+    state.boardFolds = readBoardFolds(state.selfActor);
+    state.list = readDealListPreferences(state.selfActor);
+  }
   bindDraftActor(state.selfActor);
   if (actorChanged || saveSwitchChanged) automaticPhase.clear();
   if (actorChanged) {
-    state.listFolds.clear();
     pageDocContext?.clear();
     const contextRead = pageDocContext?.begin('getBoard');
     pageDocContext?.finish(contextRead, board);
@@ -2789,11 +2874,12 @@ function wireBoard() {
     const slug = toggle.dataset.collapseStage;
     if (slug === 'parked') { toggleParked(); return; }
     const list = state.view === 'list';
-    const folds = list ? state.listFolds : state.boardFolds;
+    const folds = list ? state.list.folds : state.boardFolds;
     const folded = !folds.has(slug);
     if (folded) folds.add(slug);
     else folds.delete(slug);
-    if (!list && state.selfActor) {
+    if (list) saveDealListPreferences();
+    else if (state.selfActor) {
       try {
         const key = boardFoldKey(state.selfActor, slug);
         if (folded) localStorage.setItem(key, 'true');
@@ -3183,6 +3269,15 @@ function wire() {
   $('conflictCancel')?.addEventListener('click', () => $('conflictDialog')?.close());
   $('conflictForm')?.addEventListener('submit', (event) => { event.preventDefault(); resolveConflictChoice(); });
 
+  $('dealListOptions').addEventListener('change', ({ target }) => {
+    if (target === $('dealListGroup') && listGrouping.has(target.value)) state.list.groupBy = target.value;
+    if (target.matches('input[type="checkbox"]') && Object.hasOwn(listColumns, target.value)) {
+      if (target.checked) state.list.columns.add(target.value);
+      else state.list.columns.delete(target.value);
+    }
+    saveDealListPreferences();
+    renderBoard();
+  });
   $('retryRead')?.addEventListener('click', () => loadBoard());
   const changeView = view => {
     state.view = view;
@@ -3210,7 +3305,10 @@ function wire() {
     $(`${view}View`)?.focus();
   });
   $('parkedToggle').addEventListener('click', toggleParked);
-  $('kanban').addEventListener('toggle', e => { if(e.target.classList.contains('parked-lane')) { state.parkedOpen=e.target.open; $('parkedToggle').setAttribute('aria-pressed',String(state.parkedOpen)); } },true);
+  $('kanban').addEventListener('toggle', e => { if (state.view === 'board' && e.target.classList.contains('parked-lane')) {
+    state.parkedOpen = e.target.open;
+    $('parkedToggle').setAttribute('aria-pressed', String(state.parkedOpen));
+  } },true);
   $('panelBody').addEventListener('toggle', event => {
     if (event.target.matches('.deal-path-more') && event.target.open) positionPathList(event.target);
     if (event.target.id === 'panelCallReview') return void openPanelCallReview(event.target);

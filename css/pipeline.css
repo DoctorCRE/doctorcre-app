@@ -170,6 +170,21 @@
 .deal-placeholder .panel-section { gap: var(--space-3); padding-block: var(--space-4); }
 .deal-list { display: grid; grid-column: 1/-1; gap: var(--space-2); }
 .deal-list-head { display: none; }
+#dealListOptionsOpen { anchor-name: --deal-list-options; }
+#dealListOptions {
+  inset: calc(var(--tabbar-height) * 2) var(--space-3) auto auto;
+  margin: var(--space-1) 0 0; padding: var(--space-2);
+  border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-3);
+  background: var(--surface-1); color: var(--fg); box-shadow: var(--shadow-overlay);
+}
+@supports (top: anchor(bottom)) {
+  #dealListOptions { position-anchor: --deal-list-options; inset: anchor(bottom) anchor(right) auto auto; }
+}
+#dealListOptions > label { display: flex; align-items: center; gap: var(--space-2); }
+#dealListOptions fieldset { display: grid; margin: var(--space-2) 0 0; padding: 0; border: 0; }
+#dealListOptions fieldset label { display: flex; align-items: center; gap: var(--space-2); min-height: var(--touch); }
+.deal-list-facts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.deal-list-fact { color: var(--fg-muted); font-size: var(--font-size-1); }
 .deal-list-phase { min-width: 0; }
 .deal-list-phase > h3 { margin: 0; font-size: var(--font-size-2); }
 .deal-list .deal-list-phase > h3 button {
@@ -242,6 +257,20 @@
   }
   .deal-list-head { padding-inline: var(--space-3); color: var(--fg-muted); font-size: var(--font-size-1); }
   .deal-list .deal-row { grid-template-areas: "name step meta"; }
+  .deal-list[data-facts="1"] { --list-fact-count: 1; }
+  .deal-list[data-facts="2"] { --list-fact-count: 2; }
+  .deal-list[data-facts="3"] { --list-fact-count: 3; }
+  .deal-list[data-facts="4"] { --list-fact-count: 4; }
+  .deal-list[data-facts] :is(.deal-list-head, .deal-row) {
+    grid-template-columns: var(--deal-list-columns) repeat(var(--list-fact-count), minmax(0, .8fr));
+  }
+  .deal-list[data-facts] .deal-row { grid-template-areas: none; }
+  .deal-list[data-facts] .work-card-title { grid-area: 1 / 1; }
+  .deal-list[data-facts] .deal-row-next { grid-area: 1 / 2; }
+  .deal-list[data-facts] .work-card-meta { grid-area: 1 / 3; }
+  .deal-list-facts { display: contents; }
+  .deal-list-fact { grid-row: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .deal-list-fact-label { display: none; }
   .deal-list .deal-row .work-card-meta { flex-direction: row; }
   .deal-list + #prospectsLane .work-card--row .work-card-body { grid-area: 1 / 2; }
   .deal-list + #prospectsLane .work-card--row .work-card-meta { grid-area: 1 / 3; }
