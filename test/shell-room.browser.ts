@@ -23,7 +23,7 @@ test("The shell gives every desktop page the full window without a page scroll o
       });
       for (const path of pages) {
         await page.goto(`${server.origin}${path}`);
-        await page.locator("#appLayout").waitFor({ state: "attached" });
+        await page.getByRole("region", { name: "App controls" }).waitFor();
         const room = await page.evaluate(() => {
           const main = document.getElementById("appMainSlot");
           if (!main) throw Error("no main region");

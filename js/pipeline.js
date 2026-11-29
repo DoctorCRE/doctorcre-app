@@ -3509,10 +3509,21 @@ async function boot() {
 
   addDealRequested = takeAddDealRequest();
   window.addEventListener('doctorcre-session-invalidated', () => { addDealRequested = false; }, { once: true });
+  try {
+    state.client = resolved.mode === 'live' ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
+  } catch {
+    const reload = document.createElement('button');
+    reload.type = 'button';
+    reload.className = 'btn';
+    reload.textContent = 'Reload page';
+    reload.onclick = () => location.reload();
+    document.querySelector('.app-first-loading').replaceChildren('The board is unavailable. ', reload);
+    document.documentElement.setAttribute('data-first-paint', '');
+    return;
+  }
   mountDock();
   wire();
   renderChips();
-  state.client = resolved.mode === 'live' ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
   mountNotificationBadge(state.client);
   itemSheet = mountDealItemSheet({document,today:() => state.boardFromEngine || isEngineDealDetail(state.panelDetail) ? businessDay() : todayIso(),read:readDealDetail,send:runFollowUp,pending:key => pendingCommand(commandState,key),refresh:() => {state.boardSync.requestRefresh('deal-item');refreshPanel();}});
   state.mode = state.client.mode;
