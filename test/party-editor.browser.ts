@@ -1051,3 +1051,51 @@ for (const [name, refusal, message] of [
     await page.locator("#recordStatus", { hasText: message }).waitFor();
   });
 }
+
+test("Link notes continue dash bullets with native undo and save pasted text as plain text", async (t) => {
+  const { page, sent, dialog } = await openLink(t, {
+    status: 201,
+    json: { link_id: "00000000-0000-4000-8000-000000000999" },
+  });
+  await dialog.getByLabel("Find a person or company").fill("Avery");
+  await dialog.getByLabel("Avery Example · Demo City").check();
+  const note = dialog.getByRole("textbox", { name: "Note" });
+  const first = "- Call about lease";
+  await note.fill(first);
+  await note.evaluate((input) => {
+    if (input instanceof HTMLTextAreaElement) input.setSelectionRange(12, 12);
+  });
+  await note.press("Enter");
+  assert.equal(await note.inputValue(), "- Call about\n-  lease");
+  await note.press("ControlOrMeta+Z");
+  assert.equal(await note.inputValue(), first);
+  await note.press("End");
+  await note.press("Enter");
+  assert.equal(await note.inputValue(), first + "\n- ");
+  await note.press("Enter");
+  assert.equal(await note.inputValue(), first + "\n");
+  assert.equal(
+    await note.evaluate((input) =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          isComposing: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    ),
+    true,
+  );
+
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(page.url()).origin });
+  await page.evaluate(() => navigator.clipboard.writeText("- Review the lease\n  - Keep <draft> text"));
+  await note.press("ControlOrMeta+V");
+  const expected = first + "\n- Review the lease\n  - Keep <draft> text";
+  assert.equal(await note.inputValue(), expected);
+  await dialog.getByRole("button", { name: "Save link" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  const [link] = posts(sent);
+  assert.equal(link?.path, "/api/engine/party-links");
+  assert.equal(link?.body?.note, expected);
+});
