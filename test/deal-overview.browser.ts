@@ -16,6 +16,7 @@ const laptops = [
   [1440, 779],
 ] as const;
 const dealId = "00000000-0000-4000-8000-00000000d150";
+const otherDealId = "00000000-0000-4000-8000-00000000d151";
 const proposedId = "00000000-0000-4000-8000-00000000da01";
 const confirmedId = "00000000-0000-4000-8000-00000000da02";
 const lateId = "00000000-0000-4000-8000-00000000da03";
@@ -79,7 +80,11 @@ async function openDeal(
   height: number,
   planned: { id: string; planned_on: string }[] = [],
   dates = fourDates(),
-  extra: { thread?: Record<string, unknown>[]; [fact: string]: unknown } = {},
+  extra: {
+    thread?: Record<string, unknown>[];
+    rejectNote?: () => Promise<Response | undefined>;
+    [fact: string]: unknown;
+  } = {},
   engineSignIn = false,
 ) {
   const server = await startWorkerFixture({
@@ -96,7 +101,7 @@ async function openDeal(
   const page = await browser.newPage({ viewport: { width, height } });
   await page.clock.setFixedTime(new Date("2026-11-25T17:00:00Z"));
   const writes: [string, unknown][] = [];
-  const { thread = [], ...facts } = extra;
+  const { thread = [], rejectNote, ...facts } = extra;
   const notes = [...thread];
   const deal = () => ({
     id: dealId,
@@ -136,6 +141,14 @@ async function openDeal(
     thread: notes,
     ...facts,
   });
+  const otherDeal = () => ({
+    ...deal(),
+    id: otherDealId,
+    deal_id: otherDealId,
+    name: "Example Maple Practice",
+    thread: [],
+    correspondence: [],
+  });
   const env = {
     GIT_SHA: "0".repeat(40),
     APP_ENV: "fixture",
@@ -157,15 +170,22 @@ async function openDeal(
         if (request.method === "POST" && path === "/api/engine/activities") {
           const body = await request.json();
           writes.push([path, body.summary]);
+          const refusal = await rejectNote?.();
+          if (refusal) return refusal;
           const id = `00000000-0000-4000-8000-0000000ee${String(notes.length).padStart(3, "0")}`;
           notes.push({ id, kind: "note", text: body.summary, actor: "joe", created_at: body.happened_at });
           return Response.json({ activity_id: id }, { status: 201 });
         }
         if (path === `/api/engine/deals/${dealId}`) return Response.json(deal());
+        if (rejectNote && path === `/api/engine/deals/${otherDealId}`) return Response.json(otherDeal());
         if (path === `/api/engine/deals/${dealId}/tours`)
           return Response.json({ tours: planned, past_tours: [pastTour] });
         if (path === "/api/engine/deals")
-          return Response.json({ schema_version: "local-deals-board.v2", actor: "joe", deals: [deal()] });
+          return Response.json({
+            schema_version: "local-deals-board.v2",
+            actor: "joe",
+            deals: rejectNote ? [deal(), otherDeal()] : [deal()],
+          });
         return Response.json({ error: "not_found" }, { status: 404 });
       },
     },
@@ -194,6 +214,59 @@ async function openDeal(
   await page.getByRole("region", { name: "Critical dates" }).waitFor();
   await page.waitForLoadState("networkidle");
   return { page, writes };
+}
+
+for (const width of [390, 1440]) {
+  test(`a failed note save restores only its original deal draft at ${width}`, async (t) => {
+    let refuseSave = true;
+    const requestStarted = Promise.withResolvers<void>();
+    const finishSave = Promise.withResolvers<void>();
+    t.after(() => finishSave.resolve());
+    const { page, writes } = await openDeal(t, width, 820, [], [], {
+      async rejectNote() {
+        if (!refuseSave) return;
+        requestStarted.resolve();
+        await finishSave.promise;
+        return Response.json({ error: "invalid_field_value" }, { status: 422 });
+      },
+    });
+    const note = page.getByRole("textbox", { name: "Deal note", exact: true });
+    await note.fill("Unsent cedar note");
+    await note.press("Enter");
+    await requestStarted.promise;
+    await page.locator("#panelClose").click();
+    await page.getByRole("button", { name: "Example Maple Practice", exact: true }).click();
+    await page.getByRole("heading", { name: "Example Maple Practice", exact: true }).waitFor();
+    await note.fill("New maple draft");
+    finishSave.resolve();
+    await page.locator(`[data-op="activity-note:${dealId}"][data-state="refused"]`).waitFor({ state: "attached" });
+    assert.deepEqual(writes, [["/api/engine/activities", "Unsent cedar note"]]);
+    assert.equal(await note.inputValue(), "New maple draft");
+    await page.locator("#panelClose").click();
+    await page.getByRole("button", { name: "Example Cedar Dental Relocation", exact: true }).click();
+    await note.waitFor();
+    assert.equal(await note.inputValue(), "Unsent cedar note");
+
+    await t.test("Activity resubmits the restored note as edited in Overview", async () => {
+      const revised = "Revised cedar note";
+      refuseSave = false;
+      await note.fill(revised);
+      await page.getByRole("tab", { name: "Activity" }).click();
+      const activityNote = page.getByRole("textbox", { name: "Note", exact: true });
+      const displayed = await activityNote.inputValue();
+      const saved = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/mcp" &&
+          response.request().postData()?.includes('"add-deal-note"') === true,
+      );
+      await page.getByRole("button", { name: "Add note", exact: true }).click();
+      await saved;
+      assert.deepEqual(writes.at(-1), ["/api/engine/activities", revised]);
+      assert.equal(displayed, revised);
+      await page.getByRole("button", { name: new RegExp(revised) }).waitFor();
+      assert.equal(await activityNote.inputValue(), "");
+    });
+  });
 }
 
 const box = async (locator: Locator) => {
@@ -581,6 +654,30 @@ test("the Plan header uses the singular for one step", async (t) => {
   await plan.getByText("Call the broker", { exact: true }).first().waitFor();
   assert.equal(await plan.getByText("1 to-do · 1 step", { exact: true }).isVisible(), true);
 });
+
+for (const width of [390, 1440]) {
+  test(`Overview opens both same-name, same-role People records at ${width}px`, async (t) => {
+    const parties = ["b011", "b012"].map((suffix) => ({
+      role: "client_contact",
+      name: "Sample Contact",
+      party_id: `00000000-0000-4000-8000-00000000${suffix}`,
+    }));
+    const { page } = await openDeal(t, width, 900, [], fourDates(), { participants: parties });
+    const dealUrl = page.url();
+    await page.route(/\/relationships\?node=party:/, (route) => route.fulfill({ body: "Sample relationship" }));
+    const people = page.getByRole("tabpanel", { name: "Overview" }).getByRole("region", { name: "People" });
+    const links = people.getByRole("link", { name: /Sample Contact/ });
+    await links.first().waitFor();
+    assert.equal(await links.count(), 2);
+    for (const [index, party] of parties.entries()) {
+      const target = `/relationships?node=party:${party.party_id}`;
+      await links.nth(index).click();
+      await page.waitForURL((url) => url.pathname + url.search === target);
+      await page.goto(dealUrl);
+      await links.first().waitFor();
+    }
+  });
+}
 
 test("Overview People omits website setup when the deal has no site", async (t) => {
   const { page } = await openDeal(t, 1440, 900, [], [], { client_portal_url: null });
