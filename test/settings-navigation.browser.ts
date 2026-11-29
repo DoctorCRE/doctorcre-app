@@ -118,7 +118,7 @@ test("A fresh launch paints the saved page first even with a delayed session", a
     await t.test(`${width}px paints ${name} first`, async (t) => {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       t.after(async () => {
-        await page.unrouteAll({ behavior: "wait" });
+        await page.unrouteAll({ behavior: "ignoreErrors" });
         await page.close();
       });
       const origin = "https://app.doctorcre.com";
