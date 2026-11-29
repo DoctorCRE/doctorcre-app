@@ -30,10 +30,25 @@ const recordPages: Record<string, (id: string) => string> = {
   vendor: (id) => `/vendors?record=${encodeURIComponent(id)}`,
 };
 const resultCount = (count: number) => `${count} ${count === 1 ? "result" : "results"}`;
-const nameKey = (name: string) => name.trim().toLocaleLowerCase();
-const taskLabel = (what: string, record: unknown) =>
-  text(record) && nameKey(record) !== nameKey(what) ? `${what} · ${record}` : what;
+const nameKey = (name: string) => name.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+const internalTask = (what: string) => /^\s*enrich\s*:/i.test(what);
+
+function taskLabel(what: string, record: unknown) {
+  if (!text(record)) return what;
+  const name = nameKey(record);
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const mention = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])${escapedName}(?![\p{L}\p{M}\p{N}])`, "u");
+  const parts = what.split(" · ");
+  const keys = parts.map(nameKey);
+  const firstName = keys.indexOf(name);
+  if (firstName === -1) return mention.test(nameKey(what)) ? what : `${what} · ${record}`;
+
+  const nameInTask = keys.some((key) => key !== name && mention.test(key));
+  return parts.filter((_, index) => keys[index] !== name || (index === firstName && !nameInTask)).join(" · ");
+}
+
 const roleLabels: Record<string, string> = { vendor: "Vendor", client: "Client", lead: "Lead", contact: "Contact" };
+const contactKinds = Object.keys(roleLabels);
 
 function boardDestinations(board: unknown): RecordDestination[] {
   if (!record(board) || !Array.isArray(board.deals)) throw Error("Invalid board");
@@ -61,7 +76,7 @@ function boardDestinations(board: unknown): RecordDestination[] {
     result.push({ id: `deal:${deal.id}`, label: deal.name, kind: "Deal", href });
     if (Array.isArray(deal.open_actions))
       for (const action of deal.open_actions) {
-        if (record(action) && text(action.item_id) && text(action.description))
+        if (record(action) && text(action.item_id) && text(action.description) && !internalTask(action.description))
           result.push({
             id: `task:${action.item_id}`,
             label: taskLabel(action.description, deal.name),
@@ -73,31 +88,61 @@ function boardDestinations(board: unknown): RecordDestination[] {
   return result;
 }
 
+type ContactRow = {
+  name: string;
+  kind: string;
+  city: string | undefined;
+  territory: string | undefined;
+  company: string | undefined;
+  href: string;
+  priority: number;
+};
+
 function contactDestinations(network: unknown): RecordDestination[] {
   if (!record(network) || !Array.isArray(network.nodes)) throw Error("Invalid contacts");
-  const contacts: { id: string; name: string; detail: string; href: string }[] = [];
+  const contacts = new Map<string, [ContactRow, ...ContactRow[]]>();
   for (const node of network.nodes) {
     if (
       !record(node) ||
       !text(node.id) ||
       !text(node.name) ||
-      !["vendor", "client", "lead", "contact", "deal"].includes(String(node.kind))
+      !(node.kind === "deal" || contactKinds.includes(String(node.kind)))
     )
       throw Error("Invalid contact");
     if (node.kind === "deal" || node.contact_state === "retired") continue;
-    const page = recordPages[String(node.kind)];
-    contacts.push({
-      id: node.id,
+    const kind = String(node.kind);
+    const page = recordPages[kind];
+    const row: ContactRow = {
       name: node.name,
-      detail: [roleLabels[String(node.kind)], node.territory].filter(text).join(", "),
+      kind,
+      city: text(node.city) ? node.city : undefined,
+      territory: node.city === undefined && text(node.territory) ? node.territory : undefined,
+      company: text(node.company_name) ? node.company_name : undefined,
       href: page && text(node.record_id) ? page(node.record_id) : `/relationships?node=${encodeURIComponent(node.id)}`,
-    });
+      priority: contactKinds.indexOf(kind),
+    };
+    const rows = contacts.get(node.id);
+    if (rows) rows.push(row);
+    else contacts.set(node.id, [row]);
   }
+  const parties = Array.from(contacts, ([id, rows]) => {
+    rows.sort((a, b) => a.priority - b.priority);
+    const [preferred] = rows;
+    const city = rows.find((row) => row.city)?.city ?? rows.find((row) => row.territory)?.territory;
+    const company = rows.find((row) => row.company)?.company;
+    return {
+      id,
+      name: preferred.name,
+      href: preferred.href,
+      detail: [roleLabels[preferred.kind], city, company].filter(text).join(", "),
+    };
+  });
   const named = new Map<string, number>();
-  for (const { name } of contacts) named.set(nameKey(name), (named.get(nameKey(name)) ?? 0) + 1);
+  for (const { name } of parties) named.set(nameKey(name), (named.get(nameKey(name)) ?? 0) + 1);
   // Ruling 35(6): people who share a name say which one they are.
-  return contacts.map(({ name, detail, ...contact }) => ({
-    ...contact,
+  return parties.map(({ id, name, detail, href }) => ({
+    id,
+    href,
     kind: "Contact",
     label: (named.get(nameKey(name)) ?? 0) > 1 ? `${name} · ${detail}` : name,
   }));
@@ -127,7 +172,11 @@ export function destinations({
     const snapshot = parseSnapshot(inbox);
     if (snapshot.truncated) inboxNotice = "Some Home tasks are not shown.";
     return snapshot.items
-      .filter((item) => item.source_type === "next_action" || item.source_type === "capture_post_call_action")
+      .filter(
+        (item) =>
+          (item.source_type === "next_action" || item.source_type === "capture_post_call_action") &&
+          !internalTask(item.title),
+      )
       .map((item) => ({
         id: `task:${item.item_id}`,
         label: taskLabel(item.title, item.context_label),
