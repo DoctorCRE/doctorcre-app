@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -26,7 +26,25 @@ function candidateCheckout(t: TestContext) {
   return scratch;
 }
 
-test("the Foreman mutation command uses the reviewed adapter on candidate source", (t) => {
+function commitFixture(cwd: string) {
+  execFileSync("git", ["add", "."], { cwd });
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.name=Foreman Test",
+      "-c",
+      "user.email=foreman@example.test",
+      "commit",
+      "-qm",
+      "Fixture",
+      "--no-gpg-sign",
+    ],
+    { cwd },
+  );
+}
+
+test("the Foreman mutation command uses the reviewed adapter and supports Git-dependent tests", (t) => {
   const scratch = candidateCheckout(t);
   const source = "export function allowed(value) {\n  if (value) {\n    return true;\n  }\n  return false;\n}\n";
   const file = join(scratch, "js/allowed.mjs");
@@ -36,11 +54,17 @@ test("the Foreman mutation command uses the reviewed adapter on candidate source
   writeFileSync(
     join(scratch, "test/allowed-check.test.mjs"),
     `import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import { allowed } from "../js/allowed.mjs";
+test("uses the checkout's ignore rules", () => {
+  assert.equal(execFileSync("git", ["check-ignore", "ignored.txt"], { encoding: "utf8" }).trim(), "ignored.txt");
+});
 test("accepts a truthy value", () => assert.equal(allowed(true), true));
 `,
   );
+  commitFixture(scratch);
+  writeFileSync(join(scratch, ".gitignore"), "ignored.txt\n");
   const input = "js/allowed.mjs:2\njs/allowed.mjs:5\njs/allowed.mjs:1\n";
   const run = (input: string) =>
     spawnSync("sh", ["-c", contract.mutation.command], { cwd: scratch, encoding: "utf8", input, timeout: 10_000 });
@@ -63,7 +87,7 @@ test("accepts a truthy value", () => assert.equal(allowed(true), true));
   assert.equal(run(input).stdout, first.stdout);
 });
 
-test("SIGKILL during a mutant test leaves the candidate checkout clean", (t) => {
+test("SIGKILL leaves the candidate checkout clean and the next run reclaims the worktree", (t) => {
   const scratch = temporaryDirectory("foreman-mutation-interrupt-", t);
   const candidate = join(scratch, "candidate");
   mkdirSync(join(candidate, "js"), { recursive: true });
@@ -74,41 +98,33 @@ test("SIGKILL during a mutant test leaves the candidate checkout clean", (t) => 
     `import test from "node:test";
 import { allowed } from "../js/allowed.mjs";
 test("signal once the mutant runs", () => {
-  if (allowed()) process.kill(Number(process.env.MUTATION_RUNNER_PID), "SIGKILL");
+  if (allowed() && process.env.MUTATION_RUNNER_PID) process.kill(Number(process.env.MUTATION_RUNNER_PID), "SIGKILL");
 });
 `,
   );
   const git = (...args: string[]) => execFileSync("git", args, { cwd: candidate, encoding: "utf8" });
   git("init", "-q", "--template=");
-  git("add", ".");
-  git(
-    "-c",
-    "user.name=Foreman Test",
-    "-c",
-    "user.email=foreman@example.test",
-    "commit",
-    "-qm",
-    "Fixture",
-    "--no-gpg-sign",
-  );
+  commitFixture(candidate);
+  const worktrees = git("worktree", "list", "--porcelain");
+  const adapter = fileURLToPath(new URL("../.foreman/mutate.ts", import.meta.url));
+  const options: SpawnSyncOptionsWithStringEncoding = {
+    cwd: candidate,
+    encoding: "utf8",
+    env: { ...process.env, TMPDIR: scratch, MUTATION_RUNNER_PID: undefined },
+    input: "js/allowed.mjs:2\n",
+    timeout: 10_000,
+  };
   const interrupted = spawnSync(
     "sh",
-    [
-      "-c",
-      'export MUTATION_RUNNER_PID=$$; exec "$@"',
-      "mutation-test",
-      process.execPath,
-      fileURLToPath(new URL("../.foreman/mutate.ts", import.meta.url)),
-    ],
-    {
-      cwd: candidate,
-      encoding: "utf8",
-      env: { ...process.env, TMPDIR: scratch },
-      input: "js/allowed.mjs:2\n",
-      timeout: 10_000,
-    },
+    ["-c", 'export MUTATION_RUNNER_PID=$$; exec "$@"', "mutation-test", process.execPath, adapter],
+    options,
   );
   assert.equal(interrupted.signal, "SIGKILL", interrupted.stderr);
+  assert.equal(git("status", "--porcelain"), "");
+
+  const next = spawnSync(process.execPath, [adapter], options);
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(git("worktree", "list", "--porcelain"), worktrees);
   assert.equal(git("status", "--porcelain"), "");
 });
 
