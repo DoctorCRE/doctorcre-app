@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
-import { chromium, waitForAsync } from './browser-harness.mjs';
+import { chromium, pausedClock, waitForAsync } from './browser-harness.mjs';
 const root = new URL('../', import.meta.url);
 const phases = ['On Deck', 'Research', 'Site selection', 'Negotiation', 'Legal', 'Diligence', 'Closing', 'Closed'];
-async function open(t, { width = 1440, height = 960, reducedMotion = 'no-preference', many = false, review = false, deal = null, prospect = false, legalDestination = false, savesOn = false, timezoneId } = {}) {
+async function open(t, { width = 1440, height = 960, reducedMotion = 'no-preference', many = false, review = false, deal = null, prospect = false, legalDestination = false, savesOn = false, timezoneId, prepareLive } = {}) {
   const browser = await chromium.launch(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height }, reducedMotion, timezoneId });
   await page.addInitScript(() => localStorage.setItem('doctorcre:today:/deals', 'closed'));
@@ -21,7 +21,9 @@ async function open(t, { width = 1440, height = 960, reducedMotion = 'no-prefere
   seed.threads.d14 = [{ id: 'demo-note', kind: 'note', actor: 'joe', at: '2026-10-01', text: 'LOI submitted. ' + 'Full original demo entry. '.repeat(30) }];
   if (many) for (let i = 20; i < 72; i++) seed.deals.push({ ...seed.deals[9], id: 'demo-' + i, name: 'Demo Assignment ' + i, phase: 'Research', outcome:null });
   if (review) for (let i=0;i<28;i++) seed.deals.push({...seed.deals.find(d=>d.id==='d14'),id:`demo-review-${i}`,name:`Demo Practice ${i+1}`,client_name:`Demo Client ${i+1}`,type:'Renewal',phase:phases[i%7],owner:i%2?'dell':'joe',workspace_kind:'team',account_client_id:null,operating_state:'active'});
-  await page.clock.install({ time: new Date('2026-10-04T17:00:00Z') });
+  const now = new Date('2026-10-04T17:00:00Z');
+  if (prepareLive) await pausedClock(page, now);
+  else await page.clock.install({ time: now });
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.origin !== 'http://localhost') return route.abort();
@@ -37,7 +39,13 @@ async function open(t, { width = 1440, height = 960, reducedMotion = 'no-prefere
       return route.fulfill({ body, contentType: /\.m?js$/.test(file) ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.json') ? 'application/json' : 'text/html' }); }
     catch { return route.fulfill({ status: 404, body: '' }); }
   });
-  await page.goto('http://localhost/deals' + (deal ? '?deal='+encodeURIComponent(deal) : ''));
+  const url = new URL('http://localhost/deals');
+  if (deal) url.searchParams.set('deal', deal);
+  if (prepareLive) {
+    url.searchParams.set('mode', 'live');
+    await prepareLive(page, seed);
+  }
+  await page.goto(url.href);
   await waitForAsync(page, async () => (await import('/js/pipeline.js')).state.deals.size > 0);
   return { page, errors, seed };
 }
@@ -45,6 +53,49 @@ const refresh = page => page.evaluate(async () => (await import('/js/pipeline.js
 // Stops wall time leaking into an exact toast deadline: only runFor advances the page clock after this.
 // The second of headroom keeps a slow runner from pausing at a time that has already passed.
 const freezeClock = async page => page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+
+test('a linked Deals detail 503 or timeout leaves board refresh and change-feed polling running', async t => {
+  for (const failure of ['503', 'timeout']) await t.test(failure, async t => {
+    const held = Promise.withResolvers();
+    const cursor = 'demo-deals-cursor';
+    const { page } = await open(t, {
+      deal: 'd14',
+      reducedMotion: 'reduce',
+      async prepareLive(page, seed) {
+        t.after(held.resolve);
+        await page.route('**/pipeline/changes*', route => route.fulfill({ json: { events: [], cursor } }));
+        await page.route('**/mcp', async route => {
+          const { name } = route.request().postDataJSON().params;
+          if (name === 'get-deal-room') {
+            if (failure === 'timeout') await held.promise;
+            return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
+          }
+          const result = name === 'deal-room-board' ? { actor: 'joe', deals: seed.deals } : { ok: true };
+          return route.fulfill({ json: { result: { content: [{ type: 'text', text: JSON.stringify(result) }] } } });
+        });
+      },
+    });
+    await waitForAsync(page, async expected =>
+      (await import('/js/pipeline.js')).state.boardSync.status().cursor === expected, cursor);
+    const elapsed = failure === 'timeout' ? 10_000 : 0;
+    if (elapsed) await page.clock.runFor(elapsed);
+    await page.locator('#panelBody').getByText('Updates temporarily unavailable', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Back to deals', exact: true }).isVisible(), true);
+
+    const board = page.waitForResponse(response => {
+      if (!response.url().endsWith('/mcp')) return false;
+      const { name, arguments: args } = response.request().postDataJSON().params;
+      return name === 'deal-room-board' && args.workspace === 'team';
+    });
+    const feed = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/pipeline/changes' && url.searchParams.get('cursor') === cursor;
+    });
+    await page.clock.runFor(60_000 - elapsed);
+    assert.ok((await board).ok(), 'board refresh continues');
+    assert.ok((await feed).ok(), 'feed polling continues from the initial cursor');
+  });
+});
 
 for (const [label, selector] of [['sourced Terms', '#panelTerms'], ['Mark inactive', '#detailInactiveForm']]) {
   test(`the save switch hides ${label} on a deal`, async t => {
