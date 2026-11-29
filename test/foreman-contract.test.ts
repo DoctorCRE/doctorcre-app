@@ -44,7 +44,7 @@ function commitFixture(cwd: string) {
   );
 }
 
-test("the Foreman mutation command uses the reviewed adapter and supports Git-dependent tests", (t) => {
+test("the pinned mutation command runs Git-dependent tests with read-only candidate Git metadata", (t) => {
   const scratch = candidateCheckout(t);
   const source = "export function allowed(value) {\n  if (value) {\n    return true;\n  }\n  return false;\n}\n";
   const file = join(scratch, "js/allowed.mjs");
@@ -72,7 +72,16 @@ test("accepts a truthy value", () => assert.equal(allowed(true), true));
   assert.equal(empty.status, 0, empty.stderr);
   assert.equal(empty.stdout, "");
 
-  const first = run(input);
+  const gitDir = join(scratch, ".git");
+  execFileSync("chmod", ["-R", "a-w", gitDir]);
+  let first: ReturnType<typeof run>;
+  let repeat: ReturnType<typeof run>;
+  try {
+    first = run(input);
+    repeat = run(input);
+  } finally {
+    execFileSync("chmod", ["-R", "u+w", gitDir]);
+  }
   assert.equal(first.status, 0, first.stderr);
   const [condition, result] = z.tuple([mutation, mutation]).parse(
     first.stdout
@@ -84,10 +93,11 @@ test("accepts a truthy value", () => assert.equal(allowed(true), true));
   assert.deepEqual([result.line, result.result], ["js/allowed.mjs:5", "survived"]);
   assert.notEqual(condition.id, result.id);
   assert.equal(readFileSync(file, "utf8"), source);
-  assert.equal(run(input).stdout, first.stdout);
+  assert.equal(repeat.status, 0, repeat.stderr);
+  assert.equal(repeat.stdout, first.stdout);
 });
 
-test("SIGKILL leaves the candidate checkout clean and the next run reclaims the worktree", (t) => {
+test("SIGKILL leaves the candidate checkout clean and allows another run", (t) => {
   const scratch = temporaryDirectory("foreman-mutation-interrupt-", t);
   const candidate = join(scratch, "candidate");
   mkdirSync(join(candidate, "js"), { recursive: true });
@@ -120,11 +130,11 @@ test("signal once the mutant runs", () => {
     options,
   );
   assert.equal(interrupted.signal, "SIGKILL", interrupted.stderr);
+  assert.equal(git("worktree", "list", "--porcelain"), worktrees);
   assert.equal(git("status", "--porcelain"), "");
 
   const next = spawnSync(process.execPath, [adapter], options);
   assert.equal(next.status, 0, next.stderr);
-  assert.equal(git("worktree", "list", "--porcelain"), worktrees);
   assert.equal(git("status", "--porcelain"), "");
 });
 
