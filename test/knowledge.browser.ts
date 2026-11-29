@@ -12,7 +12,7 @@ async function openApp(t: TestContext, colorScheme: "light" | "dark" = "light") 
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme });
   page.setDefaultTimeout(4500);
   await page.addInitScript((theme) => {
-    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme }));
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
   }, colorScheme);
   await page.route(/\/api\/v1\/business\/vendors(?:[/?]|$)/, (route) => {
     const body = directoryFixture(route.request().url());
@@ -62,6 +62,244 @@ for (const theme of ["light", "dark"] as const) {
 
 const clientId = (sequence: number) => `00000000-0000-4000-8000-${String(sequence).padStart(12, "0")}`;
 const clientCard = (origin: string, sequence: number) => `${origin}/clients?all=true&record=${clientId(sequence)}`;
+
+const exampleWorkflowId = "00000000-0000-4000-8000-00000000b011";
+const exampleTownId = clientId(901);
+const revisionCardId = clientId(900);
+const checkedOn = "2026-11-19";
+const dueOn = "2026-11-24";
+const reviews = [
+  {
+    id: revisionCardId,
+    title: "Recheck Example lease workflow",
+    path: `/knowledge?item=${exampleWorkflowId}&version=1`,
+    reviewPath: `/knowledge/${exampleWorkflowId}/1`,
+    heading: "Example lease workflow",
+    detail: "Example workflow notes",
+    reason: "Review due",
+    review: { kind: "knowledge_revision", item_id: exampleWorkflowId, version: 1, stale_reasons: ["check_due"] },
+  },
+  {
+    id: exampleTownId,
+    title: "Recheck the town for Example office park",
+    path: `/knowledge?confirmation=${exampleTownId}`,
+    reviewPath: `/home/cards/town_confirmation:${exampleTownId}`,
+    heading: "Recheck the town for Example office park",
+    detail: "Example town map",
+    reason: "Property geography changed",
+    review: {
+      kind: "town_confirmation",
+      property_id: clientId(902),
+      market_id: clientId(903),
+      city: "Example town",
+      source_locator: "Example town map",
+      stale_reasons: ["geography_changed"],
+    },
+  },
+];
+
+for (const theme of ["light", "dark"] as const) {
+  test(`Recheck reviews open exact records and use Home marks at 390px in ${theme}`, async (t) => {
+    const { page, origin } = await openApp(t, theme);
+    await page.clock.setFixedTime(new Date("2026-11-25T16:00:00Z"));
+    await page.route("**/auth/session", (route) =>
+      route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic" } }),
+    );
+    await page.route(`${origin}/?mode=live`, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        body: (await response.text()).replace("<html ", "<html data-home-today-from-engine "),
+      });
+    });
+    const sectionAction = (section: string) => (section === "snoozed" ? null : "Open");
+    let cards = reviews.map(({ id, title, path, reviewPath, reason, review }) => ({
+      item_id: `${review.kind}:${id}`,
+      card_id: `${review.kind}:${id}`,
+      source_type: "notification",
+      source_id: id,
+      source_state: "needs_attention",
+      source_version: "1",
+      title,
+      why: `Last checked November 19, 2026 · ${reason}`,
+      primary_action: sectionAction("inbox"),
+      base_version: "1:0:inbox",
+      activity_at: "2026-11-19T15:00:00.000Z",
+      disposition: "inbox",
+      section: "inbox",
+      due_on: dueOn,
+      completed_at: null,
+      hold_until: null,
+      snoozed_until: null,
+      unseen: false,
+      context_label: null,
+      open_url: path,
+      review_path: reviewPath,
+      knowledge_review: { ...review, last_checked_on: checkedOn, due_on: dueOn },
+      deal_id: null,
+      kind_label: "Update",
+      action_id: null,
+      action_version: null,
+      merged_source_ids: [],
+      waiting_version: 0,
+      waiting_on: null,
+    }));
+    const townReads: string[] = [];
+    await page.route(`**/api/engine/home/cards/town_confirmation:${exampleTownId}`, (route) => {
+      townReads.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ json: cards.find((card) => card.item_id === `town_confirmation:${exampleTownId}`) });
+    });
+    const group = (items: typeof cards) => ({ count: items.length, items });
+    await page.route("**/api/engine/home/inbox?view=dashboard&contract=home-inbox.v6", (route) =>
+      route.fulfill({
+        json: {
+          ok: true,
+          schema_version: "home-inbox.v6",
+          home_mark_drop: true,
+          reminders: group([]),
+          inbox: group(cards.filter((card) => card.section === "inbox")),
+          waiting: group(cards.filter((card) => card.section === "snoozed")),
+        },
+      }),
+    );
+    await page.route("**/api/engine/home/today", (route) =>
+      route.fulfill({
+        json: {
+          ok: true,
+          schema_version: "home-today.v1",
+          today: "2026-11-25",
+          viewer: "joe",
+          meetings: { state: "empty", items: [] },
+        },
+      }),
+    );
+    const writes: unknown[] = [];
+    await page.route("**/mcp", (route) => {
+      const { id, params } = route.request().postDataJSON();
+      let payload: unknown = { items: [] };
+      if (params.name === "save-engine-home-mark") {
+        const { item_id, action, until, base_version, reason } = params.arguments;
+        writes.push({ item_id, action, base_version, ...(until && { until }), ...(reason && { reason }) });
+        const card = cards.find((entry) => entry.item_id === item_id);
+        if (card && card.base_version === base_version) {
+          const section = action === "snooze" ? "snoozed" : "inbox";
+          const version = action === "snooze" ? "1:1:snoozed" : "1:2:inbox";
+          payload = {
+            ok: true,
+            item_id,
+            base_version: version,
+            previous: {
+              disposition: card.section === "snoozed" ? "snoozed" : null,
+              snoozed_until: card.snoozed_until,
+            },
+          };
+          cards =
+            action === "drop"
+              ? cards.filter((entry) => entry !== card)
+              : cards.map((entry) =>
+                  entry === card
+                    ? {
+                        ...card,
+                        section,
+                        disposition: section,
+                        base_version: version,
+                        snoozed_until: until ?? null,
+                        primary_action: sectionAction(section),
+                      }
+                    : entry,
+                );
+        }
+      }
+      return route.fulfill({
+        json: { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(payload) }] } },
+      });
+    });
+    await page.goto(`${origin}/?mode=live`);
+    const inbox = page.getByRole("region", { name: "Inbox", exact: true });
+    const waiting = page.getByRole("region", { name: "In motion and waiting", exact: true });
+    for (const { id, title, path, heading, detail, reason, review } of reviews) {
+      const titleLink = (region: typeof inbox) => region.getByRole("link", { name: title, exact: true });
+      const row = (region: typeof inbox) =>
+        region.getByRole("article").filter({ has: page.getByRole("link", { name: title, exact: true }) });
+      await titleLink(inbox).waitFor();
+      assert.equal(await page.getByRole("link", { name: title, exact: true }).count(), 1);
+      await row(inbox).getByText(`Last checked November 19, 2026 · ${reason}`, { exact: true }).waitFor();
+      await row(inbox).getByText("Due Nov 24, 2026", { exact: true }).waitFor();
+      assert.equal(await row(inbox).getByRole("button", { name: /done/ }).count(), 0);
+      assert.ok(await page.locator("body").evaluate((body) => body.scrollWidth <= innerWidth));
+      await titleLink(inbox).click();
+      await page.waitForURL(`${origin}${path}`);
+      await page.getByRole("heading", { name: heading, exact: true }).waitFor();
+      await page.getByText(detail, { exact: true }).waitFor();
+      if (review.kind === "knowledge_revision") {
+        await page.getByText("Version 1 · Current", { exact: true }).waitFor();
+      } else {
+        await page.goto(`${origin}${path}&mode=live`);
+        await page.getByRole("heading", { name: heading, exact: true }).waitFor();
+        await page.getByText(detail, { exact: true }).waitFor();
+        assert.deepEqual(townReads, [`/api/engine/home/cards/town_confirmation:${id}`]);
+      }
+      await page.goto(`${origin}/?mode=live`);
+      await row(inbox).getByRole("button", { name: "Snooze", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: "Snooze cards" })
+        .getByRole("button", { name: /Tomorrow/ })
+        .click();
+      await titleLink(waiting).waitFor();
+      assert.equal(await titleLink(inbox).count(), 0);
+      const item_id = `${review.kind}:${id}`;
+      assert.deepEqual(writes.at(-1), {
+        item_id,
+        action: "snooze",
+        base_version: "1:0:inbox",
+        until: "2026-11-26T14:00:00.000Z",
+      });
+      await row(waiting).getByRole("button", { name: "Wake", exact: true }).click();
+      await titleLink(inbox).waitFor();
+      assert.deepEqual(writes.at(-1), { item_id, action: "unsnooze", base_version: "1:1:snoozed" });
+      await row(inbox).getByRole("button", { name: "Drop", exact: true }).click();
+      const prompt = page.getByRole("dialog", { name: "Drop with a reason" });
+      await prompt.getByLabel("Reason for dropping").fill("Checked against the sample source");
+      await prompt.getByRole("button", { name: "Drop", exact: true }).click();
+      await titleLink(inbox).waitFor({ state: "detached" });
+      assert.deepEqual(writes.at(-1), {
+        item_id,
+        action: "drop",
+        base_version: "1:2:inbox",
+        reason: "Checked against the sample source",
+      });
+    }
+  });
+
+  test(`Plan shows to-do history in audit order at 390px in ${theme}`, async (t) => {
+    const { page, origin } = await openApp(t, theme);
+    await page.clock.setFixedTime(new Date("2026-11-25T02:30:00Z"));
+    await page.goto(`${origin}/deals?deal=${clientId(101)}`);
+    await page.getByRole("tab", { name: "Plan" }).click();
+    const plan = page.getByRole("tabpanel", { name: "Plan" });
+    await plan.getByRole("button", { name: "Example space estimate", exact: true }).click();
+    await plan.getByRole("button", { name: "Guidance and actions" }).click();
+    const dialog = page.getByRole("dialog", { name: "Example space estimate" });
+    const history = dialog.getByRole("region", { name: "To-do history" });
+    await history.getByText("Dell completed this to-do · November 19, 2026 at 9:30 PM", { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Mark complete" }).click();
+    await history.getByText(/Joe completed this to-do/).waitFor();
+    await dialog.getByRole("button", { name: "Reopen to-do" }).click();
+    await history.getByText(/Joe reopened this to-do/).waitFor();
+    await dialog.getByRole("button", { name: "Skip to-do" }).click();
+    await dialog.getByLabel("Reason for skipping").fill("The sample estimate is already documented");
+    await dialog.getByRole("button", { name: "Save skip" }).click();
+    await history.getByText(/Joe skipped this to-do/).waitFor();
+    assert.deepEqual(await history.getByRole("listitem").allTextContents(), [
+      "Joe skipped this to-do · November 24, 2026 at 8:30 PM · The sample estimate is already documented",
+      "Joe reopened this to-do · November 24, 2026 at 8:30 PM",
+      "Joe completed this to-do · November 24, 2026 at 8:30 PM",
+      "Dell reopened this to-do · November 20, 2026 at 9:30 PM",
+      "Dell completed this to-do · November 19, 2026 at 9:30 PM",
+    ]);
+    assert.ok(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  });
+}
 
 test("client deals share approved additions and client values, with one deal exception", async (t) => {
   const { page, origin } = await openApp(t);

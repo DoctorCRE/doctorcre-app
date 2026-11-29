@@ -491,6 +491,9 @@ export function createLiveClient(opts = {}) {
     },
     async getKnowledge(item, version) { return engineRead(revisionPath(item, version)); },
     async getStaleKnowledge() { return engineRead('/api/engine/knowledge/stale'); },
+    async getTownConfirmation(id) {
+      return engineRead(`/api/engine/home/cards/town_confirmation:${encodeURIComponent(id)}`);
+    },
     async decideKnowledge(item, version, args) {
       return knowledgeWrite(`${revisionPath(item, version)}/decision`, args,
         data => data?.item_id === item && data.version === version &&

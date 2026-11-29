@@ -120,10 +120,17 @@ type Town = {
   stale_reasons: string[];
 };
 type List = { revisions: Revision[]; town_confirmations?: Town[] };
+type TownReviewCard = {
+  item_id: string;
+  title: string;
+  why: string;
+  knowledge_review: Town & { kind: "town_confirmation" };
+};
 type Client = {
   listKnowledge: (filters: Record<string, string>) => Promise<List>;
   getKnowledge: (itemId: string, version: number) => Promise<{ revision: Revision }>;
   getStaleKnowledge: () => Promise<List>;
+  getTownConfirmation: (id: string) => Promise<TownReviewCard>;
   decideKnowledge: (itemId: string, version: number, args: object) => Promise<unknown>;
   saveKnowledgeDraft: (itemId: string, args: object) => Promise<RevisionKey>;
 };
@@ -386,10 +393,72 @@ function DateFact({ label, date }: { label: string | null | undefined; date: str
   );
 }
 
+function TownReview({ id, client, close }: { id: string; client: Client; close: () => void }) {
+  const [review, setReview] = useState<Read<TownReviewCard>>({ state: "loading" });
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    let active = true;
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) {
+      setReview({ state: "failed" });
+      return;
+    }
+    void client.getTownConfirmation(id).then(
+      (card) => {
+        if (!active) return;
+        setReview(
+          card?.item_id === `town_confirmation:${id}` &&
+            card.knowledge_review?.kind === "town_confirmation" &&
+            typeof card.title === "string" &&
+            typeof card.why === "string" &&
+            typeof card.knowledge_review.city === "string" &&
+            typeof card.knowledge_review.source_locator === "string" &&
+            typeof card.knowledge_review.due_on === "string"
+            ? { state: "ready", data: card }
+            : { state: "failed" },
+        );
+      },
+      () => {
+        if (active) setReview({ state: "failed" });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client, id]);
+  useEffect(() => {
+    if (review.state === "ready") heading.current?.focus();
+  }, [review.state]);
+  return (
+    <div className="knowledge-detail">
+      <button className="btn" type="button" onClick={close}>
+        Back to Knowledge
+      </button>
+      {review.state === "loading" && <p role="status">Opening town confirmation…</p>}
+      {review.state === "failed" && <p role="status">This town confirmation is unavailable.</p>}
+      {review.state === "ready" && (
+        <>
+          <h2 ref={heading} tabIndex={-1}>
+            {review.data.title}
+          </h2>
+          <p>{review.data.why}</p>
+          <dl>
+            <dt>Town</dt>
+            <dd>{review.data.knowledge_review.city}</dd>
+            <dt>Source</dt>
+            <dd>{review.data.knowledge_review.source_locator}</dd>
+            <DateFact label="Due" date={review.data.knowledge_review.due_on} />
+          </dl>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Knowledge({ client, today }: { client: Client; today: string }) {
   const params = new URLSearchParams(location.search);
   const itemId = params.get("item");
   const version = Number(params.get("version"));
+  const [confirmation, setConfirmation] = useState(params.get("confirmation"));
   const [catalog, setCatalog] = useState<Revision[]>([]);
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [stale, setStale] = useState(false);
@@ -413,7 +482,7 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
   }, []);
 
   useEffect(() => {
-    if (selected || expired) return;
+    if (selected || confirmation || expired) return;
     let active = true;
     setList({ state: "loading" });
     void (stale ? client.getStaleKnowledge() : client.listKnowledge(filters)).then(
@@ -430,7 +499,7 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
     return () => {
       active = false;
     };
-  }, [client, filters, stale, selected, expired]);
+  }, [client, filters, stale, selected, confirmation, expired]);
 
   useEffect(() => {
     if (!selected || expired) return;
@@ -469,8 +538,9 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
     setMessage("");
     setDetail({ state: "loading" });
     setSelected(key);
+    setConfirmation(null);
     const address = new URL(location.href);
-    for (const field of ["item", "version", "edit"]) address.searchParams.delete(field);
+    for (const field of ["item", "version", "edit", "confirmation"]) address.searchParams.delete(field);
     if (key) {
       address.searchParams.set("item", key.item_id);
       address.searchParams.set("version", String(key.version));
@@ -497,6 +567,7 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
         Your session ended. <a href="/auth/login">Sign in again</a>
       </p>
     );
+  if (confirmation) return <TownReview id={confirmation} client={client} close={() => open(null)} />;
   if (selected) {
     const revision = detail.state === "ready" ? detail.data : null;
     const buttons = revision ? actions(revision.status, revision.kind) : [];

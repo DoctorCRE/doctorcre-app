@@ -1,4 +1,4 @@
-import { type HomeTileName, type InboxItem, object, parseEngineDashboardCard } from "./inbox";
+import { type DashboardSnapshot, type HomeTileName, type InboxItem, object, parseEngineDashboardCard } from "./inbox";
 
 const dashboardTiles: readonly HomeTileName[] = ["reminders", "inbox", "waiting"];
 type DashboardCard = Record<string, unknown> & { card_id: string; item_id: string };
@@ -45,7 +45,7 @@ export async function readDashboardGroups(signal: AbortSignal) {
   return { ...answer, reminders, inbox, waiting };
 }
 
-export async function readDashboard(signal: AbortSignal) {
+export async function readDashboard(signal: AbortSignal): Promise<DashboardSnapshot> {
   const groups = await readDashboardGroups(signal);
   const items = dashboardTiles.flatMap((tile) =>
     groups[tile].map((item): InboxItem => {
@@ -53,5 +53,5 @@ export async function readDashboard(signal: AbortSignal) {
       return { ...parsed, dashboard_tile: tile };
     }),
   );
-  return { grouped: true as const, engine_marks: true as const, items };
+  return { grouped: true, engine_marks: true, items };
 }

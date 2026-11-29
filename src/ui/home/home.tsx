@@ -23,6 +23,7 @@ import {
   dropTarget,
   type InboxClient,
   type InboxItem,
+  type InboxSnapshot,
   type ItemResult,
   object,
   type Snapshot,
@@ -253,17 +254,18 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
     const host = document.getElementById("homeRoot");
     if (home && !query.isPending && host) markHomeReady(host);
   }, [home, query.isPending]);
-  async function updateAfterSave(flat?: Snapshot | null, updates: readonly InboxItem[] = []) {
+  async function updateAfterSave(snapshot?: InboxSnapshot | null, updates: readonly InboxItem[] = []) {
+    if (snapshot && "grouped" in snapshot) return;
     if (query.data && "grouped" in query.data) {
       // A newer read replaces one that started before this save landed.
       await query.refetch();
       return;
     }
-    if (!flat && !updates.length) return;
+    if (!snapshot && !updates.length) return;
     cache.setQueryData<Snapshot>(
       queryKey,
       (current) =>
-        flat ??
+        snapshot ??
         (current && {
           ...current,
           items: current.items.map((item) => updates.find((next) => next.item_id === item.item_id) ?? item),
@@ -512,7 +514,14 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
     try {
       await cancelled;
       if (!mounted.current) return;
-      const results = await client.run(operation.request);
+      const readback = operation.before.some((item) => item.knowledgeReviewUrl)
+        ? async () => {
+            const { data } = await query.refetch({ throwOnError: true });
+            if (!data) throw Error("Inbox unavailable. Refresh to check your change.");
+            return data;
+          }
+        : undefined;
+      const results = await client.run(operation.request, readback);
       if (!mounted.current) return;
       if (operation.request.action === "cover") {
         const saved = results.filter((result) => result.ok).length;
@@ -810,8 +819,9 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
     const deal = item.deal_id ? `/deals?deal=${encodeURIComponent(item.deal_id)}` : null;
     const recordedSource = recordRoutes.source(item);
     const checklistUrl = namedAction === "Open checklist item" ? recordRoutes.checklist(item) : null;
-    // On Home every item opens beside the list, with its record linked inside the pane.
-    const directUrl = home ? null : (checklistUrl ?? (isEngineStep(item) && !isDoneStep(item) ? recordedSource : null));
+    const directUrl =
+      item.knowledgeReviewUrl ??
+      (home ? null : (checklistUrl ?? (isEngineStep(item) && !isDoneStep(item) ? recordedSource : null)));
     const canOpen = home || Boolean(presentation) || isDoneStep(item) || !isEngineStep(item) || directUrl !== null;
     function openDetails(opener: HTMLElement) {
       if (directUrl) location.assign(directUrl);
@@ -938,7 +948,7 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
     const repeats = tile === "reminders" && repeatsTitle(item.title, presentation?.why);
     const line =
       tile === "waiting"
-        ? [snoozeLabel(item) || hold || waitingOn || detail, returns]
+        ? [snoozeLabel(item) || hold || waitingOn || detail, returns, item.knowledgeReviewUrl && presentation?.why]
         : [
             covered ? null : item.context_label,
             cue,
@@ -1013,6 +1023,7 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
               <p id={reasonId} className="inbox-why">
                 {previewReason}
               </p>
+              {item.knowledgeReviewUrl && due && <p className="inbox-context">Due {due}</p>}
               {deepLinked}
             </div>
             {edge && <span className={daysLate ? "home-edge home-late" : "home-edge"}>{edge}</span>}

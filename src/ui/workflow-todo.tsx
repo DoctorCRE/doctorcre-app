@@ -53,9 +53,27 @@ type Step = {
   common: boolean;
   notes?: string | null;
 };
+const historyActions = {
+  completed: "completed this to-do",
+  reopened: "reopened this to-do",
+  skipped: "skipped this to-do",
+};
+type TodoHistory = {
+  todo_key: string;
+  action: keyof typeof historyActions;
+  actor: string;
+  changed_at: string;
+  reason: string | null;
+};
+const historyDate = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Chicago",
+  dateStyle: "long",
+  timeStyle: "short",
+});
 type Detail = {
   deal: { id: string; client_id?: string | null };
   next_deal_saves?: boolean;
+  plan?: { todo_history?: TodoHistory[] };
   checklist?: {
     workflow?: { id: string; version: number; state: string; notes?: string | null; sources?: KnowledgeSource[] };
     phases: { id: string; label: string; items: Todo[] }[];
@@ -123,6 +141,24 @@ function GuidanceView({ guidance }: { guidance: Guidance }) {
       )}
       <KnowledgeSources sources={guidance.sources} />
     </>
+  );
+}
+
+function TodoHistoryView({ entries }: { entries: TodoHistory[] }) {
+  if (!entries.length) return null;
+  return (
+    <section aria-label="To-do history">
+      <h3>To-do history</h3>
+      <ul>
+        {entries.map((entry) => (
+          <li key={`${entry.changed_at}:${entry.action}:${entry.actor}:${entry.reason ?? ""}`}>
+            {words(entry.actor)} {historyActions[entry.action]} ·{" "}
+            <time dateTime={entry.changed_at}>{historyDate.format(new Date(entry.changed_at))}</time>
+            {entry.reason && ` · ${entry.reason}`}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -455,6 +491,11 @@ function WorkflowDialog(props: Props) {
           {todo.skip_reason && <p>Skip reason · {todo.skip_reason}</p>}
           {todo.evidence_ref && <p>{todo.evidence_ref}</p>}
           {todo.notes && <p>{todo.notes}</p>}
+          {!isClient && (
+            <TodoHistoryView
+              entries={detail?.plan?.todo_history?.filter((entry) => entry.todo_key === todo.id) ?? []}
+            />
+          )}
           {canManageTodo && (
             <div className="knowledge-actions">
               {!done && todo.completion_mode === "partner_checked" && (

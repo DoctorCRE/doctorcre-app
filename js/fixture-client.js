@@ -68,6 +68,21 @@ const fallbackTodos = {
   closing: [['executed_comp', 'Executed comp']],
   closed: [['invoice_recorded', 'Invoice'], ['commission_received', 'Commission received']],
 };
+const exampleTown = {
+  item_id: `town_confirmation:${exampleId(901)}`,
+  title: 'Recheck the town for Example office park',
+  why: 'Last checked November 19, 2026 · Property geography changed',
+  knowledge_review: {
+    kind: 'town_confirmation', property_id: exampleId(902), market_id: exampleId(903),
+    city: 'Example town', source_locator: 'Example town map', last_checked_on: '2026-11-19',
+    due_on: '2026-11-24', stale_reasons: ['geography_changed'],
+  },
+};
+const exampleTodoHistory = [
+  { todo_key: 'retired_sample_todo', action: 'completed', actor: 'dell', changed_at: '2026-11-21T15:00:00Z', reason: null },
+  { todo_key: 'example_space_estimate', action: 'reopened', actor: 'dell', changed_at: '2026-11-21T03:30:00Z', reason: null },
+  { todo_key: 'example_space_estimate', action: 'completed', actor: 'dell', changed_at: '2026-11-20T03:30:00Z', reason: null },
+];
 const exampleKnowledgeKey = 'doctorcre.fixture.knowledge';
 const fixtureConflict = () => Object.assign(new Error('Version conflict'), { status: 409 });
 function fixtureKnowledge(actor) {
@@ -75,6 +90,7 @@ function fixtureKnowledge(actor) {
   let revisions = stored?.revisions ?? structuredClone([exampleRate, exampleWorkflow]);
   const overrides = stored?.overrides ?? [];
   const progress = stored?.progress ?? {};
+  const todoHistory = stored?.todoHistory ?? { [exampleId(101)]: exampleTodoHistory };
   const snapshots = new Map();
   const clientCopy = (deal) => {
     const detail = client.fixtureWorkflowDeal(deal);
@@ -90,7 +106,7 @@ function fixtureKnowledge(actor) {
     if (snapshot?.deal !== deal) throw new Error('Client copy unavailable');
     return snapshot;
   };
-  const save = () => globalThis.sessionStorage?.setItem(exampleKnowledgeKey, JSON.stringify({ revisions, overrides, progress }));
+  const save = () => globalThis.sessionStorage?.setItem(exampleKnowledgeKey, JSON.stringify({ revisions, overrides, progress, todoHistory }));
   const visible = (row) => !row.private || row.changed_by === actor;
   const exact = (id, version) => revisions.find((row) => row.item_id === id && row.version === version && visible(row));
   const latest = (id) => Math.max(...revisions.filter((row) => row.item_id === id).map((row) => row.version));
@@ -170,14 +186,21 @@ function fixtureKnowledge(actor) {
             reference_guidance: [] }) },
         plan: { ...(!fallback && { workflow: head }), phases: phases.filter((phase) => phase.id !== 'invoice').map(({ id }) =>
           ({ phase: id, from_on: null, to_on: null, expected_from_on: null, expected_to_on: null })),
-          rows, arrows: [], expected_signing_on: null, stale: null, own_dates: {}, base_version: 1 },
+          todo_history: todoHistory[dealId] ?? [], rows, arrows: [], expected_signing_on: null, stale: null, own_dates: {}, base_version: 1 },
       };
     },
     async saveWorkflowTodo(deal, todo, action, args) {
       const key = `${deal}:${todo}`;
+      const wasComplete = Boolean(progress[key]?.finished_on);
       if (action === 'reopen') delete progress[key];
       else if (action === 'skip') progress[key] = { ...progress[key], skip_reason: args.reason };
       else progress[key] = { ...progress[key], finished_on: businessDay() };
+      if (action !== 'reopen' || wasComplete) {
+        todoHistory[deal] = [{
+          todo_key: todo, action: { complete: 'completed', reopen: 'reopened', skip: 'skipped' }[action],
+          actor, changed_at: new Date().toISOString(), reason: action === 'skip' ? args.reason : null,
+        }, ...(todoHistory[deal] ?? [])];
+      }
       save();
       return { deal_id: deal, todo_key: todo, ...(action === 'complete' && { completion_id: uuidv4() }) };
     },
@@ -205,7 +228,12 @@ function fixtureKnowledge(actor) {
       return { revision: structuredClone(revision) };
     },
     async getStaleKnowledge() {
-      return { revisions: structuredClone(revisions.filter((row) => visible(row) && row.current && row.stale_reasons.length)), town_confirmations: [] };
+      return { revisions: structuredClone(revisions.filter((row) => visible(row) && row.current && row.stale_reasons.length)), town_confirmations: [structuredClone(exampleTown.knowledge_review)] };
+    },
+    async getTownConfirmation(id) {
+      if (exampleTown.item_id !== `town_confirmation:${id}`)
+        throw Object.assign(new Error('Town confirmation unavailable'), { status: 404 });
+      return structuredClone(exampleTown);
     },
     async decideKnowledge(item, version, { decision, effective_on, last_checked_on }) {
       const row = exact(item, version);
