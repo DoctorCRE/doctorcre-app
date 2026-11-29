@@ -65,11 +65,14 @@ async function docChatFixture(
   return { page, origin: server.origin };
 }
 
-async function filingReviewFixture(t: TestContext) {
+async function filingReviewFixture(t: TestContext, grouped = false) {
   const proposalId = "00000000-0000-4000-8000-000000000011";
   const activityId = "00000000-0000-4000-8000-000000000012";
   const displayId = "00000000-0000-4000-8000-000000000013";
   const reviewKey = `suggestion:${proposalId}`;
+  const siblingId = "00000000-0000-4000-8000-000000000014";
+  const reads: string[] = [];
+  const decisions: unknown[] = [];
   const reviewPath = `/inbox/card/${encodeURIComponent(reviewKey)}`;
   const advice = "The east suite deal looks like the best match.";
   const context = { kind: "email", id: activityId };
@@ -111,9 +114,10 @@ async function filingReviewFixture(t: TestContext) {
     if (name === "read-engine-home-card") {
       assert.equal(args.item_id, reviewKey);
       payload = {
-        item_id: reviewKey,
+        item_id: grouped ? `suggestion:${siblingId}` : reviewKey,
+        ...(grouped && { requested_item_id: reviewKey }),
         source_type: "email_proposal",
-        source_id: proposalId,
+        source_id: grouped ? siblingId : proposalId,
         source_version: "1",
         source_state: "needs_attention",
         title: "Review where to file this email",
@@ -128,7 +132,14 @@ async function filingReviewFixture(t: TestContext) {
         waiting_version: 0,
         waiting_on: null,
         merged_source_ids: [],
-        suggestions: [{ id: proposalId, activity_id: activityId, activity_kind: "email" }],
+        suggestions: [
+          {
+            id: grouped ? siblingId : proposalId,
+            activity_id: grouped ? displayId : activityId,
+            activity_kind: "email",
+            kind: "possible_new_deal",
+          },
+        ],
         context_label: null,
         due_on: null,
         open_url: null,
@@ -138,9 +149,10 @@ async function filingReviewFixture(t: TestContext) {
         completed_at: null,
       };
     } else if (name === "read-engine-home-proposal") {
-      assert.equal(args.id, proposalId);
+      reads.push(args.id);
+      assert.ok(args.id === proposalId || (grouped && args.id === siblingId));
       payload = {
-        proposal_id: proposalId,
+        proposal_id: args.id,
         kind: "possible_new_deal",
         evidence: "Synthetic filing evidence",
         filing_choices: [
@@ -154,6 +166,9 @@ async function filingReviewFixture(t: TestContext) {
           { activity_id: proposalId, happened_at: "2026-01-03T00:00:00Z", body: "The newest message." },
         ],
       };
+    } else if (name === "decide-engine-home-proposal") {
+      decisions.push(args);
+      payload = { proposal_id: args.id, status: args.decision === "dismiss" ? "dismissed" : "accepted" };
     } else if (name.startsWith("decide-") || name.startsWith("set-")) writes.push(name);
     await route.fulfill({
       json: { jsonrpc: "2.0", id: rpcId, result: { content: [{ type: "text", text: JSON.stringify(payload) }] } },
@@ -163,7 +178,7 @@ async function filingReviewFixture(t: TestContext) {
   await openReview();
   const filing = page.getByRole("region", { name: "File this email", exact: true });
   const askDoc = filing.getByRole("link", { name: "Ask Doc", exact: true });
-  return { page, openReview, filing, askDoc, asks, writes, context, advice };
+  return { page, openReview, filing, askDoc, asks, writes, context, advice, reads, proposalId, decisions };
 }
 
 test("Home opens a new reply about the exact email under review", async (t) => {
@@ -176,19 +191,72 @@ test("Home opens a new reply about the exact email under review", async (t) => {
 });
 
 test("Ask Doc advises on the filing's originating email without deciding the review", async (t) => {
-  const { page, openReview, filing, askDoc, asks, writes, context, advice } = await filingReviewFixture(t);
+  const { page, openReview, filing, askDoc, asks, writes, context, advice, proposalId } = await filingReviewFixture(t);
   await expect(page.getByRole("region", { name: "Email thread" }).locator("article")).toHaveCount(3);
   await expect(askDoc).toHaveCount(1);
   await askDoc.click();
   await expect(page.getByLabel("Question for Doc")).toHaveValue("Where should I file this email?");
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.getByText(advice)).toBeVisible();
-  assert.deepEqual(asks, [context]);
+  assert.deepEqual(asks, [{ ...context, workflow: "email_filing", proposal_id: proposalId }]);
   assert.deepEqual(writes, []);
   await openReview();
   await expect(filing.getByRole("button", { name: "Choose deal" })).toBeVisible();
   await expect(filing.getByRole("button", { name: "Drop", exact: true })).toBeVisible();
   await expect(filing.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
+});
+
+test("A linked filing hidden in a grouped Home row opens the requested proposal", async (t) => {
+  const { page, filing, reads, proposalId, decisions } = await filingReviewFixture(t, true);
+  await expect(filing.getByRole("button", { name: "Choose deal" })).toBeVisible();
+  assert.deepEqual(reads, [proposalId]);
+  await filing.getByRole("button", { name: "Drop", exact: true }).click();
+  const prompt = page.getByRole("dialog", { name: "Drop with a reason" });
+  await prompt.getByLabel("Reason for dropping").fill("Already filed with the plan.");
+  await prompt.getByRole("button", { name: "Drop", exact: true }).click();
+  await expect
+    .poll(() => decisions)
+    .toEqual([
+      {
+        id: proposalId,
+        decision: "dismiss",
+        reason: "Already filed with the plan.",
+        idempotency_key: expect.any(String),
+      },
+    ]);
+});
+
+test("An email without a pending filing shows the authorized source without inventing a link", async (t) => {
+  const source = {
+    ref: { kind: "email", id },
+    label: "Sample update",
+    href: "",
+    happened_at: "2026-03-02T16:00:00Z",
+    filing_state: "dismissed",
+  };
+  const { page, origin } = await docChatFixture(t, (request) =>
+    new URL(request.url).pathname === "/api/engine/doc/conversations"
+      ? Response.json({ conversations: [conversation], next_before: null })
+      : Response.json({
+          conversation,
+          turns: [
+            {
+              ...answeredTurn,
+              idempotency_key: id,
+              answer: {
+                kind: "answer",
+                text: "This email has no filing to review.",
+                sources: [source],
+                proposal: null,
+              },
+            },
+          ],
+        }),
+  );
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  const sources = page.getByRole("list", { name: "Sources" });
+  await expect(sources.getByText("Sample update · Mar 2, 2026 · Filing dismissed")).toBeVisible();
+  await expect(sources.getByRole("link")).toHaveCount(0);
 });
 
 test("Reopening Ask Doc from a filing review keeps the unsent question", async (t) => {

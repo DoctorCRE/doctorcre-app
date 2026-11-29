@@ -28,6 +28,8 @@ const recordRef = z.object({
 });
 const dealFollowUp = recordRef.extend({ kind: z.literal("deal"), workflow: z.literal("deal_follow_up") });
 const emailReply = recordRef.extend({ kind: z.literal("email"), workflow: z.literal("email_reply") });
+const emailFiling = emailReply.extend({ workflow: z.literal("email_filing"), proposal_id: z.guid() });
+const filingRef = recordRef.extend({ kind: z.literal("filing_review") });
 const knowledgeRef = recordRef.extend({ kind: z.enum(["knowledge", "knowledge_source"]) });
 const pickerRecord = z.object({
   ref: recordRef.extend({ kind: z.enum(["deal", "lead", "client"]) }),
@@ -40,7 +42,7 @@ const draftVersion = z.int().positive();
 const draftRequest = draftRef.extend({ version: draftVersion });
 const draftContext = draftRequest.extend({ activity_id: z.guid(), mailbox_user_id: z.guid() });
 const source = z.object({
-  ref: z.union([recordRef, draftRef, knowledgeRef]),
+  ref: z.union([recordRef, draftRef, knowledgeRef, filingRef]),
   label: z.string(),
   href: z.string(),
   city: z.string().nullable().optional(),
@@ -48,6 +50,8 @@ const source = z.object({
   phase: z.string().nullish(),
   owner: z.string().nullish(),
   version: draftVersion.optional(),
+  happened_at: z.iso.datetime({ offset: true }).optional(),
+  filing_state: z.enum(["no_pending_review", "dismissed", "accepted", "superseded"]).optional(),
 });
 const noteFields = z.object({ text: z.string() });
 const stepFields = z.object({ what: z.string(), due_on: z.iso.date().nullable() });
@@ -107,7 +111,7 @@ const chatTurn = z
     created_at: z.iso.datetime({ offset: true }),
     question: z.string(),
     idempotency_key: z.guid(),
-    context: z.union([dealFollowUp, emailReply, recordRef, draftContext]).nullable(),
+    context: z.union([dealFollowUp, emailReply, emailFiling, recordRef, draftContext]).nullable(),
     draft_review: draftReview.nullable(),
     state: z.enum(["queued", "working", "failed", "answered"]),
     answer: answer.nullable(),
@@ -148,7 +152,8 @@ type Ask = Pick<Turn, "question" | "idempotency_key"> & {
     | z.infer<typeof recordRef>
     | z.infer<typeof draftRequest>
     | z.infer<typeof dealFollowUp>
-    | z.infer<typeof emailReply>;
+    | z.infer<typeof emailReply>
+    | z.infer<typeof emailFiling>;
 };
 type Session = {
   verify(options: { fresh: boolean; waitForBudget?: boolean }): Promise<{ actor: { slug: string } }>;
@@ -189,10 +194,17 @@ const initialInvoice =
   (z.guid().safeParse(invoiceKey).success || invoiceKey === `awaiting:${invoiceDeal.id}`)
     ? { key: invoiceKey, deal: invoiceDeal }
     : undefined;
-const emailContext = { kind: "email", id: params.get("email"), workflow: params.get("workflow") };
+const emailContext = {
+  kind: "email",
+  id: params.get("email"),
+  workflow: params.get("workflow"),
+  proposal_id: params.get("proposal"),
+};
 const initialEmail =
   !initialId && !initialDraft && !initialInvoice
-    ? (emailReply.safeParse(emailContext).data ?? recordRef.safeParse(emailContext).data)
+    ? (emailFiling.safeParse(emailContext).data ??
+      emailReply.safeParse(emailContext).data ??
+      recordRef.safeParse(emailContext).data)
     : undefined;
 const initialDealFollowUp =
   !initialId && !initialDraft && !initialInvoice && !initialEmail
@@ -201,7 +213,7 @@ const initialDealFollowUp =
 const initialContext = initialDraft ?? initialInvoice?.deal ?? initialEmail ?? initialDealFollowUp;
 const composerId =
   initialContext && "workflow" in initialContext
-    ? `${initialContext.workflow}:${initialContext.id}`
+    ? `${initialContext.workflow}:${"proposal_id" in initialContext ? initialContext.proposal_id : initialContext.id}`
     : (initialDraft?.id ?? initialInvoice?.key ?? initialEmail?.id ?? null);
 const draftChangeText = {
   changed: "This draft has a newer revision.",
@@ -245,6 +257,7 @@ function chatHref(id: string | null) {
   query.delete("deal");
   query.delete("email");
   query.delete("workflow");
+  query.delete("proposal");
   if (id) query.set("chat", id);
   else query.delete("chat");
   return "/doc-chats" + (query.size ? `?${query}` : "");
@@ -310,6 +323,7 @@ const sourceIcon = {
   reply_draft: icons.mail,
   knowledge: icons.deal,
   knowledge_source: icons.deal,
+  filing_review: icons.mail,
 };
 const topbar = document.getElementById("docTopbar");
 const topbarStart = document.getElementById("docTopbarStart");
@@ -480,11 +494,21 @@ const dealMatchLabel = ({ label, phase, owner }: AnswerSource) => [label, phase,
 
 function sourceLabel(item: AnswerSource, matches: AnswerSource[] | null) {
   const { ref, label, city, deal_count, version } = item;
+  if (item.filing_state) {
+    const date = item.happened_at ? chatTimes.older.format(new Date(item.happened_at)) : null;
+    const status = {
+      no_pending_review: "No pending filing review",
+      dismissed: "Filing dismissed",
+      accepted: "Filed",
+      superseded: "Filing review replaced",
+    }[item.filing_state];
+    return [label, date, status].filter(Boolean).join(" · ");
+  }
   if (!matches) return ref.kind === "knowledge" && version ? `${label} · Version ${version}` : label;
-  if (ref.kind === "deal") {
+  if (ref.kind === "deal" || ref.kind === "filing_review") {
     const details = dealMatchLabel(item);
-    const sameDeals = matches.filter((other) => other.ref.kind === "deal" && dealMatchLabel(other) === details);
-    return sameDeals.length > 1 ? `${details} · Option ${sameDeals.indexOf(item) + 1}` : details;
+    const alike = matches.filter((other) => other.ref.kind === ref.kind && dealMatchLabel(other) === details);
+    return alike.length > 1 ? `${details} · Option ${alike.indexOf(item) + 1}` : details;
   }
   const count = deal_count === undefined ? null : `${deal_count} ${deal_count === 1 ? "deal" : "deals"}`;
   return [label, city, count].filter(Boolean).join(" · ");

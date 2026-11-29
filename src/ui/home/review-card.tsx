@@ -564,7 +564,11 @@ export function ReviewCard<Item extends ReviewItem>({
                 choices={proposal.filingChoices}
                 askDocHref={
                   editable && docLinkRequest && proposal.filingEmailId
-                    ? `/doc-chats?${new URLSearchParams({ email: proposal.filingEmailId })}#${new URLSearchParams({
+                    ? `/doc-chats?${new URLSearchParams({
+                        email: proposal.filingEmailId,
+                        proposal: proposal.id,
+                        workflow: "email_filing",
+                      })}#${new URLSearchParams({
                         question: "Where should I file this email?",
                       })}`
                     : undefined
