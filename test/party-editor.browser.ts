@@ -957,6 +957,61 @@ test("The relationship button on a vendor card changes the level, parks with a r
   assert.equal(saves().length, 3);
 });
 
+test("an eligible Vendor row opens the existing Park confirmation and saves its exact relationship", async (t) => {
+  const fake = engine(vendorParty, "vendor", {
+    ...vendorProfile,
+    relationship_level: 1,
+    disposition: null,
+    disposition_reason: null,
+  });
+  const roleRead = Promise.withResolvers<void>();
+  const allowRole = Promise.withResolvers<void>();
+  t.after(() => allowRole.resolve());
+  const { page, sent } = await setup(
+    t,
+    "/vendors?all=true",
+    async (call) => {
+      if (call.method === "GET" && call.path === `/api/engine/parties/${vendor}`) {
+        roleRead.resolve();
+        await allowRole.promise;
+      }
+      return fake.answer(call);
+    },
+    {
+      record: () => ({
+        relationship_level: 1,
+        recorded_disposition: fake.state.profile.disposition ?? "active",
+      }),
+    },
+  );
+  const menu = page.getByRole("menu");
+  const row = page.locator(`.record-item:has([data-record-id="${vendor}"])`);
+  const trigger = row.getByRole("button", { name: "Quick actions" });
+  await trigger.click();
+  await menu.getByRole("menuitem", { name: "Park" }).click({ timeout: 5000 });
+  await roleRead.promise;
+  const why = page.getByLabel("Why park Demo Partner 01?");
+  assert.equal(await why.isVisible(), false);
+  assert.deepEqual(posts(sent), []);
+  allowRole.resolve();
+  await why.fill("Follow up next quarter");
+  await page.locator("#recordPanel").getByRole("button", { name: "Park", exact: true }).click();
+  await page.locator("#recordPanel .rel-reason", { hasText: "Follow up next quarter" }).waitFor();
+  const [save] = posts(sent);
+  assert.equal(save?.path, `/api/engine/vendors/${vendor}`);
+  assert.deepEqual(withoutKey(save?.body ?? {}), {
+    disposition: { from: null, to: "parked" },
+    disposition_reason: { from: null, to: "Follow up next quarter" },
+  });
+  await page.locator("#recordClose").click();
+  assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
+
+  await page.goto(new URL("/vendors?category=banker&relationship=parked&mode=live", page.url()).href);
+  const parked = page.locator('.record-item:has(.row-name[data-relationship="parked"])').first();
+  await parked.getByRole("button", { name: "Quick actions" }).click();
+  assert.deepEqual(await menu.getByRole("menuitem").allInnerTexts(), ["Copy link"]);
+});
+
 test("A vendor card can retry a failed relationship refresh after a save", async (t) => {
   const fake = engine(vendorParty, "vendor", { ...vendorProfile, relationship_level: 1 });
   let refreshes = 0;
