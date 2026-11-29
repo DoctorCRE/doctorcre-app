@@ -44,12 +44,14 @@ export function renderDealVendors(vendors = [], { linkRecords = false } = {}) {
       const company = vendor.company?.name?.trim();
       const contact = vendor.contact?.name?.trim();
       const name = company || contact;
-      const query = new URLSearchParams({ q: name });
-      if (vendor.party_id) query.set('record', vendor.party_id);
-      const href = linkRecords && name ? `/vendors?${query}` : '';
       const names = (company ? `<span class="deal-vendor-company">${esc(company)}</span>` : '')
         + (contact ? `<span class="deal-vendor-contact">${esc(contact)}</span>` : '');
-      const identity = href ? `<a class="deal-vendor-record" href="${esc(href)}">${names}</a>` : names;
+      let identity = names;
+      if (linkRecords && name) {
+        const query = new URLSearchParams({ q: name });
+        if (vendor.party_id) query.set('record', vendor.party_id);
+        identity = `<a class="deal-vendor-record" href="/vendors?${esc(query.toString())}">${names}</a>`;
+      }
       const email = vendor.contact?.email?.trim();
       const phone = vendor.contact?.phone?.trim();
       const { digits, extension } = phoneParts(phone || '');
