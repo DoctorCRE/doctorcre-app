@@ -317,25 +317,46 @@ test("Edit on a client opened by its old id edits the party the record names", a
     client_type: "group_practice",
     how_found: "not_recorded",
     vertical: "Dental",
+    practice_stage: "starting",
   });
-  const { page, sent } = await setup(t, `/clients?record=${firstClient}`, fake.answer, {
-    record: { party_id: party },
-    width: 390,
-  });
+  const practiceTypes = "/api/engine/clients/practice-types";
+  const { page, sent } = await setup(
+    t,
+    `/clients?record=${firstClient}`,
+    (call) =>
+      call.method === "GET" && call.path === practiceTypes
+        ? {
+            status: 200,
+            json: {
+              practice_types: [
+                { slug: "dental", label: "Dental" },
+                { slug: "orthodontics", label: "Orthodontics" },
+              ],
+              practice_stages: [{ slug: "starting", label: "Starting" }],
+            },
+          }
+        : fake.answer(call),
+    { record: { party_id: party }, width: 390 },
+  );
   // On a phone the record actions sit in the header's menu.
   await page.locator("#recordPanel").getByRole("button", { name: "Record actions" }).click();
   await page.locator("#recordPanel").getByRole("button", { name: "Edit" }).click();
   const dialog = page.getByRole("dialog", { name: "Edit Demo Practice 01" });
   assert.equal(await dialog.getByLabel("Client type").inputValue(), "group_practice");
   assert.equal(await dialog.getByLabel("How found").locator("option", { hasText: "Not recorded" }).count(), 1);
+  assert.equal(await dialog.getByLabel("Practice type").inputValue(), "Dental");
+  assert.equal(await dialog.getByLabel("Practice stage").inputValue(), "starting");
   await assertTargets(page, "Edit client");
-  await dialog.getByLabel("Practice type").fill("Orthodontics");
+  await dialog.getByLabel("Practice type").selectOption({ label: "Orthodontics" });
   await dialog.getByRole("button", { name: "Save changes" }).click();
   await dialog.waitFor({ state: "hidden" });
   assert.deepEqual(
     // The card's own read of the client's deals is not part of the edit.
-    sent.filter((call) => /\/(parties|clients)\/[^/]+$/.test(call.path)).map((call) => call.path),
-    [`/api/engine/parties/${party}`, `/api/engine/clients/${party}`],
+    sent
+      .filter((call) => /\/(parties|clients)\/[^/]+$/.test(call.path))
+      .map(({ method, path }) => `${method} ${path}`)
+      .sort(),
+    [`GET ${practiceTypes}`, `GET /api/engine/parties/${party}`, `POST /api/engine/clients/${party}`],
   );
   assert.deepEqual(withoutKey(posts(sent)[0]?.body ?? {}), { vertical: { from: "Dental", to: "Orthodontics" } });
 });

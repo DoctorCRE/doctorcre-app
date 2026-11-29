@@ -93,7 +93,7 @@ function fixtureKnowledge(actor) {
   const todoHistory = stored?.todoHistory ?? { [exampleId(101)]: exampleTodoHistory };
   const snapshots = new Map();
   const clientCopy = (deal) => {
-    const detail = client.fixtureWorkflowDeal(deal);
+    const detail = workflowDeal(deal);
     if (!detail?.checklist.workflow) return null;
     const lines = detail.checklist.phases.flatMap(({ items }) => items.flatMap(({ label, guidance }) => [
       label,
@@ -114,6 +114,52 @@ function fixtureKnowledge(actor) {
     submit: ['draft', 'proposed'], reference: ['draft', 'reference'], approve: ['proposed', 'approved'],
     decline: ['proposed', 'declined'], retire: ['proposed', 'retired'],
   };
+  function workflowDeal(dealId) {
+    const deal = exampleDeals.find(({ id }) => id === dealId);
+    if (!deal) return null;
+    const fallback = dealId === exampleId(105);
+    const workflow = revisions.find((row) => row.item_id === EXAMPLE_WORKFLOW && row.current);
+    if (!workflow) return null;
+    const progressOf = (key) => progress[`${dealId}:${key}`] ?? {};
+    const placement = workflow.steps.filter((step) => step.common ||
+      workflow.scopes.some((scope) => scope.todo_key === step.todo_key && scope.client_party_id === deal.client_id));
+    const phases = Object.entries(demoPhaseLabels).map(([id, label]) => ({
+      id, label, items: fallback ? (fallbackTodos[id] ?? []).map(([key, title]) => ({
+        id: key, label: title, status: 'not_recorded', due_on: null, evidence_ref: null, finished_on: null,
+        owner: 'joe', document_type: null, source: { record_verb: 'record-deal-document' },
+      })) : placement.filter(({ phase }) => phase === id).map((step) => {
+        const recorded = progressOf(step.todo_key);
+        const guidance = step.todo_key === exampleGuidance.todo_key ? [{
+          ...exampleGuidance, override: overrides.find((row) => row.deal_id === dealId) ??
+            overrides.find((row) => row.client_party_id === deal.client_id) ?? null,
+        }] : [];
+        return { id: step.todo_key, label: step.label, due_on: null,
+          status: recorded.finished_on ? 'complete' : recorded.skip_reason ? 'skipped' : 'not_recorded',
+          finished_on: recorded.finished_on ?? null, skip_reason: recorded.skip_reason ?? null, settled: Boolean(recorded.finished_on || recorded.skip_reason),
+          evidence_ref: recorded.finished_on ? 'Partner checked' : null, owner: 'joe', document_type: null,
+          source: { record_verb: 'complete-deal-todo' }, completion_mode: 'partner_checked',
+          position: step.position, notes: step.notes ?? null, guidance };
+      }),
+    }));
+    const head = { id: workflow.item_id, version: workflow.version, state: 'current' };
+    const rows = phases.flatMap((phase) => phase.items.map((todo) => ({
+      kind: 'todo', id: todo.id, label: todo.label, phase: phase.id, typical_days: null,
+      ...(todo.finished_on ? { state: 'finished', from_on: null, to_on: todo.finished_on } :
+        todo.skip_reason ? { state: 'skipped', skip_reason: todo.skip_reason } : { state: 'undated' }),
+    })));
+    return { deal: { ...deal, client_name: 'Example client', phase: 'Research', owner: 'joe', kind: 'lease',
+      type: 'Lease', market: 'Example market', operating_state: 'active', seen: 1 },
+      next_deal_saves: true, email_follow_ups: [], next_actions: [], critical_dates: [], thread: [], history: [],
+      activities: [], documents: [], participants: [], premises: [], negotiation_rounds: [],
+      checklist: { schema_version: 'deal-checklist.v1', template_state: fallback ? 'deal_type_unknown' : 'current',
+        deal_type: fallback ? null : 'lease', sources: [], observed_on: businessDay(), phases, due_items: [],
+        ...(!fallback && { workflow: { ...head, selector: 'standard', notes: workflow.notes, sources: workflow.sources },
+          reference_guidance: [] }) },
+      plan: { ...(!fallback && { workflow: head }), phases: phases.filter((phase) => phase.id !== 'invoice').map(({ id }) =>
+        ({ phase: id, from_on: null, to_on: null, expected_from_on: null, expected_to_on: null })),
+        todo_history: todoHistory[dealId] ?? [], rows, arrows: [], expected_signing_on: null, stale: null, own_dates: {}, base_version: 1 },
+    };
+  }
   const client = {
     async prepareClientCopy(deal) {
       const copy = clientCopy(deal);
@@ -142,52 +188,6 @@ function fixtureKnowledge(actor) {
         ...deal, client_name: 'Example client', phase: 'research', phase_label: 'Research',
         owner: 'joe', open: true, closed_on: null, vendors: [], introductions: [],
       }));
-    },
-    fixtureWorkflowDeal(dealId) {
-      const deal = exampleDeals.find(({ id }) => id === dealId);
-      if (!deal) return null;
-      const fallback = dealId === exampleId(105);
-      const workflow = revisions.find((row) => row.item_id === EXAMPLE_WORKFLOW && row.current);
-      if (!workflow) return null;
-      const progressOf = (key) => progress[`${dealId}:${key}`] ?? {};
-      const placement = workflow.steps.filter((step) => step.common ||
-        workflow.scopes.some((scope) => scope.todo_key === step.todo_key && scope.client_party_id === deal.client_id));
-      const phases = Object.entries(demoPhaseLabels).map(([id, label]) => ({
-        id, label, items: fallback ? (fallbackTodos[id] ?? []).map(([key, title]) => ({
-          id: key, label: title, status: 'not_recorded', due_on: null, evidence_ref: null, finished_on: null,
-          owner: 'joe', document_type: null, source: { record_verb: 'record-deal-document' },
-        })) : placement.filter(({ phase }) => phase === id).map((step) => {
-          const recorded = progressOf(step.todo_key);
-          const guidance = step.todo_key === exampleGuidance.todo_key ? [{
-            ...exampleGuidance, override: overrides.find((row) => row.deal_id === dealId) ??
-              overrides.find((row) => row.client_party_id === deal.client_id) ?? null,
-          }] : [];
-          return { id: step.todo_key, label: step.label, due_on: null,
-            status: recorded.finished_on ? 'complete' : recorded.skip_reason ? 'skipped' : 'not_recorded',
-            finished_on: recorded.finished_on ?? null, skip_reason: recorded.skip_reason ?? null, settled: Boolean(recorded.finished_on || recorded.skip_reason),
-            evidence_ref: recorded.finished_on ? 'Partner checked' : null, owner: 'joe', document_type: null,
-            source: { record_verb: 'complete-deal-todo' }, completion_mode: 'partner_checked',
-            position: step.position, notes: step.notes ?? null, guidance };
-        }),
-      }));
-      const head = { id: workflow.item_id, version: workflow.version, state: 'current' };
-      const rows = phases.flatMap((phase) => phase.items.map((todo) => ({
-        kind: 'todo', id: todo.id, label: todo.label, phase: phase.id, typical_days: null,
-        ...(todo.finished_on ? { state: 'finished', from_on: null, to_on: todo.finished_on } :
-          todo.skip_reason ? { state: 'skipped', skip_reason: todo.skip_reason } : { state: 'undated' }),
-      })));
-      return { deal: { ...deal, client_name: 'Example client', phase: 'Research', owner: 'joe', kind: 'lease',
-        type: 'Lease', market: 'Example market', operating_state: 'active', seen: 1 },
-        next_deal_saves: true, email_follow_ups: [], next_actions: [], critical_dates: [], thread: [], history: [],
-        activities: [], documents: [], participants: [], premises: [], negotiation_rounds: [],
-        checklist: { schema_version: 'deal-checklist.v1', template_state: fallback ? 'deal_type_unknown' : 'current',
-          deal_type: fallback ? null : 'lease', sources: [], observed_on: businessDay(), phases, due_items: [],
-          ...(!fallback && { workflow: { ...head, selector: 'standard', notes: workflow.notes, sources: workflow.sources },
-            reference_guidance: [] }) },
-        plan: { ...(!fallback && { workflow: head }), phases: phases.filter((phase) => phase.id !== 'invoice').map(({ id }) =>
-          ({ phase: id, from_on: null, to_on: null, expected_from_on: null, expected_to_on: null })),
-          todo_history: todoHistory[dealId] ?? [], rows, arrows: [], expected_signing_on: null, stale: null, own_dates: {}, base_version: 1 },
-      };
     },
     async saveWorkflowTodo(deal, todo, action, args) {
       const key = `${deal}:${todo}`;
@@ -282,7 +282,7 @@ function fixtureKnowledge(actor) {
       };
     },
   };
-  return client;
+  return { workflowDeal, client };
 }
 
 const IDEM_TTL_MS = 60 * 60 * 1000;
@@ -1463,8 +1463,9 @@ export async function createFixtureClient(opts = {}) {
 
   const emailSeedDeals = [...deals.values()].map(({ id, phase }) => ({ id, phase }));
   const askRequests = new Map();
+  const { workflowDeal, client: knowledge } = fixtureKnowledge(selfActor);
   const client = {
-    ...fixtureKnowledge(selfActor),
+    ...knowledge,
     ...invoices,
     async getRelationshipNetwork() { return relationshipNetworkFixture(); },
     mode: /** @type {const} */ ('fixture'),
@@ -1542,7 +1543,7 @@ export async function createFixtureClient(opts = {}) {
     async listDealDocuments(args) { return (await dealDocumentsFixture()).listDealDocuments(args); },
 
     async getDeal(dealId) {
-      const workflow = client.fixtureWorkflowDeal(dealId);
+      const workflow = workflowDeal(dealId);
       if (workflow) return workflow;
       const deal = { ...getDealOrThrow(dealId) };
       const thread = (threads.get(dealId) || [])
