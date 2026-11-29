@@ -362,6 +362,7 @@ for (const width of [320,390,1440]) for (const theme of ['light','dark']) test(`
  for (const day of ['08','09']) {
   await detail.getByRole('button',{name:'Change date',exact:true}).click();
   await detail.getByLabel('New date').fill('2026-10-'+day);
+  if (width===390) await page.evaluate(()=>window.scrollTo(0,100));
   await detail.getByRole('button',{name:'Save date',exact:true}).click();
   await detail.getByText('Oct '+Number(day),{exact:true}).waitFor({timeout:2500});
   const receipt=page.locator('#workspacePlanStatus').getByRole('status');
@@ -370,6 +371,7 @@ for (const width of [320,390,1440]) for (const theme of ['light','dark']) test(`
    const {top,bottom,left,right}=node.getBoundingClientRect();
    return left>=0 && right<=innerWidth && top>=document.getElementById('appTopbar').getBoundingClientRect().bottom-1 && bottom<=innerHeight;
   }),'save receipt stays in view');
+  assert.ok(await page.getByRole('tab',{name:'Overview'}).evaluate(el=>el.getBoundingClientRect().top>=document.getElementById('appTopbar').getBoundingClientRect().bottom-1),'tabs stay in view');
 
  }
  assert.deepEqual(saves.map(({seen_change_id})=>seen_change_id),[12,13]);
@@ -431,6 +433,7 @@ for (const {width,height,dismiss} of [
  const items=width<1280?tab.getByRole('list',{name:'Plan items'}):tab.locator('.timeline-scroll');
  await items.getByRole('button',{name:'Example deadline',exact:true}).first().click();
  const detail=tab.getByRole('region',{name:'Example deadline'});
+ if (width===390) await page.evaluate(()=>window.scrollTo(0,100));
  await detail.getByRole('button',{name:'Drop',exact:true}).click();
  await status.getByRole('button',{name:'Drop date',exact:true}).waitFor();
  const controls=page.locator('#appTopbar, .workspace-header').locator('button:visible, a[href]:visible, input:visible, select:visible, summary:visible');
