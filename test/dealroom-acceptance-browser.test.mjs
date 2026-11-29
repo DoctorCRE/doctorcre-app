@@ -28,8 +28,7 @@ before(async () => {
 
 for (const width of [1440, 390]) {
   test(`parking, renewal and ended deal captions at ${width}px`, async t => {
-    const page = await browser.newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Los_Angeles' });
-    t.after(() => page.close());
+    const page = await dealPages(t).newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Los_Angeles' });
     await page.clock.setFixedTime(new Date('2026-11-20T18:00:00Z'));
     const deal = (name, fields) => ({ id: crypto.randomUUID(), name, owner: 'joe', phase: 'research', seen: 1, ...fields });
     const parked = { operating_state: 'parked', parking_reason: 'client_paused' };
@@ -262,11 +261,8 @@ for (const width of [1440, 390]) {
 
 for (const width of [1440, 390]) {
   test(`switched Local Deals keeps phase counts, shows the engine's attention and retries history at ${width}px`, async t => {
-    const fixture = await (await createQaServer({ buildRoot: join(outDir, 'site') })).start();
-    t.after(() => fixture.close());
-    const { origin } = fixture;
-    const page = await browser.newPage({ viewport: { width, height: 900 }, timezoneId: 'Europe/Paris' });
-    t.after(() => page.close());
+    const { origin, newPage } = await startDealFixture(t);
+    const page = await newPage({ viewport: { width, height: 900 }, timezoneId: 'Europe/Paris' });
     page.setDefaultTimeout(5000);
     await page.clock.setFixedTime(new Date('2026-11-19T01:00:00Z'));
     await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `phase-attention-${width}`, viewer: 'joe', reset: true } });
@@ -358,8 +354,8 @@ for (const width of [1440, 390]) {
 
 for (const [actor, readsOn, savesOn] of [['joe', false, false], ['joe', true, true], ['dell', true, true], ['dell', true, false]]) {
   test(`deal files and email follow-ups for ${actor} with Deals reads ${readsOn ? 'on' : 'off'} and saves ${savesOn ? 'on' : 'off'}`, async t => {
-    const page = await browser.newPage({ viewport: { width: actor === 'joe' ? 1440 : 390, height: 1000 } });
-    t.after(() => page.close());
+    const { newPage } = dealPages(t);
+    const page = await newPage({ viewport: { width: actor === 'joe' ? 1440 : 390, height: 1000 } });
     await page.clock.setFixedTime(new Date('2026-11-18T15:00:00Z'));
     const [deal, plan, earlierPlan, letter, first, second] = Array.from({ length: 6 }, () => crypto.randomUUID());
     const namespace = `deal-file-read-${actor}-${readsOn}-${savesOn}`;
@@ -635,8 +631,7 @@ for (const [actor, readsOn, savesOn] of [['joe', false, false], ['joe', true, tr
         const [firstWrite, replay] = writes;
         assert.deepEqual(firstWrite, { idempotency_key: firstWrite.idempotency_key, sha256: hash, name: revised.name, kind: 'lease', supersedes_id: plan });
         if (actor === 'joe') assert.deepEqual(replay, firstWrite);
-        const other = await browser.newPage({ viewport: page.viewportSize() });
-        t.after(() => other.close());
+        const other = await newPage({ viewport: page.viewportSize() });
         const otherActor = actor === 'joe' ? 'dell' : 'joe';
         await other.request.post(`${origin}/api/test/seed`, { data: { namespace, viewer: otherActor } });
         await routeEngine(other);
@@ -677,8 +672,7 @@ after(async () => {
 });
 
 for (const width of [1280, 390]) for (const theme of ['light', 'dark']) test(`signed-in deal room preserves board rows and unobstructed titles at ${width}px in ${theme}`, async t => {
-  const page = await browser.newPage({ viewport: { width, height: 960 }, timezoneId: 'America/Chicago', reducedMotion: 'reduce' });
-  t.after(() => page.close());
+  const page = await dealPages(t).newPage({ viewport: { width, height: 960 }, timezoneId: 'America/Chicago', reducedMotion: 'reduce' });
   await page.addInitScript(theme => localStorage.setItem('doctorcre.visual-preferences', JSON.stringify({theme})), theme);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -754,9 +748,9 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark']) test(`si
 });
 
 for (const width of [390, 1280]) test(`signed-in Add deal persists through reload, HTTP replay and a second partner at ${width}px`, async t => {
-  const page = await browser.newPage({ viewport:{width,height:960}, timezoneId:'America/Chicago', reducedMotion:'reduce' });
-  const partner = await browser.newPage({ viewport:{width,height:960}, timezoneId:'America/Chicago', reducedMotion:'reduce' });
-  t.after(() => Promise.all([page.close(),partner.close()]));
+  const { newPage } = dealPages(t);
+  const page = await newPage({ viewport:{width,height:960}, timezoneId:'America/Chicago', reducedMotion:'reduce' });
+  const partner = await newPage({ viewport:{width,height:960}, timezoneId:'America/Chicago', reducedMotion:'reduce' });
   const errors = [];
   for (const current of [page,partner]) current.on('pageerror',error => errors.push(error.message));
   const namespace = `create-deal-${width}`;
@@ -836,8 +830,7 @@ for (const { code, hint, message } of [
     message: '“Sample Cafe” is not an existing client. Check the spelling or pick an existing client.',
   },
 ]) test(`Add deal stays editable after ${code}`, async t => {
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const page = await dealPages(t).newPage();
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `add-deal-${code}`, viewer: 'joe', reset: true } });
   const requests = [];
   await page.route('**/mcp', route => {
@@ -880,8 +873,7 @@ for (const { code, hint, message } of [
 
 for (const width of [1440, 390]) {
   test(`Board shows the engine's attention and detail labels both next steps at ${width}px`, async t => {
-    const page = await browser.newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Los_Angeles' });
-    t.after(() => page.close());
+    const page = await dealPages(t).newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Los_Angeles' });
     await page.clock.setFixedTime(new Date('2026-11-19T06:30:00Z'));
     await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `owner-next-step-${width}`, viewer: 'joe', reset: true } });
     const ownerStep = { id: crypto.randomUUID(), change_id: 33, owner: 'dell', description: 'Send the floor plan', due_on: '2026-11-18' };
@@ -1083,8 +1075,7 @@ for (const width of [1440, 390]) {
 }
 
 test('Undoing an invoice close restores late steps to the deal page', async t => {
-  const page = await browser.newPage({ timezoneId: 'America/Chicago' });
-  t.after(() => page.close());
+  const page = await dealPages(t).newPage({ timezoneId: 'America/Chicago' });
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: 'engine-invoice-undo', viewer: 'joe', reset: true } });
   await page.clock.setFixedTime(new Date('2026-11-18T18:00:00Z'));
   const id = '00000000-0000-4000-8000-000000000061';
@@ -1178,8 +1169,7 @@ test('Undoing an invoice close restores late steps to the deal page', async t =>
 });
 
 for (const width of [1440, 390]) test(`a fresh automatic call move shows its evidence and can be undone at ${width}px`, async t => {
-  const page = await browser.newPage({ viewport: { width, height: 900 }, timezoneId: 'Asia/Tokyo' });
-  t.after(() => page.close());
+  const page = await dealPages(t).newPage({ viewport: { width, height: 900 }, timezoneId: 'Asia/Tokyo' });
   await page.clock.setFixedTime(new Date('2026-11-19T18:00:00Z'));
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `call-move-${width}`, viewer: 'joe', reset: true } });
   const receipt = { source: 'call_capture', automatic: true, event_id: crypto.randomUUID(), phase: 'legal',
@@ -1261,8 +1251,10 @@ for (const width of [1440, 390]) test(`a fresh automatic call move shows its evi
 });
 
 test('keyboard Undo on the deal page returns the deal to the previous phase', async t => {
-  const page = await browser.newPage({ timezoneId: 'America/Los_Angeles' });
-  t.after(() => page.close());
+  /** @type {PromiseWithResolvers<void>} */
+  const staleRefresh = Promise.withResolvers();
+  t.after(() => staleRefresh.resolve());
+  const page = await dealPages(t).newPage({ timezoneId: 'America/Los_Angeles' });
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: 'automatic-phase-undo', viewer: 'joe', reset: true } });
   const row = (name, prior_phase = 'research', automatic = true) => ({
     id: crypto.randomUUID(), name, owner: 'joe', phase: 'legal', seen: 23,
@@ -1278,7 +1270,6 @@ test('keyboard Undo on the deal page returns the deal to the previous phase', as
   const invoiced = row('Example Formerly Invoiced Deal', 'invoiced');
   const refused = row('Example Refused Undo Deal');
   const stale = row('Example Changed Deal');
-  const staleRefresh = Promise.withResolvers();
   const manual = row('Example Manual Deal', 'research', false);
   const parked = { ...row('Example Parked Deal'), operating_state: 'parked', parking_reason: 'client_paused' };
   const deals = [success, closed, lost, invoiced, refused, stale, manual, parked];
@@ -1399,8 +1390,12 @@ test('keyboard Undo on the deal page returns the deal to the previous phase', as
 });
 
 async function openDealForUndoConflict(t, { archived = false } = {}) {
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  /** @type {Array<() => void>} */
+  const releaseDetails = [];
+  t.after(() => {
+    for (const release of releaseDetails) release();
+  });
+  const page = await dealPages(t).newPage();
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: 'undo-refresh-conflict', viewer: 'joe', reset: true } });
   const id = crypto.randomUUID();
   const name = 'Example Undo Refresh Deal';
@@ -1461,9 +1456,10 @@ async function openDealForUndoConflict(t, { archived = false } = {}) {
     setDetailUnavailable(value) { unavailable = value; },
     holdNextDetail() {
       const started = Promise.withResolvers();
+      /** @type {PromiseWithResolvers<void>} */
       const release = Promise.withResolvers();
       nextDetail = { started, release };
-      t.after(() => release.resolve());
+      releaseDetails.push(release.resolve);
       return { started: started.promise, release: release.resolve };
     },
   };
@@ -1534,11 +1530,8 @@ test('Undo on the deal page times out without blocking the workspace', async t =
 
 for (const width of [1440, 390]) {
   test(`National Accounts shows every closed deal in its account at ${width}px`, async t => {
-    const fixture = await (await createQaServer({ buildRoot: join(outDir, 'site') })).start();
-    t.after(() => fixture.close());
-    const { origin } = fixture;
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
-    t.after(() => page.close());
+    const { origin, newPage } = await startDealFixture(t);
+    const page = await newPage({ viewport: { width, height: 900 } });
     await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `national-closed-${width}`, viewer: 'joe', reset: true } });
     const accounts = ['Example North', 'Example South', 'Example New'].map(account_name => ({
       account_client_id: crypto.randomUUID(), account_name, account_owner: 'joe',
@@ -1632,11 +1625,8 @@ for (const width of [1440, 390]) {
 }
 
 for (const width of [1440, 390]) test(`National account rows open the deal and show the engine's attention at ${width}px`, async t => {
-  const fixture = await (await createQaServer({ buildRoot: join(outDir, 'site') })).start();
-  t.after(() => fixture.close());
-  const { origin } = fixture;
-  const page = await browser.newPage({ viewport: { width, height: 900 }, timezoneId: 'Europe/Paris' });
-  t.after(() => page.close());
+  const { origin, newPage } = await startDealFixture(t);
+  const page = await newPage({ viewport: { width, height: 900 }, timezoneId: 'Europe/Paris' });
   let undoModuleReads = 0;
   page.on('request', request => {
     if (new URL(request.url()).pathname === '/js/ui-automatic-phase-undo.generated.js') undoModuleReads++;
@@ -1751,11 +1741,13 @@ for (const width of [1440, 390]) test(`National account rows open the deal and s
   await page.getByRole('button', { name: /Example National Account/ }).waitFor();
 });
 
-for (const [width, height, today] of [[1280, 800, 'closed'], [1280, 800, 'open'], [1440, 900, 'closed'], [1440, 900, 'open'], [390, 844, 'closed']]) {
+const nationalLayouts = /** @type {const} */ ([
+  [1280, 800, 'closed'], [1280, 800, 'open'], [1440, 900, 'closed'], [1440, 900, 'open'], [390, 844, 'closed'],
+]);
+for (const [width, height, today] of nationalLayouts) {
   test(`a national account on the engine fits one screen at ${width}px with Today ${today}`, async t => {
     const phone = width < 600;
-    const page = await browser.newPage({ viewport: { width, height }, timezoneId: 'America/Chicago', reducedMotion: 'reduce', ...(phone ? { isMobile: true, hasTouch: true } : {}) });
-    t.after(() => page.close());
+    const page = await dealPages(t).newPage({ viewport: { width, height }, timezoneId: 'America/Chicago', reducedMotion: 'reduce', ...(phone ? { isMobile: true, hasTouch: true } : {}) });
     await page.addInitScript(today => localStorage.setItem('doctorcre:today:/deals?view=national', today), today);
     await page.clock.setFixedTime(new Date('2026-11-19T18:00:00Z'));
     await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `engine-national-fit-${width}-${today}`, viewer: 'joe', reset: true } });
@@ -1834,8 +1826,7 @@ for (const [width, height, today] of [[1280, 800, 'closed'], [1280, 800, 'open']
 }
 
 for (const width of [1440, 390]) test(`National Accounts saves inline changes and requires a closing outcome at ${width}px`, async t => {
-  const page = await browser.newPage({ viewport: { width, height: 900 } });
-  t.after(() => page.close());
+  const page = await dealPages(t).newPage({ viewport: { width, height: 900 } });
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: 'engine-national-fields', viewer: 'joe', reset: true } });
   const id = '00000000-0000-4000-8000-000000000071';
   const account = '00000000-0000-4000-8000-000000000072';
@@ -1916,8 +1907,7 @@ for (const width of [1440, 390]) test(`National Accounts saves inline changes an
 });
 
 for (const width of [1440, 390]) test(`National Accounts asks how the deal ended with new saves off at ${width}px`, async t => {
-  const page = await browser.newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Chicago' });
-  t.after(() => page.close());
+  const page = await dealPages(t).newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Chicago' });
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `legacy-national-close-${width}`, viewer: 'joe', reset: true } });
   await page.clock.setFixedTime(new Date('2026-11-19T18:00:00Z'));
   const account = crypto.randomUUID();
@@ -1977,8 +1967,7 @@ for (const width of [1440, 390]) test(`National Accounts asks how the deal ended
 });
 
 for (const width of [1440, 390]) test(`Add deal and Won or Lost save through the new database switch at ${width}px`, async t => {
-  const page = await browser.newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Chicago' });
-  t.after(() => page.close());
+  const page = await dealPages(t).newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Chicago' });
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `engine-deals-${width}`, viewer: 'joe', reset: true } });
   const clientId = '00000000-0000-4000-8000-000000000040';
   const deals = new Map();
@@ -2226,9 +2215,8 @@ for (const width of [1440, 390]) test(`Add deal and Won or Lost save through the
 });
 
 test('switched-on Deals selects an existing market agent and decides critical dates', async t => {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 960 } });
+  const page = await dealPages(t).newPage({ viewport: { width: 1280, height: 960 } });
   await page.clock.setFixedTime(new Date('2026-11-25T17:00:00Z'));
-  t.after(() => page.close());
   const [deal, account, person, date, prior, older] = Array.from({ length: 6 }, () => crypto.randomUUID());
   const row = { id: deal, name: 'Example Market Deal', phase: 'research', seen: 1, owner: 'joe', account_client_id: account, market_agent: 'Previous Agent' };
   const critical = { id: date, kind: 'lease_end', due_on: '2027-01-02', status: 'proposed' };
@@ -2436,9 +2424,9 @@ async function routeClientWebsiteWorker(page, env) {
     ? throughWorker(route) : route.continue());
 }
 
-async function clientWebsitePage(t, { readsOn = true, savesOn = true, closed = false, linked = true, width = 1280, nextActions = [], fixtureOrigin = origin } = {}) {
-  const page = await browser.newPage({ viewport: { width, height: 960 } });
-  t.after(() => page.close());
+/** @param {ReturnType<typeof dealPages>} fixture */
+async function clientWebsitePage(fixture, { readsOn = true, savesOn = true, closed = false, linked = true, width = 1280, nextActions = [] } = {}) {
+  const page = await fixture.newPage({ viewport: { width, height: 960 } });
   const deal = crypto.randomUUID();
   const website = 'https://share.doctorcre.com/example-website';
   const grant = crypto.randomUUID();
@@ -2466,7 +2454,7 @@ async function clientWebsitePage(t, { readsOn = true, savesOn = true, closed = f
       return Response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(data) }] } });
     } },
   };
-  await page.request.post(`${fixtureOrigin}/api/test/seed`, { data: { namespace: 'engine-client-website', viewer: 'joe', reset: true } });
+  await page.request.post(`${fixture.origin}/api/test/seed`, { data: { namespace: 'engine-client-website', viewer: 'joe', reset: true } });
   await routeClientWebsiteWorker(page, env);
   return { page, deal, row, website, grant, enginePaths };
 }
@@ -2476,7 +2464,7 @@ for (const [blocked, toast] of [
   [false, 'Could not open the client website. Refresh the deal and try again.'],
 ]) {
   test(`client website reports a ${blocked ? 'blocked popup' : 'refused grant'} and leaves no extra tab`, async t => {
-    const { page, deal } = await clientWebsitePage(t);
+    const { page, deal } = await clientWebsitePage(dealPages(t));
     const requests = [];
     if (blocked) await page.addInitScript(() => { window.open = () => null; });
     await page.route('**/client-website/open', route => {
@@ -2496,7 +2484,7 @@ for (const [width, readsOn, savesOn] of [
   [1440, true, true], [390, true, true],
 ]) {
   test(`the deal page opens the client website with Deals reads ${readsOn ? 'on' : 'off'} and saves ${savesOn ? 'on' : 'off'} at ${width}px`, async t => {
-    const { page, deal, website, grant, enginePaths } = await clientWebsitePage(t, { readsOn, savesOn, width });
+    const { page, deal, website, grant, enginePaths } = await clientWebsitePage(dealPages(t), { readsOn, savesOn, width });
     await page.context().route(url => url.href === website || url.href === `${website}/?grant=${grant}`, route =>
       route.fulfill({ body: '<h1>Example client website</h1>', contentType: 'text/html' }));
     await page.goto(`${origin}/deals?mode=live`);
@@ -2524,8 +2512,7 @@ for (const [width, readsOn, savesOn] of [
 }
 
 for (const width of [1440, 390]) test(`Timeline shows read-only history from the old system at ${width}px`, async t => {
-  const page = await browser.newPage({ viewport: { width, height: 960 }, timezoneId: 'America/Los_Angeles' });
-  t.after(() => page.close());
+  const page = await dealPages(t).newPage({ viewport: { width, height: 960 }, timezoneId: 'America/Los_Angeles' });
   await page.clock.setFixedTime(new Date('2026-11-18T15:00:00Z'));
   const deal = crypto.randomUUID();
   const row = { id: deal, deal_id: deal, name: 'Example Timeline Deal', phase: 'legal', seen: 1, owner: 'joe' };
@@ -2710,9 +2697,8 @@ for (const width of [1440, 390]) test(`Timeline shows read-only history from the
 
 for (const width of [1440, 390]) {
   test(`Monday review keeps engine order and your place at ${width}px`, async t => {
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
-    t.after(() => page.close());
-    const origin = await dealFixtureOrigin(t);
+    const { origin, newPage } = await startDealFixture(t);
+    const page = await newPage({ viewport: { width, height: 900 } });
     await page.clock.setFixedTime(new Date('2026-11-16T04:00:00Z'));
     const [deal, prospect, dropped, parked] = Array.from({ length: 4 }, () => crypto.randomUUID());
     const row = { id: deal, deal_id: deal, name: 'Zephyr Deal', phase: 'research', owner: 'dell', seen: 1,
@@ -2943,8 +2929,7 @@ for (const width of [1440, 390]) {
     await page.getByText(/Reviewed by Dell/).waitFor();
     assert.equal(writes.filter(([path]) => path.startsWith('/api/engine/weekly-reviews')).length, 3);
 
-    const other = await browser.newPage({ viewport: { width, height: 900 } });
-    t.after(() => other.close());
+    const other = await newPage({ viewport: { width, height: 900 } });
     const reviewTime = new Date('2026-11-16T04:00:00Z');
     await other.clock.install({ time: new Date(reviewTime.getTime() - 1000) });
     await other.clock.pauseAt(reviewTime);
@@ -3075,16 +3060,42 @@ for (const width of [1440, 390]) {
   });
 }
 
-async function dealFixtureOrigin(t) {
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {{ origin: string, close: () => Promise<void> }} [fixture]
+ */
+function dealPages(t, fixture) {
+  /** @type {Array<() => Promise<void>>} */
+  const closePages = [];
+  t.after(async () => {
+    try {
+      const results = await Promise.allSettled(closePages.map(close => close()));
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) throw failure.reason;
+    } finally {
+      await fixture?.close();
+    }
+  });
+  return {
+    origin: fixture?.origin ?? origin,
+    /** @param {import('playwright').BrowserContextOptions} [options] */
+    async newPage(options) {
+      const { page, close } = await browser.newRoutedPage(options);
+      closePages.push(close);
+      return page;
+    },
+  };
+}
+
+/** @param {import('node:test').TestContext} t */
+async function startDealFixture(t) {
   const fixture = await (await createQaServer({ buildRoot: join(outDir, 'site') })).start();
-  t.after(() => fixture.close());
-  return fixture.origin;
+  return dealPages(t, fixture);
 }
 
 for (const width of [1440, 390]) test(`the deal shows its emails and meetings together at ${width}px`, async t => {
-  const page = await browser.newPage({ viewport: { width, height: 900 } });
-  t.after(() => page.close());
-  const fixtureOrigin = await dealFixtureOrigin(t);
+  const { origin: fixtureOrigin, newPage } = await startDealFixture(t);
+  const page = await newPage({ viewport: { width, height: 900 } });
   await page.clock.install({ time: new Date('2026-11-19T18:00:00Z') });
   const deal = { deal_id: crypto.randomUUID(), name: 'Example Floor Plan', phase: 'research', owner: 'joe', seen: 1 };
   const subject = 'Floor plan <draft>';
@@ -3171,11 +3182,10 @@ for (const width of [1440, 390]) test(`the deal shows its emails and meetings to
 });
 
 for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`a partner can finish deal steps at ${width}px in ${theme}`, async t => {
-  const page = await browser.newPage({ viewport: { width, height: 900 } });
-  t.after(() => page.close());
+  const { origin: fixtureOrigin, newPage } = await startDealFixture(t);
+  const page = await newPage({ viewport: { width, height: 900 } });
   await page.addInitScript(theme => localStorage.setItem('doctorcre.visual-preferences', JSON.stringify({ theme })), theme);
   await page.clock.setFixedTime(new Date('2026-11-20T16:00:00Z'));
-  const fixtureOrigin = await dealFixtureOrigin(t);
   const deal = crypto.randomUUID();
   const row = { id: deal, deal_id: deal, name: 'Example Deal', owner: 'joe', phase: 'research', seen: 23 };
   const own = { id: crypto.randomUUID(), description: 'Send the sample plan. Confirm access with the property manager before sending it to the tenant.', owner: 'joe', due_on: '2026-11-24', status: 'open', change_id: 10,
@@ -3307,9 +3317,8 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`a 
 });
 
 for (const width of [1440, 390]) test(`a changed checklist item stays open until reviewed again at ${width}px`, async t => {
-  const page = await browser.newPage({ viewport: { width, height: 900 } });
-  t.after(() => page.close());
-  const fixtureOrigin = await dealFixtureOrigin(t);
+  const { origin: fixtureOrigin, newPage } = await startDealFixture(t);
+  const page = await newPage({ viewport: { width, height: 900 } });
   const deal = crypto.randomUUID();
   const step = { id: crypto.randomUUID(), title: 'Review the floor plan', due_on: '2026-11-24', status: 'open', change_id: 0 };
   const short = { ...step, id: crypto.randomUUID(), title: 'Call the office' };
@@ -3398,9 +3407,8 @@ for (const width of [1440, 390]) test(`a changed checklist item stays open until
 
 for (const width of [1440, 390]) {
   test(`a National deal shows its facts once and its next confirmed date at ${width}px`, async t => {
-    const page = await browser.newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Los_Angeles' });
-    t.after(() => page.close());
-    const fixtureOrigin = await dealFixtureOrigin(t);
+    const { origin: fixtureOrigin, newPage } = await startDealFixture(t);
+    const page = await newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Los_Angeles' });
     const [deal, account, lease, confirmed, proposed] = Array.from({ length: 5 }, () => crypto.randomUUID());
     const nextDate = { id: confirmed, kind: 'lease_expiration', due_on: '2026-11-19' };
     const row = {
@@ -3482,7 +3490,7 @@ for (const width of [1440, 390]) {
 
 test('the switched Deals editor submits once on Enter and adds a line on Shift+Enter at 390px', async t => {
   const nextActions = [{ id: crypto.randomUUID(), owner: 'joe', status: 'open', description: 'Check the floor plan' }];
-  const { page, deal } = await clientWebsitePage(t, { width: 390, nextActions });
+  const { page, deal } = await clientWebsitePage(dealPages(t), { width: 390, nextActions });
   await page.goto(`${origin}/deals?deal=${deal}&focus=next-step&mode=live`);
   const form = page.locator('#detailUpdateForm');
   await form.evaluate(node => {
@@ -3507,7 +3515,7 @@ for (const width of [1440, 390]) {
   test(`the switched Deals editor wraps the saved instruction at ${width}px`, async t => {
     const instruction = 'Confirm the revised floor plan with the site manager. '.repeat(8).trim();
     const nextActions = [{ id: crypto.randomUUID(), owner: 'joe', status: 'open', description: instruction }];
-    const { page, deal, enginePaths } = await clientWebsitePage(t, { width, nextActions });
+    const { page, deal, enginePaths } = await clientWebsitePage(dealPages(t), { width, nextActions });
     await page.goto(`${origin}/deals?deal=${deal}&focus=next-step&mode=live`);
     const field = page.getByLabel('Your next step', { exact: true });
     await page.waitForFunction(expected => document.querySelector('#dealUpdateStep')?.value === expected, instruction);
@@ -3522,10 +3530,10 @@ for (const width of [1440, 390]) {
       set_by: 'Example Partner', set_at: '2026-11-03T16:00:00Z', set_from: 'meeting',
     }));
     nextActions.push({ id: crypto.randomUUID(), owner: 'joe', status: 'open', title: 'Confirm the site visit' });
-    const fixtureOrigin = await dealFixtureOrigin(t);
-    const { page, deal } = await clientWebsitePage(t, { width, nextActions, fixtureOrigin });
+    const fixture = await startDealFixture(t);
+    const { page, deal } = await clientWebsitePage(fixture, { width, nextActions });
     for (const step of nextActions) {
-      await page.goto(`${fixtureOrigin}/deals?deal=${deal}&focus=next-step&step=${step.id}&mode=live`);
+      await page.goto(`${fixture.origin}/deals?deal=${deal}&focus=next-step&step=${step.id}&mode=live`);
       const destination = step.title
         ? page.getByRole('button', { name: step.title, exact: true })
         : page.getByRole('group', { name: new RegExp(`^${step.description} ${step.owner}`, 'i') });
@@ -3540,16 +3548,16 @@ for (const width of [1440, 390]) {
         await page.screenshot({ path: join(evidence, `home-step-${step.owner}-${width}.png`) });
       }
     }
-    await page.goto(`${fixtureOrigin}/deals?deal=${deal}&focus=next-step&mode=live`);
+    await page.goto(`${fixture.origin}/deals?deal=${deal}&focus=next-step&mode=live`);
     await page.locator('#detailNextStepEditor[open]').getByRole('textbox', { name: /next step/i }).waitFor();
   });
 
   test(`Client portal opens the other partner's website at ${width}px`, async t => {
-    const fixtureOrigin = await dealFixtureOrigin(t);
-    const { page, deal, website, grant, enginePaths } = await clientWebsitePage(t, { width, fixtureOrigin });
+    const fixture = await startDealFixture(t);
+    const { page, deal, website, grant, enginePaths } = await clientWebsitePage(fixture, { width });
     await page.context().route(`${website}/?grant=${grant}`, route =>
       route.fulfill({ body: '<h1>Example client website</h1>', contentType: 'text/html' }));
-    await page.goto(`${fixtureOrigin}/deals?deal=${deal}&tab=client-portal&mode=live`);
+    await page.goto(`${fixture.origin}/deals?deal=${deal}&tab=client-portal&mode=live`);
     const view = page.getByRole('tabpanel', { name: 'Client portal' });
     const open = view.getByRole('button', { name: /^Open as client/ });
     await open.waitFor();
@@ -3570,10 +3578,10 @@ for (const width of [1440, 390]) {
   });
 
   test(`Old tab links open the tab that took over at ${width}px`, async t => {
-    const fixtureOrigin = await dealFixtureOrigin(t);
-    const { page, deal } = await clientWebsitePage(t, { width, fixtureOrigin });
+    const fixture = await startDealFixture(t);
+    const { page, deal } = await clientWebsitePage(fixture, { width });
     for (const [old, name] of [['client-view', 'Client portal'], ['timeline', 'Activity'], ['correspondence', 'Activity'], ['market-terms', 'Overview']]) {
-      await page.goto(`${fixtureOrigin}/deals?deal=${deal}&tab=${old}&mode=live`);
+      await page.goto(`${fixture.origin}/deals?deal=${deal}&tab=${old}&mode=live`);
       await page.getByRole('tab', { name, exact: true }).and(page.locator('[aria-selected="true"]')).waitFor();
     }
   });
@@ -3581,9 +3589,9 @@ for (const width of [1440, 390]) {
 
 for (const [width, savesOn] of [[1440, true], [390, true], [390, false]]) {
   test(`closed deal has no website setup with Deals saves ${savesOn ? 'on' : 'off'} at ${width}px`, async t => {
-    const fixtureOrigin = await dealFixtureOrigin(t);
-    const { page, deal } = await clientWebsitePage(t, { closed: true, savesOn, linked: false, width, fixtureOrigin });
-    await page.goto(`${fixtureOrigin}/deals?deal=${deal}&mode=live`);
+    const fixture = await startDealFixture(t);
+    const { page, deal } = await clientWebsitePage(fixture, { closed: true, savesOn, linked: false, width });
+    await page.goto(`${fixture.origin}/deals?deal=${deal}&mode=live`);
     const overview = page.getByRole('tabpanel', { name: 'Overview' });
     await overview.locator('[data-detail-read="path"]').waitFor();
     assert.equal(await overview.getByText('Set up client website', { exact: true }).count(), 0);
@@ -3592,9 +3600,8 @@ for (const [width, savesOn] of [[1440, true], [390, true], [390, false]]) {
 
 for (const width of [1440, 390]) {
   test(`the National review entry opens Monday review at ${width}px`, async t => {
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
-    t.after(() => page.close());
-    const fixtureOrigin = await dealFixtureOrigin(t);
+    const { origin: fixtureOrigin, newPage } = await startDealFixture(t);
+    const page = await newPage({ viewport: { width, height: 900 } });
     const account = { account_client_id: crypto.randomUUID(), account_name: 'Example National Account', account_owner: 'dell' };
     const board = { schema_version: 'local-deals-board.v2', actor: 'joe', accounts: [account], deals: [] };
     let savesOn = false;
@@ -3639,8 +3646,7 @@ for (const width of [1440, 390]) {
 }
 
 for (const width of [1440, 390]) test(`Closed deals offers only available automatic Undo at ${width}px`, async t => {
-  const page = await browser.newPage({ viewport: { width, height: 900 } });
-  t.after(() => page.close());
+  const page = await dealPages(t).newPage({ viewport: { width, height: 900 } });
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `closed-undo-${width}`, viewer: 'joe', reset: true } });
   const row = (name, source, undoable) => ({ id: crypto.randomUUID(), name, owner: 'joe', phase: 'closed', seen: 7,
     phase_change: { source, undoable, automatic: true, event_id: crypto.randomUUID(), phase: 'closed', prior_phase: 'legal', evidence_date: '2026-11-17' } });
