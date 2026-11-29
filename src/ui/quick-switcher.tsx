@@ -34,24 +34,17 @@ const nameKey = (name: string) => name.trim().replace(/\s+/g, " ").toLocaleLower
 const internalTask = (what: string) => /^\s*enrich\s*:/i.test(what);
 
 function taskLabel(what: string, record: unknown) {
-  const seen = new Set<string>();
-  const parts = what.split(" · ").filter((part) => {
-    const key = nameKey(part);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-  const label = parts.join(" · ");
-  if (!text(record)) return label;
+  if (!text(record)) return what;
   const name = nameKey(record);
   const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const mention = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])${escapedName}(?![\p{L}\p{M}\p{N}])`, "u");
-  const suffix = parts.at(-1);
-  if (suffix && nameKey(suffix) === name) {
-    const instruction = parts.slice(0, -1).join(" · ");
-    if (mention.test(nameKey(instruction))) return instruction;
-  }
-  return mention.test(nameKey(label)) ? label : `${label} · ${record}`;
+  const parts = what.split(" · ");
+  const keys = parts.map(nameKey);
+  const firstName = keys.indexOf(name);
+  if (firstName === -1) return mention.test(nameKey(what)) ? what : `${what} · ${record}`;
+
+  const nameInTask = keys.some((key) => key !== name && mention.test(key));
+  return parts.filter((_, index) => keys[index] !== name || (index === firstName && !nameInTask)).join(" · ");
 }
 
 const roleLabels: Record<string, string> = { vendor: "Vendor", client: "Client", lead: "Lead", contact: "Contact" };

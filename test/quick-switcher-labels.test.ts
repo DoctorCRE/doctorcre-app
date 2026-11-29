@@ -76,11 +76,40 @@ test("stored task labels show a repeated record name once", async () => {
   const inbox: unknown = await fixtureInboxRpc()("read-home-inbox-v5", {});
   assert.ok(typeof inbox === "object" && inbox !== null && "items" in inbox && Array.isArray(inbox.items));
   const [first] = inbox.items;
-  inbox.items = [{ ...first, title: "Example Office · example  office", context_label: null }];
+  inbox.items = [{ ...first, title: "Example Office · example  office", context_label: "Example Office" }];
   assert.deepEqual(labels({ board, inbox }, "Task"), [
     "Example Clinic",
     "Call Example Clinic about the tour",
     "Example Office",
+  ]);
+});
+
+test("task labels preserve repeated actions in order", async () => {
+  const title = "Before the tour · Confirm access · After the tour · Confirm access";
+  const board = {
+    deals: [
+      {
+        id: "deal-1",
+        name: "Example Clinic",
+        open_actions: [
+          { id: "a1", item_id: "next_action:a1", description: title },
+          { id: "a2", item_id: "next_action:a2", description: "Confirm access · Example Clinic · Example Clinic" },
+        ],
+      },
+    ],
+  };
+  const inbox: unknown = await fixtureInboxRpc()("read-home-inbox-v5", {});
+  assert.ok(typeof inbox === "object" && inbox !== null && "items" in inbox && Array.isArray(inbox.items));
+  const [first, second] = inbox.items;
+  inbox.items = [
+    { ...first, title, context_label: null },
+    { ...second, title, context_label: "Example Office" },
+  ];
+  assert.deepEqual(labels({ board, inbox }, "Task"), [
+    "Before the tour · Confirm access · After the tour · Confirm access · Example Clinic",
+    "Confirm access · Example Clinic",
+    "Before the tour · Confirm access · After the tour · Confirm access",
+    "Before the tour · Confirm access · After the tour · Confirm access · Example Office",
   ]);
 });
 
