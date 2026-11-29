@@ -19,8 +19,8 @@
  * beside the day's number. A week fills the same height and each day scrolls
  * inside itself, every chip a name over its record.
  *
- * On a phone the month becomes an agenda: only days with items (plus today
- * and the selected day), one row each, every chip shown.
+ * On a phone the month becomes an agenda: every day has a row, with every
+ * chip shown.
  *
  * The Day view fills the screen at every width: the day's untimed items in a
  * band, then an hour-by-hour timeline that scrolls inside itself. A meeting's
