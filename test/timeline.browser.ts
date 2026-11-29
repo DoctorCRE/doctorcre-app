@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
+import { build } from "esbuild";
 import type { Locator, Page } from "playwright";
 import { type Descriptor, startFixture } from "../scripts/fixture-http.mjs";
 import { uiAssets } from "../scripts/ui-bundle.mjs";
+import type { Plan } from "../src/ui/deal-plan-model.ts";
 import type {
   RowBox,
   TimelineDate,
@@ -1027,3 +1029,156 @@ test("row metadata is computed once per visible row during layout and RowBox pai
   assert.equal(result.barBox?.kind, "bar");
   assert.equal(result.barBox?.mark, "todo-current");
 });
+
+const recordedExpiry = {
+  kind: "critical_date",
+  id: "critical-date:expiry",
+  phase: "negotiation",
+  label: "LOI expiry",
+  on: "2026-11-30",
+  status: "open",
+  at_risk: false,
+} satisfies Plan["rows"][number];
+
+const savedTarget = {
+  kind: "todo",
+  id: "move_in",
+  phase: "closing",
+  label: "Move-in",
+  state: "expected",
+  typical_days: null,
+  expected_from_on: null,
+  expected_to_on: null,
+} satisfies Plan["rows"][number];
+
+const coveredTodo = {
+  kind: "todo",
+  id: "loi_grid",
+  phase: "negotiation",
+  label: "LOI terms comparison",
+  state: "expected",
+  typical_days: 21,
+  expected_from_on: "2026-11-20",
+  expected_to_on: "2026-12-11",
+} satisfies Plan["rows"][number];
+
+const planFixture = {
+  rows: [recordedExpiry, savedTarget],
+  phases: [
+    {
+      phase: "negotiation",
+      from_on: "2026-11-12",
+      to_on: null,
+      expected_from_on: null,
+      expected_to_on: null,
+    },
+    { phase: "closing", from_on: null, to_on: null, expected_from_on: null, expected_to_on: null },
+  ],
+  arrows: [],
+  stale: null,
+  expected_signing_on: null,
+  own_dates: { move_in: "2027-06-15" },
+  base_version: 17,
+} satisfies Plan;
+
+const forecastFixtures = [
+  {
+    kind: null,
+    gap: { reason: "kind_not_recorded" },
+    notice: "Deal kind isn't recorded. Expected dates need a deal kind.",
+  },
+  { kind: "purchase", gap: { reason: "no_typical_lengths" }, notice: "No typical lengths for this deal kind." },
+  {
+    kind: "lease",
+    gap: { reason: "missing_todo_length", todo_key: "ti_scope", label: "TI scope and bids" },
+    notice: "Expected dates stop at TI scope and bids. No typical length is recorded.",
+    partial: true,
+  },
+  { kind: "lease", gap: null, notice: "", stale: { phase: "negotiation", days: 43 } },
+  { kind: "lease", gap: null, notice: "", covered: true },
+  { kind: "lease", gap: null, notice: "", closed: true },
+] as const;
+
+for (const width of [390, 1440]) {
+  test(`Plan timing notices preserve recorded dates and saved targets at ${width}px`, async (t) => {
+    const { page } = await open(t, { width });
+    const bundle = await build({
+      stdin: {
+        contents: 'export * from "./src/ui/deal-plan-model.ts";',
+        resolveDir: process.cwd(),
+      },
+      bundle: true,
+      write: false,
+      format: "iife",
+      globalName: "PlanModel",
+    });
+    const script = bundle.outputFiles[0]?.text;
+    assert.ok(script);
+    await page.addScriptTag({ content: script });
+    for (const fixture of forecastFixtures) {
+      const isCovered = "covered" in fixture;
+      const partial = "partial" in fixture;
+      const plan: Plan = {
+        ...planFixture,
+        stale: "stale" in fixture ? fixture.stale : null,
+        forecast_gap: fixture.gap,
+        expected_signing_on: isCovered ? "2027-03-10" : null,
+        rows: [
+          recordedExpiry,
+          ...(isCovered || partial ? [coveredTodo] : []),
+          { ...savedTarget, expected_to_on: isCovered ? planFixture.own_dates.move_in : null },
+        ],
+      };
+      const result = await page.evaluate(
+        async ({ plan, kind, closed, today }) => {
+          const { mountDealPlan } = await import("/js/ui-deal-plan.generated.js");
+          const old = document.querySelector("#plan-fixture");
+          old?.remove();
+          const host = document.createElement("main");
+          host.id = "plan-fixture";
+          const statusHost = document.createElement("div");
+          document.body.prepend(host, statusHost);
+          const screen = mountDealPlan(host);
+          screen.update({
+            mode: "plan",
+            today,
+            viewer: "joe",
+            deal: "example-lease",
+            phase: closed ? "closed" : "negotiation",
+            kind,
+            plan,
+            steps: [],
+            canSave: false,
+            statusHost,
+            request: () => {
+              throw Error("Plan rendering should never write");
+            },
+            reload: async () => {},
+          });
+          // The shared Plan mount will supply this notice in the released layout.
+          const notice = document.createElement("p");
+          notice.textContent = PlanModel.forecastGapNotice?.(plan) ?? "";
+          host.prepend(notice);
+          const result = {
+            notice: notice.textContent,
+            text: host.textContent,
+            saved: plan.own_dates,
+            version: plan.base_version,
+          };
+          screen.dispose();
+          host.remove();
+          statusHost.remove();
+          return result;
+        },
+        { plan, kind: fixture.kind, closed: "closed" in fixture, today: plan.stale ? "2027-01-02" : "2026-11-29" },
+      );
+      assert.equal(result.notice, fixture.notice);
+      assert.match(result.text ?? "", /LOI expiry/);
+      assert.equal(result.saved?.move_in, "2027-06-15");
+      assert.equal(result.version, 17);
+      if (isCovered) assert.match(result.text ?? "", /Jun 15/);
+      else assert.doesNotMatch(result.text ?? "", /Jun 15/);
+      if (isCovered || partial) assert.match(result.text ?? "", /Dec 11/);
+    }
+  });
+}

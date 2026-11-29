@@ -57,12 +57,18 @@ type CriticalDate = {
 type PlanRow = Todo | Step | CriticalDate;
 type Arrow = { from: string; to: string; at_risk: boolean };
 
+type ForecastGap =
+  | { reason: "kind_not_recorded" }
+  | { reason: "no_typical_lengths" }
+  | { reason: "missing_todo_length"; todo_key: string; label: string };
+
 export interface Plan {
   phases: PhaseSpan[];
   rows: PlanRow[];
   arrows: Arrow[];
   expected_signing_on: string | null;
   stale: { phase: TimelinePhase; days: number } | null;
+  forecast_gap?: ForecastGap | null;
   own_dates?: Record<string, string>;
   base_version?: number;
 }
@@ -73,13 +79,25 @@ export interface DealTimeline {
   name: string;
   short_name?: string | null;
   attention?: { reason: string } | null;
-  timeline: Omit<Plan, "phases"> & {
+  timeline: Omit<Plan, "phases" | "forecast_gap"> & {
     phase_spans: PhaseSpan[];
     at_risk_count: number;
     dates: CriticalDate[];
     signing_recorded?: boolean;
   };
 }
+export function forecastGapNotice({ stale, forecast_gap }: Pick<Plan, "stale" | "forecast_gap">): string {
+  if (stale || !forecast_gap) return "";
+  switch (forecast_gap.reason) {
+    case "kind_not_recorded":
+      return "Deal kind isn't recorded. Expected dates need a deal kind.";
+    case "no_typical_lengths":
+      return "No typical lengths for this deal kind.";
+    case "missing_todo_length":
+      return `Expected dates stop at ${forecast_gap.label}. No typical length is recorded.`;
+  }
+}
+
 export type SourceStep = { id: string; description: string; display_title?: string; change_id: number | null };
 
 export const partner = (slug: string | null): TimelinePartner | undefined =>
