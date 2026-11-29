@@ -4,7 +4,7 @@ import { createDayStore } from '../tours/day-store.js';
 import { emailConversation, redactEmailAddresses, suggestionEmail } from './ui-deal-suggestion-email.generated.js';
 import { createMcpRequests } from './mcp-requests.mjs';
 import { dealPathHtml, pathQuestionHtml } from './ui-deal-path.generated.js';
-import { clientPortalHtml, copyClientLink } from './ui-deal-client-portal.generated.js';
+import { clientPortalHtml, copyClientLink, mountClientCopy } from './ui-deal-client-portal.generated.js';
 import { workCard } from './work-card.js';
 import { bindCardQuickMenu } from './ui-card-menu.generated.js';
 import { cardDueLabel } from './ui-card-due.generated.js';
@@ -2101,7 +2101,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     <div data-detail-read="client-portal">${websiteSetup}</div>
     <div data-detail-read="updates">${renderDealUpdates(detail, Date.now(), { engineSignIn: engineMode, noteHtml: text => linkRecordNames(text, detail.record_links) })}</div>`}</section>
     <section id="workspace-documents" role="tabpanel" aria-labelledby="tab-documents" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Documents</h2></div>${detail.next_deal_saves ? '<div id="deal-document-upload"></div>' : ''}<div data-detail-read="filed-documents">${filedDocumentsHtml(detail.documents)}</div>` : ''}</section>
-    <section id="workspace-client-portal" role="tabpanel" aria-labelledby="tab-client-portal" hidden>${fromEngine ? `<div data-detail-read="client-website">${clientPortalHtml({ deal: d.id, url: d.client_portal_url, clientName: d.client_name })}</div>` : ''}</section>
+    <section id="workspace-client-portal" role="tabpanel" aria-labelledby="tab-client-portal" hidden>${fromEngine ? `<div data-detail-read="client-website">${clientPortalHtml({ deal: d.id, url: d.client_portal_url, clientName: d.client_name })}</div><div id="deal-client-copy"></div>` : ''}</section>
     <section id="workspace-tours" role="tabpanel" aria-labelledby="tab-tours" hidden>${engineMode ? '<p>Not available yet</p>' : ''}</section>
     <section id="workspace-plan" role="tabpanel" aria-labelledby="tab-plan" hidden></section>
     <section id="workspace-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Activity</h2></div>${activityPanel(detail, planTours)}` : `<div data-detail-read="events">${workspaceEventsHtml(detail, nextItem)}</div>${renderDealTimeline(detail)}
@@ -2376,6 +2376,7 @@ async function readPanel(id) {
           else if (focused?.id) document.getElementById(focused.id)?.focus({preventScroll:true});
         }
       }
+      mountPanelClientCopy(detail);
       renderPlan(detail);
       void dealToursPanel?.refresh();
       void dealDocumentsPanel?.refresh();
@@ -2411,6 +2412,13 @@ async function refreshEvidence(detail, id, seq) {
   root.querySelectorAll('details').forEach(n => { if (expanded.has(n.querySelector('summary')?.textContent)) n.open = true; });
 }
 
+function mountPanelClientCopy(detail) {
+  const host = $('deal-client-copy');
+  if (host && !host.firstElementChild && detail.checklist?.workflow?.state === 'current') {
+    mountClientCopy(host, detail.deal.id, state.client);
+  }
+}
+
 function paintPanel(detail) {
   dealPlan?.dispose(); dealPlan = null;
   $('panelTitle').textContent = dealTitle(detail.deal);
@@ -2421,6 +2429,7 @@ function paintPanel(detail) {
   const engineMode = privateSession()?.engineSignIn;
   disposePanelCallReview();
   $('panelBody').innerHTML = workspaceHtml(detail, engineMode);
+  mountPanelClientCopy(detail);
   mountChecklist(detail);
   loadSuggestionEmails(detail);
   mountActivityPane(detail);

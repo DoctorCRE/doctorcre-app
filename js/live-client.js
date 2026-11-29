@@ -32,6 +32,9 @@ const NEXT_CREATION_REFUSALS = new Set([
   'database_refused_the_statement', 'invalid_field_value', 'unknown_owner', 'version_conflict', 'not_a_prospect',
 ]);
 
+const clientCopyPath = (deal) => `/api/engine/deals/${encodeURIComponent(deal)}/playbook-snapshots`;
+const clientCopyFile = (deal, snapshot) => `${clientCopyPath(deal)}/${encodeURIComponent(snapshot)}`;
+
 export { dealTypeLabel } from './client.js';
 
 /**
@@ -504,6 +507,19 @@ export function createLiveClient(opts = {}) {
     },
     async saveWorkflowOverride(args) {
       return knowledgeWrite('/api/engine/knowledge/workflow-overrides', args, data => typeof data?.override_id === 'string');
+    },
+    async prepareClientCopy(deal) {
+      return knowledgeWrite(clientCopyPath(deal), {},
+        data => typeof data?.snapshot_id === 'string' && typeof data.content === 'string');
+    },
+    async approveClientCopy(deal, snapshot) {
+      return knowledgeWrite(`${clientCopyFile(deal, snapshot)}/release`, {}, data => data?.snapshot_id === snapshot);
+    },
+    async downloadClientCopy(deal, snapshot) {
+      const response = await fetchReadImpl(clientCopyFile(deal, snapshot), { headers: { accept: 'text/plain' } });
+      if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'text/plain')
+        throw new Error('Client copy unavailable');
+      return response.blob();
     },
     async getMarketKnowledge(market, filters = {}) {
       const query = new URLSearchParams(filters).toString();

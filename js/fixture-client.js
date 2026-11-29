@@ -75,6 +75,21 @@ function fixtureKnowledge(actor) {
   let revisions = stored?.revisions ?? structuredClone([exampleRate, exampleWorkflow]);
   const overrides = stored?.overrides ?? [];
   const progress = stored?.progress ?? {};
+  const snapshots = new Map();
+  const clientCopy = (deal) => {
+    const detail = client.fixtureWorkflowDeal(deal);
+    if (!detail?.checklist.workflow) return null;
+    const lines = detail.checklist.phases.flatMap(({ items }) => items.flatMap(({ label, guidance }) => [
+      label,
+      ...guidance.filter(({ freshness }) => !freshness.stale).map(({ amount }) => `  Space per operatory: ${amount} sq ft per operatory`),
+    ]));
+    return { content: lines.join('\n') + '\n', version: detail.checklist.workflow.version };
+  };
+  const snapshotFor = (deal, id) => {
+    const snapshot = snapshots.get(id);
+    if (snapshot?.deal !== deal) throw new Error('Client copy unavailable');
+    return snapshot;
+  };
   const save = () => globalThis.sessionStorage?.setItem(exampleKnowledgeKey, JSON.stringify({ revisions, overrides, progress }));
   const visible = (row) => !row.private || row.changed_by === actor;
   const exact = (id, version) => revisions.find((row) => row.item_id === id && row.version === version && visible(row));
@@ -83,7 +98,29 @@ function fixtureKnowledge(actor) {
     submit: ['draft', 'proposed'], reference: ['draft', 'reference'], approve: ['proposed', 'approved'],
     decline: ['proposed', 'declined'], retire: ['proposed', 'retired'],
   };
-  return {
+  const client = {
+    async prepareClientCopy(deal) {
+      const copy = clientCopy(deal);
+      if (!copy) throw fixtureConflict();
+      const snapshot_id = uuidv4();
+      snapshots.set(snapshot_id, { ...copy, deal, approved: false });
+      return { snapshot_id, content: copy.content };
+    },
+    async approveClientCopy(deal, snapshot_id) {
+      const snapshot = snapshotFor(deal, snapshot_id);
+      if (!snapshot.approved) {
+        const current = clientCopy(deal);
+        if (current?.version !== snapshot.version || current.content !== snapshot.content)
+          throw Object.assign(fixtureConflict(), { payload: { error: 'preview_changed' } });
+        snapshot.approved = true;
+      }
+      return { snapshot_id };
+    },
+    async downloadClientCopy(deal, id) {
+      const snapshot = snapshotFor(deal, id);
+      if (!snapshot.approved) throw new Error('Client copy unavailable');
+      return new Blob([snapshot.content], { type: 'text/plain; charset=utf-8' });
+    },
     async getFixtureClientDeals(client) {
       return exampleDeals.filter(({ client_id }) => client_id === client).map((deal) => ({
         ...deal, client_name: 'Example client', phase: 'research', phase_label: 'Research',
@@ -217,6 +254,7 @@ function fixtureKnowledge(actor) {
       };
     },
   };
+  return client;
 }
 
 const IDEM_TTL_MS = 60 * 60 * 1000;

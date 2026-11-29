@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
+import type { Locator, Page } from "playwright";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
 import worker from "../src/worker.js";
@@ -14,11 +15,22 @@ const site = `${share}/example-cedar`;
 const grant = `${share}/example-cedar/?grant=00000000-0000-4000-8000-00000000d171`;
 const session = { actor: { slug: "joe" }, csrf_token: "synthetic-csrf" };
 
-type PortalOptions = { width?: number; height?: number; theme?: "dark" | "light"; url?: string | null };
+type PortalOptions = {
+  width?: number;
+  height?: number;
+  theme?: "dark" | "light";
+  url?: string | null;
+  clientCopy?: boolean;
+  fixture?: boolean;
+};
+
+const originalCopy = "Review <space needs>\n  Space per operatory: 100–120 sq ft per operatory\n";
+const updatedCopy = "Review <space needs>\n  Space per operatory: 110–130 sq ft per operatory\n";
+const staleMeasure = "Asking rent: 22 USD per sq ft per year";
 
 async function openPortal(
   t: TestContext,
-  { width = 1440, height = 772, theme = "dark", url = site }: PortalOptions = {},
+  { width = 1440, height = 772, theme = "dark", url = site, clientCopy = false, fixture = false }: PortalOptions = {},
 ) {
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
@@ -36,6 +48,10 @@ async function openPortal(
   const page = await context.newPage();
   await page.clock.setFixedTime(new Date("2026-11-25T17:00:00Z"));
   const grants: string[] = [];
+  const snapshotPath = `/api/engine/deals/${dealId}/playbook-snapshots`;
+  const snapshots = new Map<string, { content: string; approved: boolean }>();
+  const approvals: string[] = [];
+  let currentCopy = originalCopy;
   const deal = {
     id: dealId,
     deal_id: dealId,
@@ -56,6 +72,27 @@ async function openPortal(
     email_follow_ups: [],
     correspondence: [],
     documents: [],
+    ...(clientCopy && {
+      checklist: {
+        schema_version: "deal-checklist.v1",
+        template_state: "current",
+        workflow: { id: "00000000-0000-4000-8000-00000000d172", version: 1, state: "current" },
+        phases: [
+          {
+            id: "site_selection",
+            items: [
+              {
+                id: "space-needs",
+                label: "Review <space needs>",
+                status: "not_recorded",
+                position: 1,
+                guidance: [{ title: staleMeasure, freshness: { stale: true } }],
+              },
+            ],
+          },
+        ],
+      },
+    }),
   };
   const env = {
     GIT_SHA: "0".repeat(40),
@@ -69,6 +106,35 @@ async function openPortal(
         if (request.method === "POST" && path === `/api/engine/deals/${dealId}/client-website/open`) {
           grants.push(path);
           return Response.json({ url: grant });
+        }
+        if (clientCopy && path.startsWith(snapshotPath)) {
+          const [snapshotId = "", action] = path.slice(snapshotPath.length + 1).split("/");
+          if (request.method === "POST") {
+            const { idempotency_key } = await request.json();
+            assert.match(idempotency_key, /^[0-9a-f-]{36}$/);
+            assert.equal(request.headers.get("x-carr-csrf"), session.csrf_token);
+            if (path === snapshotPath) {
+              const snapshotId = crypto.randomUUID();
+              snapshots.set(snapshotId, { content: currentCopy, approved: false });
+              return Response.json({ snapshot_id: snapshotId, content: currentCopy }, { status: 201 });
+            }
+            const copy = snapshots.get(snapshotId);
+            if (copy && action === "release") {
+              approvals.push(snapshotId);
+              if (!copy.approved && copy.content !== currentCopy)
+                return Response.json({ error: "preview_changed" }, { status: 409 });
+              copy.approved = true;
+              return Response.json({ snapshot_id: snapshotId });
+            }
+          }
+          const copy = snapshots.get(snapshotId);
+          if (request.method === "GET" && copy?.approved)
+            return new Response(copy.content, {
+              headers: {
+                "content-type": "text/plain; charset=utf-8",
+                "content-disposition": 'attachment; filename="playbook.txt"',
+              },
+            });
         }
         if (path === `/api/engine/deals/${dealId}`) return Response.json(deal);
         if (path === `/api/engine/deals/${dealId}/tours`) return Response.json({ tours: [], past_tours: [] });
@@ -95,10 +161,19 @@ async function openPortal(
       body: Buffer.from(await reply.arrayBuffer()),
     });
   });
-  await page.goto(`${server.origin}/deals?mode=live&deal=${dealId}`);
+  const mode = fixture ? "fixture" : "live";
+  const id = fixture ? "00000000-0000-4000-8000-000000000101" : dealId;
+  await page.goto(`${server.origin}/deals?mode=${mode}&deal=${id}`);
   await page.getByRole("tab", { name: "Client portal" }).click();
   await page.waitForLoadState("networkidle");
-  return { page, grants };
+  return {
+    page,
+    grants,
+    approvals,
+    changeSource: () => {
+      currentCopy = updatedCopy;
+    },
+  };
 }
 
 test("the client portal tab opens the client's site unlocked and copies the client's link", async (t) => {
@@ -158,3 +233,80 @@ for (const [width, height] of [
     });
   }
 }
+
+async function downloadBytes(page: Page, control: Locator) {
+  const [file] = await Promise.all([page.waitForEvent("download"), control.click()]);
+  assert.equal(file.suggestedFilename(), "playbook.txt");
+  return readFile(await file.path());
+}
+
+test("a partner downloads the exact client copy after approval and can still download it during a new preview", async (t) => {
+  const { page, approvals, changeSource } = await openPortal(t, { clientCopy: true, url: null });
+  const copy = page.getByRole("region", { name: "Client copy", exact: true });
+  const prepare = copy.getByRole("button", { name: "Prepare" });
+  const approve = copy.getByRole("button", { name: "Approve" });
+  const download = copy.getByRole("button", { name: "Download" });
+  const preview = copy.getByLabel("Client copy preview");
+
+  await prepare.click({ timeout: 4000 });
+  await preview.waitFor();
+  assert.equal(await preview.textContent(), originalCopy);
+  assert.ok(!(await preview.textContent())?.includes(staleMeasure));
+  assert.equal(await download.isVisible(), false);
+  assert.deepEqual(approvals, []);
+
+  await approve.click();
+  const released = await downloadBytes(page, download);
+  assert.deepEqual(released, Buffer.from(originalCopy));
+  assert.equal(approvals.length, 1);
+
+  changeSource();
+  await prepare.click();
+  await preview.filter({ hasText: "110–130 sq ft per operatory" }).waitFor();
+  assert.equal(await preview.textContent(), updatedCopy);
+  assert.deepEqual(await downloadBytes(page, download), released);
+  assert.equal(approvals.length, 1, "preparing a new preview does not approve it");
+  await page.screenshot({ path: `${shots}/client-copy-replacement-dark.png` });
+});
+
+test("a changed client copy shows a fresh preview and asks for approval again", async (t) => {
+  const { page, approvals, changeSource } = await openPortal(t, { clientCopy: true, theme: "light", width: 500 });
+  const copy = page.getByRole("region", { name: "Client copy", exact: true });
+  const prepare = copy.getByRole("button", { name: "Prepare" });
+  const approve = copy.getByRole("button", { name: "Approve" });
+  const download = copy.getByRole("button", { name: "Download" });
+  const preview = copy.getByLabel("Client copy preview");
+  await prepare.click({ timeout: 4000 });
+  await preview.waitFor();
+  assert.equal(await preview.textContent(), originalCopy);
+
+  changeSource();
+  await approve.click();
+  await copy
+    .getByRole("status")
+    .filter({ hasText: /changed.*review/i })
+    .waitFor();
+  await preview.filter({ hasText: "110–130 sq ft per operatory" }).waitFor();
+  assert.equal(await preview.textContent(), updatedCopy);
+  assert.equal(await download.isVisible(), false);
+  assert.equal(approvals.length, 1, "the replacement still needs a partner's approval");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.screenshot({ path: `${shots}/client-copy-changed-light.png` });
+
+  await approve.click();
+  await download.waitFor();
+  assert.equal(approvals.length, 2);
+  assert.notEqual(approvals[0], approvals[1]);
+});
+
+test("the synthetic deal can prepare, approve and download without an engine", async (t) => {
+  const { page } = await openPortal(t, { fixture: true });
+  const copy = page.getByRole("region", { name: "Client copy", exact: true });
+  await copy.getByRole("button", { name: "Prepare" }).click();
+  const preview = copy.getByLabel("Client copy preview");
+  await preview.waitFor();
+  const expected = "Example space estimate\n  Space per operatory: 100 sq ft per operatory\n";
+  assert.equal(await preview.textContent(), expected);
+  await copy.getByRole("button", { name: "Approve" }).click();
+  assert.deepEqual(await downloadBytes(page, copy.getByRole("button", { name: "Download" })), Buffer.from(expected));
+});
