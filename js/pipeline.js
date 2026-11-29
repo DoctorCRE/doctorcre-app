@@ -1971,13 +1971,13 @@ function openDealStepsHtml(detail, steps, today) {
     ${rows ? `<ul aria-label="Open steps" role="list">${rows}</ul>` : '<p>No next step set.</p>'}`;
 }
 
-function dealNextStepsHtml(detail, today, { addStep, callReview }) {
+function dealNextStepsHtml(detail, today, { addStep, callReview, askDoc }) {
   const openSteps = dealOwnerFirstSteps(detail.deal, detail.next_actions);
   return `<section class="deal-next-steps" aria-labelledby="deal-next-steps-heading">
     <h2 id="deal-next-steps-heading">Next steps</h2>${attentionLineHtml(detail.deal)}${addStep}
     <div class="deal-open-steps" data-detail-read="open-steps">${openDealStepsHtml(detail, openSteps, today)}</div>
     <div data-detail-read="suggested">${dealSuggestionsHtml(detail, openSteps, today)}</div>
-    ${callReview}
+    ${callReview}${askDoc}
   </section>`;
 }
 
@@ -2059,7 +2059,8 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
       </div>
       ${fromEngine ? dealNextStepsHtml(detail, stepToday, {
         addStep: ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add step</summary>${dealUpdateFormHtml(true, today)}</details>` : '',
-        callReview: engineMode ? callReviewHtml : '' })
+        callReview: engineMode ? callReviewHtml : '',
+        askDoc: engineMode ? `<a class="btn btn-quiet" href="/doc-chats?deal=${encodeURIComponent(d.id)}&amp;workflow=deal_follow_up">Ask Doc for an update</a>` : '' })
       : ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add next step</summary>${dealUpdateFormHtml(true, today)}</details>` : ''}
     ${tail}</section>`;
   const snapshotHtml = `<div data-detail-read="snapshot">

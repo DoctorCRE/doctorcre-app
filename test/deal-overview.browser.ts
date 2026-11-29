@@ -80,10 +80,15 @@ async function openDeal(
   planned: { id: string; planned_on: string }[] = [],
   dates = fourDates(),
   extra: { thread?: Record<string, unknown>[]; [fact: string]: unknown } = {},
+  engineSignIn = false,
 ) {
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
-    env: { CARR: { fetch: async () => Response.json(session) }, ENGINE_ROUTING: { get: async () => "on" } },
+    env: {
+      ...(engineSignIn && { PARTNER_SIGN_IN: "engine", PARTNER_APP: { fetch: partnerFetch } }),
+      CARR: { fetch: async () => Response.json(session) },
+      ENGINE_ROUTING: { get: async () => "on" },
+    },
   });
   t.after(() => server.close());
   const browser = await chromium.launch();
@@ -134,6 +139,7 @@ async function openDeal(
   const env = {
     GIT_SHA: "0".repeat(40),
     APP_ENV: "fixture",
+    ...(engineSignIn && { PARTNER_SIGN_IN: "engine", PARTNER_APP: { fetch: partnerFetch } }),
     ENGINE_ROUTING: { get: async () => "on" },
     CARR: { fetch: async () => Response.json(session) },
     ENGINE: {
@@ -164,6 +170,9 @@ async function openDeal(
       },
     },
   };
+  async function partnerFetch(request: Request) {
+    return new URL(request.url).pathname === "/auth/session" ? Response.json(session) : env.ENGINE.fetch(request);
+  }
   await page.route(/\/(mcp|api\/engine\/.*)$/, async (route) => {
     const request = route.request();
     const body = request.postData();
@@ -192,6 +201,17 @@ const box = async (locator: Locator) => {
   assert.ok(bounds, "shown");
   return bounds;
 };
+
+test("Next steps opens Ask Doc for this deal's follow-up", async (t) => {
+  const { page, writes } = await openDeal(t, 1280, 720, [], fourDates(), {}, true);
+  const action = page.getByRole("region", { name: "Next steps" }).getByRole("link", { name: "Ask Doc for an update" });
+  await action.waitFor({ timeout: 5000 });
+  const url = new URL((await action.getAttribute("href")) ?? "", page.url());
+  assert.equal(url.pathname, "/doc-chats");
+  assert.equal(url.searchParams.get("deal"), dealId);
+  assert.equal(url.searchParams.get("workflow"), "deal_follow_up");
+  assert.deepEqual(writes, []);
+});
 
 for (const [width, height] of laptops) {
   test(`the overview's first screen shows the deal's facts and next step at ${width}`, async (t) => {
