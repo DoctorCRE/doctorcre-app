@@ -13,6 +13,7 @@ export const routeEntries = [
   ["/inbox","inbox.html","/"],
   ["/inbox/card/:item_id","inbox.html","/"],
   ["/invoices","invoices.html","/business"],
+  ["/knowledge","knowledge.html","/business"],
   ["/leads","leads.html","/leads"],
   ["/leases","lease-anniversaries.html","/business"],
   ["/relationships","relationships.html","/business"],
@@ -26,7 +27,7 @@ export const routeEntries = [
 ];
 export const routeContract = {
   schema: "doctorcre-app-routes.v1",
-  version: "1.27.0",
+  version: "1.28.0",
   routes: Object.fromEntries(routeEntries.map(([path, asset]) => [path, asset])),
   redirects: {
   "/workspace": "/",
@@ -53,6 +54,7 @@ export const navigationItems = [
   { label: "Leads", href: "/leads" },
   { label: "Calendar", href: "/calendar" },
   { label: "Vendors", href: "/vendors" },
+  { label: "Knowledge", href: "/knowledge", secondary: true },
   { label: "Clients", href: "/clients", secondary: true },
   { label: "Phone capture", href: "/calls", secondary: true, carrOnly: true },
   { label: "Relationships", href: "/relationships", secondary: true },

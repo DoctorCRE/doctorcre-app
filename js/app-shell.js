@@ -302,6 +302,15 @@ function mountAccount(root, host, pathname, reactWorkspaceRequested, ready) {
 
 if (typeof document !== "undefined") {
   mountAppShell();
+  const knowledgeHost = document.getElementById('knowledgeReview');
+  if (knowledgeHost) {
+    const boot = resolveDealroomBoot(location);
+    void Promise.all([import('./ui-knowledge.generated.js'), import('./client.js'), import('./business-date.js')])
+      .then(async ([{ mountKnowledge }, { createClient }, { businessDay }]) => {
+        const client = await createClient(boot.mode, boot.options);
+        if (!privateSession()?.revoked) mountKnowledge(knowledgeHost, client, businessDay());
+      }).catch(() => { knowledgeHost.textContent = 'Knowledge is unavailable.'; });
+  }
   const actionHost = document.getElementById('actionLink');
   if (actionHost && location.pathname.startsWith('/a/')) {
     const { mountActionLink } = await import("./ui-action.generated.js");

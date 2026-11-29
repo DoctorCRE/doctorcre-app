@@ -474,6 +474,23 @@ function renderBoardPlaceholder() {
   board.innerHTML = reading ? boardPlaceholderHtml() : '';
 }
 
+let closeWorkflowTodo;
+async function showWorkflowTodo(item, opener) {
+  const initial = state.panelDetail;
+  if (initial?.checklist?.workflow?.state !== 'current' ||
+      !initial.checklist.phases?.some(phase => phase.items.some(todo => todo.id === item && todo.position != null))) return;
+  const deal = initial.deal.id;
+  const { openWorkflowTodo } = await import('./ui-workflow-todo.generated.js');
+  if (state.panelDeal !== deal || !opener.isConnected) return;
+  closeWorkflowTodo?.();
+  closeWorkflowTodo = openWorkflowTodo(opener, { deal, item, title: 'Workflow to-do', ports: state.client, initial,
+    read: async () => {
+      const applied = await refreshPanel({ changed: true });
+      if (!applied || state.panelDeal !== deal) throw new Error('Deal changed');
+      return state.panelDetail;
+    } });
+}
+
 let boardTimeline;
 let dealPlan;
 function renderPlan(detail) {
@@ -485,6 +502,10 @@ function renderPlan(detail) {
     reload: () => refreshPanel({ changed: true }), plan: detail.plan, deal: detail.deal.id,
     phase: columnByValue(detail.deal.phase)?.slug, steps: detail.next_actions || [],
     kind: detail.deal.kind, canSave: state.nextDealSaves, statusHost: $('workspacePlanStatus'),
+    openWorkflow: detail.checklist?.workflow?.state === 'current' ? {
+      items: new Set(detail.checklist.phases?.flatMap(phase => phase.items.filter(todo => todo.position != null).map(todo => todo.id))),
+      open: showWorkflowTodo,
+    } : undefined,
   });
 }
 
@@ -1320,6 +1341,7 @@ function refusePanelDetail(error) {
   ++panelReadSequence;
   automaticPhase.setOpenDeal(state.panelDeal);
   state.panelDetail = null;
+  closeWorkflowTodo?.(); closeWorkflowTodo = null;
   disposeChecklist();
   dealDocumentsPanel?.dispose(); dealDocumentsPanel = null;
   dealToursPanel?.dispose(); dealToursPanel = null;
@@ -2543,6 +2565,7 @@ function paintPanel(detail) {
   void mountPanelEmailFollowups(detail.deal.id);
 }
 async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
+  closeWorkflowTodo?.(); closeWorkflowTodo = null;
   if (!fromHistory && dealDocumentsPanel && !dealDocumentsPanel.confirmLeave()) return;
   if (!fromHistory && dealToursPanel && !await dealToursPanel.confirmLeave()) return;
   dealPlan?.dispose(); dealPlan = null;
@@ -3011,6 +3034,8 @@ function wire() {
       if (message && (!onDealPage || state.panelDeal === id)) showToast(message, { error: true });
       return;
     }
+    const workflowTodo = event.target.closest('[data-workflow-todo]');
+    if (workflowTodo) { void showWorkflowTodo(workflowTodo.dataset.workflowTodo, workflowTodo); return; }
     const item = event.target.closest('[data-deal-item]');
     if (item) { itemSheet.open(item.dataset.itemDeal,item.dataset.dealItem,item); return; }
     const editSuggestion = event.target.closest('button[data-edit-suggestion], button[data-cancel-edit]');

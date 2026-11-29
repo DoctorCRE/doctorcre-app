@@ -53,6 +53,7 @@ type Inputs = { today: string; viewer: string; request: typeof fetch; reload: ()
       canSave: boolean;
       kind: string | null;
       statusHost: HTMLElement;
+      openWorkflow?: { items: ReadonlySet<string>; open: (item: string, opener: HTMLElement) => void };
     }
   | { mode: "board"; deals: DealTimeline[]; canSave: boolean; toolsHost: HTMLElement }
 );
@@ -666,6 +667,18 @@ function PlanScreen(props: Inputs) {
       <h3>{selected.name}</h3>
       <p>{selected.kind === "step" ? selected.owner : PHASES[selected.phase]}</p>
       {selectedDate && <p>{selectedDate}</p>}
+      {selectedFacts?.kind === "todo" && selectedFacts.state === "skipped" && selectedFacts.skip_reason && (
+        <p>{selectedFacts.skip_reason}</p>
+      )}
+      {props.mode === "plan" && props.openWorkflow?.items.has(selected.id) && selected.kind === "todo" && (
+        <button
+          className="btn workflow-touch"
+          type="button"
+          onClick={(event) => props.openWorkflow?.open(selected.id, event.currentTarget)}
+        >
+          Guidance and actions
+        </button>
+      )}
       {selected.kind === "todo" && selectedFacts?.kind === "todo" && selectedFacts.typical_days != null && (
         <p>Typical length {selectedFacts.typical_days} days</p>
       )}

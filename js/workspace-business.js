@@ -157,6 +157,7 @@ const CARD_SECTIONS = {
 function clearCardSection() {
   cardSection?.handle?.dispose();
   cardSection?.stage.remove();
+  closeClientWorkflow?.(); closeClientWorkflow = null;
   cardSection = null;
 }
 
@@ -235,10 +236,23 @@ async function readVendorRoles(signal) {
   return body.categories.map(({ slug, label }) => ({ role: slug, label }));
 }
 
+let closeClientWorkflow;
+async function openClientWorkflow(deal, opener) {
+  const record = view.record.payload?.record;
+  if (!record) return;
+  const [{ openWorkflowTodo }, ports] = await Promise.all([import('./ui-workflow-todo.generated.js'), dealroomClient()]);
+  if (view.recordId !== record.id || !opener.isConnected) return;
+  closeClientWorkflow?.();
+  closeClientWorkflow = openWorkflowTodo(opener, { deal, clientPartyId: record.party_id ?? record.id,
+    title: 'Client workflow', ports, read: () => ports.getDeal(deal) });
+}
+
 function cardSectionHost(dataset, record) {
   const kind = CARD_SECTIONS[dataset];
   const id = record.party_id ?? record.id;
   const key = `${dataset}:${id}`;
+  const demoWorkflow = dataset === "clients" && initialBootMode.mode === "fixture" && Object.hasOwn(record, "practice_stage");
+  const clientWorkflow = dataset === "clients" && (demoWorkflow || (dealPartySavesOn() && Object.hasOwn(record, "practice_stage")));
   const subject = { id, name: record.name, ...(dataset === "vendors" && { relationship: vendorRelationship(record).key }) };
   if (cardSection?.key === key) {
     cardSection.subject = subject;
@@ -253,7 +267,9 @@ function cardSectionHost(dataset, record) {
   dom.listRegion.closest(".result-column").append(section.stage);
   kind.mount().then(mount => {
     if (cardSection !== section) return;
-    section.handle = mount(section.host, { subject: section.subject, stage: section.stage, doors: kind.doors?.(), load: signal => readCardSection(kind, id, signal) });
+    section.handle = mount(section.host, { subject: section.subject, stage: section.stage, doors: kind.doors?.(),
+      openWorkflow: clientWorkflow ? openClientWorkflow : undefined,
+      load: signal => demoWorkflow ? dealroomClient().then(client => client.getFixtureClientDeals(id)) : readCardSection(kind, id, signal) });
   }, () => { section.host.textContent = kind.failed; });
   return section.host;
 }
@@ -515,6 +531,35 @@ function vendorContactDate({ relationship, quiet, quiet_days }) {
 }
 
 const vendorField = (label, value) => value ? `<div class="record-field"><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>` : '';
+function loanProgramsHtml(record) {
+  const details = record.loan_program_details;
+  if (!details) return record.loan_programs?.length
+    ? `<h3>Loan programs</h3><ul>${record.loan_programs.map(program => `<li>${escapeHtml(program)}</li>`).join('')}</ul>` : '';
+  if (!details.programs?.length) return '';
+  const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2, minimumFractionDigits: 0 });
+  const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 4 });
+  const numeral = new Intl.NumberFormat("en-US", { maximumFractionDigits: 8 });
+  const date = value => value ? formatDay(value) : '';
+  return `<div class="loan-programs"><h3>Loan programs</h3><p>${escapeHtml(details.deals_chosen)} deals chosen · ${escapeHtml(details.deals_closed)} closed</p>
+    ${details.programs.map(({loan_program, terms}) => `<details class="record-details" data-details-key="program:${escapeHtml(loan_program)}"><summary>${escapeHtml(loan_program)}</summary>
+      ${terms.length ? `<ul>${terms.map(term => {
+        const format = term.unit === 'usd' ? usd : term.unit === 'fraction' ? percent : numeral;
+        const value = [term.amount, term.upper_amount].filter(amount => amount != null)
+          .map(amount => format.format(Number(amount))).join('–');
+        const unit = term.unit && !['usd', 'fraction'].includes(term.unit) ? ` ${term.unit.replaceAll('_',' ')}` : '';
+        const dates = [term.effective_on && `Effective ${date(term.effective_on)}`, term.last_checked_on && `Checked ${date(term.last_checked_on)}`, term.expires_on && `Expires ${date(term.expires_on)}`].filter(Boolean);
+        const href = `/knowledge?item=${encodeURIComponent(term.item_id)}&amp;version=${encodeURIComponent(term.version)}`;
+        return `<li><strong>${escapeHtml(term.title)}</strong> · Version ${escapeHtml(term.version)}
+          ${value ? `<p>${escapeHtml(value + unit)}</p>` : ''}${dates.length ? `<p>${escapeHtml(dates.join(' · '))}</p>` : ''}
+          ${term.sources.length ? `<ul aria-label="Sources">${term.sources.map(source => {
+            const url = URL.parse(source.locator ?? '');
+            const label = escapeHtml(source.locator || (source.document_id ? 'Filed document' : 'Recorded activity'));
+            return `<li>${url?.protocol === 'https:' || url?.protocol === 'http:' ? `<a href="${escapeHtml(url.href)}">${label}</a>` : label}${source.observed_on ? ` · ${escapeHtml(date(source.observed_on))}` : ''}</li>`;
+          }).join('')}</ul>` : ''}<a href="${href}&amp;edit=1">Propose term edit</a></li>`;
+      }).join('')}</ul>` : '<p>No sourced terms yet.</p>'}
+    </details>`).join('')}</div>`;
+}
+
 function vendorContactsHtml(record) {
   const contacts = (record.people || []).map(({ company, contact, office }) => `
     <li>
@@ -557,7 +602,7 @@ function partnershipHtml(record) {
   return `${metrics.length || contactNote ? `<section class="record-section relationship-section" aria-labelledby="partnershipTitle">
     <h3 id="partnershipTitle">Partnership</h3>
     ${metrics.length ? `<div class="relationship-metrics">${metrics.map(([label, value]) => `<div class="relationship-metric"><strong>${escapeHtml(value)}</strong><span>${escapeHtml(label)}</span></div>`).join('')}</div>` : ''}
-    ${contactNote ? `<p class="note-summary">${escapeHtml(contactNote)}</p>` : ''}</section>` : ''}${record.offers || record.loan_programs?.length ? `<section class="record-section"><h3>Services & products</h3>${record.offers ? `<p class="note-summary">${escapeHtml(shortNote(vendorNote(record.offers)))}</p>` : ""}${record.offers ? `<details class="record-details" data-details-key="offers"><summary>Details</summary><p class="entry-detail">${escapeHtml(vendorNote(record.offers))}</p></details>` : ''}${record.loan_programs?.length ? `<h3>Loan programs</h3><ul>${record.loan_programs.map(program => `<li>${escapeHtml(program)}</li>`).join('')}</ul>` : ''}</section>` : ''}${intro.length ? `<section class="record-section"><h3>Networking</h3><div class="network-grid"><div><h4>Introductions made</h4>${list('made')}</div><div><h4>Suggested introductions</h4>${list('suggested')}</div></div></section>` : ''}`;
+    ${contactNote ? `<p class="note-summary">${escapeHtml(contactNote)}</p>` : ''}</section>` : ''}${record.offers || record.loan_programs?.length || record.loan_program_details?.programs?.length ? `<section class="record-section"><h3>Services & products</h3>${record.offers ? `<p class="note-summary">${escapeHtml(shortNote(vendorNote(record.offers)))}</p>` : ""}${record.offers ? `<details class="record-details" data-details-key="offers"><summary>Details</summary><p class="entry-detail">${escapeHtml(vendorNote(record.offers))}</p></details>` : ''}${loanProgramsHtml(record)}</section>` : ''}${intro.length ? `<section class="record-section"><h3>Networking</h3><div class="network-grid"><div><h4>Introductions made</h4>${list('made')}</div><div><h4>Suggested introductions</h4>${list('suggested')}</div></div></section>` : ''}`;
 }
 function capturePanelState() {
   const id = dom.panelBody.dataset.recordId;
@@ -1537,6 +1582,10 @@ async function loadRecord(id, { focusOnOpen = false } = {}) {
     if (!acceptsResponse(view.record.sequence, sequence) || view.recordId !== id) return;
     const payload = await response.json().catch(() => null);
     if (!validRecordPayload(payload, view.dataset, id, { people: view.dataset === 'vendors' })) return settle("error", "FRESHNESS_UNKNOWN");
+    if (view.dataset === 'vendors' && initialBootMode.mode === 'fixture' && payload.record.loan_programs?.includes('Example Equipment Loan')) {
+      const details = await (await dealroomClient()).getFixtureLoanPrograms(id);
+      if (details) payload.record.loan_program_details = details;
+    }
     settle("ready", null, payload);
     if (acceptsResponse(view.record.sequence, sequence) && view.recordId === id) {
       loadActivity(id, payload.record);

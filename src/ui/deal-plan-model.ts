@@ -30,6 +30,7 @@ type Todo = { kind: "todo"; id: string; phase: TimelinePhase; label: string; typ
   | { state: "finished"; from_on: string | null; to_on: string | null }
   | { state: "current"; from_on: string | null; expected_to_on: string | null; day: number | null }
   | { state: "expected"; expected_from_on: string | null; expected_to_on: string | null }
+  | { state: "skipped"; skip_reason: string | null }
   | { state: "undated" | "not_recorded" }
 );
 type Step = {
@@ -130,6 +131,7 @@ export function chartRow(
       : { ...base, state: "undated" };
   }
   const base = { kind: "todo" as const, id: row.id, name: row.label, phase };
+  if (row.state === "skipped") return { ...base, state: "unrecorded", when: "Skipped" };
   if (row.state === "finished" && row.to_on)
     return { ...base, state: "done", start: row.from_on ?? row.to_on, end: row.to_on, when: dayText(row.to_on, today) };
   if (row.state === "current" && row.from_on) {

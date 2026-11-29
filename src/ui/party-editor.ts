@@ -54,7 +54,7 @@ type ContactField = "name" | "email" | "phone" | "city";
 const CONTACT: ContactField[] = ["name", "email", "phone", "city"];
 const PROFILE = { clients: "client", vendors: "vendor" } as const;
 const ROLE: Record<Dataset, string[]> = {
-  clients: ["how_found", "status", "client_type", "vertical"],
+  clients: ["how_found", "status", "client_type", "vertical", "practice_stage"],
   vendors: ["categories", "stage", "offers"],
 };
 const LABELS: Record<string, string> = {
@@ -66,6 +66,7 @@ const LABELS: Record<string, string> = {
   status: "Status",
   client_type: "Client type",
   vertical: "Practice type",
+  practice_stage: "Practice stage",
   categories: "Categories",
   stage: "Stage",
   offers: "What they offer",
@@ -325,7 +326,7 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
     `${field("Name", "name", input("name", shown.name, 'required maxlength="200" autocomplete="off"'))}${field("Email", "email", input("email", shown.email, 'type="email" autocomplete="off"'))}${field("Phone", "phone", input("phone", shown.phone, 'type="tel" autocomplete="off"'))}${field("City", "city", input("city", shown.city, 'autocomplete="off"'))}`;
 
   // An edited record keeps a how found copied as Not recorded until a partner picks one; a partner never picks Not recorded.
-  function clientFields(shown: Record<string, Value> = {}, editing = false) {
+  function clientFields(shown: Record<string, Value> = {}, editing = false, practice?: PracticeChoices) {
     const types = [["", "Not set"], ...withHeld(facetPairs(facets().types), shown.client_type)];
     const blank = !editing
       ? [["", "Choose how they were found"]]
@@ -334,7 +335,21 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
         : [];
     const howFound = [...blank, ...HOW_FOUND];
     const subtype = editing ? '<p class="party-hint">Changing the practice type clears the subtype.</p>' : "";
-    return `${field("How found", "how_found", select("how_found", howFound, shown.how_found, editing ? "" : "required"))}${field("Status", "status", select("status", STATUSES, shown.status ?? "roster"))}${field("Client type", "client_type", select("client_type", types, shown.client_type))}${field("Practice type", "vertical", input("vertical", shown.vertical, 'autocomplete="off"'))}${subtype}`;
+    const type = practice
+      ? select("vertical", [["", "Not set"], ...withHeld(practice.types, shown.vertical)], shown.vertical)
+      : input("vertical", shown.vertical, 'autocomplete="off"');
+    const stage = practice
+      ? field(
+          "Practice stage",
+          "practice_stage",
+          select(
+            "practice_stage",
+            [["", "Not set"], ...withHeld(practice.stages, shown.practice_stage)],
+            shown.practice_stage,
+          ),
+        )
+      : "";
+    return `${field("How found", "how_found", select("how_found", howFound, shown.how_found, editing ? "" : "required"))}${field("Status", "status", select("status", STATUSES, shown.status ?? "roster"))}${field("Client type", "client_type", select("client_type", types, shown.client_type))}${field("Practice type", "vertical", type)}${stage}${subtype}`;
   }
 
   function vendorFields(shown: Record<string, Value> = {}) {
@@ -438,10 +453,32 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
     if (dialog.open && form.isConnected) status("That record is not a client or vendor, so it cannot open here.");
   }
 
+  type PracticeChoices = { types: string[][]; stages: string[][] };
+  async function readPracticeChoices(): Promise<PracticeChoices | undefined> {
+    const response = await fetch("/api/engine/clients/practice-types", {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+      credentials: "same-origin",
+    }).catch(() => null);
+    const body: unknown = response?.ok ? await response.json().catch(() => null) : null;
+    if (!isRecord(body) || !Array.isArray(body.practice_types) || !Array.isArray(body.practice_stages)) return;
+    return {
+      types: body.practice_types.flatMap((row: unknown) =>
+        isRecord(row) && typeof row.label === "string" ? [[row.label, row.label]] : [],
+      ),
+      stages: body.practice_stages.flatMap((row: unknown) =>
+        isRecord(row) && typeof row.slug === "string" && typeof row.label === "string" ? [[row.slug, row.label]] : [],
+      ),
+    };
+  }
+
   async function openEdit(partyId: string) {
     const kind = dataset();
     setOpening(true);
-    const payload = await read(partyId);
+    const [payload, practice] = await Promise.all([
+      read(partyId),
+      kind === "clients" ? readPracticeChoices() : undefined,
+    ]);
     setOpening(false);
     // The partner moved to another record while this one was opening.
     if (recordParty() !== partyId) return;
@@ -463,7 +500,10 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
     for (const name of CONTACT) edit.hold(name, contact[name]);
     for (const name of ROLE[kind]) edit.hold(name, profile[name]);
     const changes = (form: HTMLFormElement, names: string[]) => edit.changes(names, (name) => formValue(form, name));
-    const lists = choiceLists();
+    const lists: Record<string, string[][]> = {
+      ...choiceLists(),
+      ...(practice && { practice_stage: practice.stages }),
+    };
     const choice = (name: string, held: string) => {
       const list = lists[name];
       return list ? (list.find(([slug]) => slug === held)?.[1] ?? humanized(held)) : held;
@@ -483,7 +523,7 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
         `Someone changed this since you opened it. Now: ${problem.fields.map((name) => label(name, shown[name] ?? null)).join("; ")}. Save again to replace it with what you entered.`,
       );
     }
-    const body = `${contactFields(shown)}${kind === "clients" ? clientFields(shown, true) : vendorFields(shown)}`;
+    const body = `${contactFields(shown)}${kind === "clients" ? clientFields(shown, true, practice) : vendorFields(shown)}`;
     let keepEmail = false;
     let contactSaved = false;
     const editForm = show(

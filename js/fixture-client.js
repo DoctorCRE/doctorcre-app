@@ -15,6 +15,210 @@ import {
   MY_FLAGGED_DESTINATION, NEEDS_JOE_DESTINATION, TEAM_ACTIVE_DESTINATION, TEAM_FLAGGED_DESTINATION,
 } from './workspace-command-center-model.js';
 
+const EXAMPLE_LENDER = '00000000-0000-4000-8000-000000000001';
+const EXAMPLE_RATE = '00000000-0000-4000-8000-00000000b001';
+const exampleTerms = ['Example Equipment Loan', 'Example Bridge Loan'];
+const exampleRate = {
+  item_id: EXAMPLE_RATE, version: 1, kind: 'lender_term', title: 'Example equipment financing', notes: 'Fixed equipment financing.',
+  status: 'proposed', current: false, private: false, vendor_party_id: EXAMPLE_LENDER, loan_program: exampleTerms[0],
+  measure: 'loan_amount', unit: 'usd', amount: '100000', upper_amount: null, denominator: null, denominator_unit: null, age_band: null,
+  effective_on: null, last_checked_on: null, expires_on: null, approved_by: null, approved_at: null,
+  changed_by: 'dell', changed_by_job: null,
+  changed_at: '2026-11-19T15:00:00Z', due_on: null, stale_reasons: [],
+  sources: [{ id: '00000000-0000-4000-8000-00000000b002', locator: 'Example program sheet', observed_on: '2026-11-19',
+    document_id: null, activity_id: null, deal_id: null }],
+  topics: [{ topic: 'deal_workflow' }],
+  scopes: [{ id: '00000000-0000-4000-8000-00000000b003', deal_kind: null, practice_type: 'dental', practice_stage: null,
+    market_id: null, market_city: null, client_party_id: null, deal_id: null, workflow_id: null, todo_key: null }],
+};
+const EXAMPLE_WORKFLOW = '00000000-0000-4000-8000-00000000b011';
+const EXAMPLE_GUIDANCE = '00000000-0000-4000-8000-00000000b012';
+const exampleId = (index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+const exampleDeals = [
+  { id: exampleId(101), name: 'Example first office', client_id: exampleId(1) },
+  { id: exampleId(102), name: 'Example second office', client_id: exampleId(1) },
+  { id: exampleId(103), name: 'Example third office', client_id: exampleId(2) },
+  { id: exampleId(104), name: 'Example fourth office', client_id: exampleId(3) },
+  { id: exampleId(105), name: 'Example deal without a workflow', client_id: exampleId(4) },
+];
+const exampleWorkflow = {
+  ...exampleRate, item_id: EXAMPLE_WORKFLOW, title: 'Example lease workflow', kind: 'workflow', status: 'approved', current: true,
+  effective_on: '2026-11-19', last_checked_on: '2026-11-19', amount: null, measure: null, unit: null, notes: null,
+  vendor_party_id: null, loan_program: null, sources: [{ ...exampleRate.sources[0], locator: 'Example workflow notes' }],
+  scopes: [], steps: [{ todo_key: 'example_space_estimate', phase: 'research', position: 1, label: 'Example space estimate',
+    common: true, notes: null }],
+};
+const exampleGuidance = {
+  item_id: EXAMPLE_GUIDANCE, version: 1, kind: 'rule_of_thumb', title: 'Example estimate', measure: 'space_per_operatory', unit: 'square_feet_per_operatory',
+  amount: '100', upper_amount: null, denominator: null, denominator_unit: null, ratio: null, notes: null, age_band: null,
+  effective_on: '2026-11-19', last_checked_on: '2026-11-19', expires_on: null, observed_on: '2026-11-19',
+  sources: [{ ...exampleRate.sources[0], locator: 'Example space study' }], todo_key: 'example_space_estimate',
+  conditions: [], lender: null, freshness: { due_on: '2027-11-19', stale: false },
+};
+const demoPhaseLabels = {
+  pending: 'Prospective Client', research: 'Research', site_selection: 'Site Selection', negotiation: 'Negotiating',
+  legal: 'Legal', due_diligence: 'Due Diligence', closing: 'Closing', closed: 'Closed', invoice: 'Invoice',
+};
+const fallbackTodos = {
+  research: [['representation', 'Signed representation agreement'], ['requirements', 'Completed intake and requirements']],
+  site_selection: [['market_survey', 'Market survey and alternatives']],
+  negotiation: [['loi_submission', 'RFP / LOI versions and submission'], ['loi_grid', 'Live terms comparison and counters'],
+    ['business_terms', 'Agreed business terms']],
+  legal: [['contract_draft', 'Lease / PSA draft to attorney'], ['attorney_comments', 'Attorney review and comments']],
+  closing: [['executed_comp', 'Executed comp']],
+  closed: [['invoice_recorded', 'Invoice'], ['commission_received', 'Commission received']],
+};
+const exampleKnowledgeKey = 'doctorcre.fixture.knowledge';
+const fixtureConflict = () => Object.assign(new Error('Version conflict'), { status: 409 });
+function fixtureKnowledge(actor) {
+  const stored = JSON.parse(globalThis.sessionStorage?.getItem(exampleKnowledgeKey) ?? 'null');
+  let revisions = stored?.revisions ?? structuredClone([exampleRate, exampleWorkflow]);
+  const overrides = stored?.overrides ?? [];
+  const progress = stored?.progress ?? {};
+  const save = () => globalThis.sessionStorage?.setItem(exampleKnowledgeKey, JSON.stringify({ revisions, overrides, progress }));
+  const visible = (row) => !row.private || row.changed_by === actor;
+  const exact = (id, version) => revisions.find((row) => row.item_id === id && row.version === version && visible(row));
+  const latest = (id) => Math.max(...revisions.filter((row) => row.item_id === id).map((row) => row.version));
+  const decisions = {
+    submit: ['draft', 'proposed'], reference: ['draft', 'reference'], approve: ['proposed', 'approved'],
+    decline: ['proposed', 'declined'], retire: ['proposed', 'retired'],
+  };
+  return {
+    async getFixtureClientDeals(client) {
+      return exampleDeals.filter(({ client_id }) => client_id === client).map((deal) => ({
+        ...deal, client_name: 'Example client', phase: 'research', phase_label: 'Research',
+        owner: 'joe', open: true, closed_on: null, vendors: [], introductions: [],
+      }));
+    },
+    fixtureWorkflowDeal(dealId) {
+      const deal = exampleDeals.find(({ id }) => id === dealId);
+      if (!deal) return null;
+      const fallback = dealId === exampleId(105);
+      const workflow = revisions.find((row) => row.item_id === EXAMPLE_WORKFLOW && row.current);
+      if (!workflow) return null;
+      const progressOf = (key) => progress[`${dealId}:${key}`] ?? {};
+      const placement = workflow.steps.filter((step) => step.common ||
+        workflow.scopes.some((scope) => scope.todo_key === step.todo_key && scope.client_party_id === deal.client_id));
+      const phases = Object.entries(demoPhaseLabels).map(([id, label]) => ({
+        id, label, items: fallback ? (fallbackTodos[id] ?? []).map(([key, title]) => ({
+          id: key, label: title, status: 'not_recorded', due_on: null, evidence_ref: null, finished_on: null,
+          owner: 'joe', document_type: null, source: { record_verb: 'record-deal-document' },
+        })) : placement.filter(({ phase }) => phase === id).map((step) => {
+          const recorded = progressOf(step.todo_key);
+          const guidance = step.todo_key === exampleGuidance.todo_key ? [{
+            ...exampleGuidance, override: overrides.find((row) => row.deal_id === dealId) ??
+              overrides.find((row) => row.client_party_id === deal.client_id) ?? null,
+          }] : [];
+          return { id: step.todo_key, label: step.label, due_on: null,
+            status: recorded.finished_on ? 'complete' : recorded.skip_reason ? 'skipped' : 'not_recorded',
+            finished_on: recorded.finished_on ?? null, skip_reason: recorded.skip_reason ?? null, settled: Boolean(recorded.finished_on || recorded.skip_reason),
+            evidence_ref: recorded.finished_on ? 'Partner checked' : null, owner: 'joe', document_type: null,
+            source: { record_verb: 'complete-deal-todo' }, completion_mode: 'partner_checked',
+            position: step.position, notes: step.notes ?? null, guidance };
+        }),
+      }));
+      const head = { id: workflow.item_id, version: workflow.version, state: 'current' };
+      const rows = phases.flatMap((phase) => phase.items.map((todo) => ({
+        kind: 'todo', id: todo.id, label: todo.label, phase: phase.id, typical_days: null,
+        ...(todo.finished_on ? { state: 'finished', from_on: null, to_on: todo.finished_on } :
+          todo.skip_reason ? { state: 'skipped', skip_reason: todo.skip_reason } : { state: 'undated' }),
+      })));
+      return { deal: { ...deal, client_name: 'Example client', phase: 'Research', owner: 'joe', kind: 'lease',
+        type: 'Lease', market: 'Example market', operating_state: 'active', seen: 1 },
+        next_deal_saves: true, email_follow_ups: [], next_actions: [], critical_dates: [], thread: [], history: [],
+        activities: [], documents: [], participants: [], premises: [], negotiation_rounds: [],
+        checklist: { schema_version: 'deal-checklist.v1', template_state: fallback ? 'deal_type_unknown' : 'current',
+          deal_type: fallback ? null : 'lease', sources: [], observed_on: businessDay(), phases, due_items: [],
+          ...(!fallback && { workflow: { ...head, selector: 'standard', notes: workflow.notes, sources: workflow.sources },
+            reference_guidance: [] }) },
+        plan: { ...(!fallback && { workflow: head }), phases: phases.filter((phase) => phase.id !== 'invoice').map(({ id }) =>
+          ({ phase: id, from_on: null, to_on: null, expected_from_on: null, expected_to_on: null })),
+          rows, arrows: [], expected_signing_on: null, stale: null, own_dates: {}, base_version: 1 },
+      };
+    },
+    async saveWorkflowTodo(deal, todo, action, args) {
+      const key = `${deal}:${todo}`;
+      if (action === 'reopen') delete progress[key];
+      else if (action === 'skip') progress[key] = { ...progress[key], skip_reason: args.reason };
+      else progress[key] = { ...progress[key], finished_on: businessDay() };
+      save();
+      return { deal_id: deal, todo_key: todo, ...(action === 'complete' && { completion_id: uuidv4() }) };
+    },
+    async saveWorkflowOverride({ deal_id, client_party_id, amount, upper_amount, reason }) {
+      if (overrides.some((row) => deal_id ? row.deal_id === deal_id : row.client_party_id === client_party_id)) throw fixtureConflict();
+      overrides.push({ deal_id, client_party_id, amount: String(amount), upper_amount: upper_amount == null ? null : String(upper_amount), reason,
+        target: deal_id ? 'deal' : 'client' });
+      save();
+      return { override_id: uuidv4() };
+    },
+    async listKnowledge(filters = {}) {
+      const { topic, source_id, workflow_id, deal_kind, practice_type, practice_stage, kind, status } = filters;
+      return { revisions: structuredClone(revisions.filter((row) => visible(row) &&
+        (!kind || row.kind === kind) && (!status || row.status === status) &&
+        (!topic || row.topics.some((entry) => entry.topic === topic)) &&
+        (!source_id || row.sources.some((source) => source.id === source_id)) &&
+        (!(workflow_id || deal_kind || practice_type || practice_stage) || row.scopes.some((scope) =>
+          (!workflow_id || scope.workflow_id === workflow_id) && (!deal_kind || scope.deal_kind === deal_kind) &&
+          (!practice_type || scope.practice_type === practice_type) && (!practice_stage || scope.practice_stage === practice_stage))))
+        .sort((a, b) => a.title.localeCompare(b.title) || a.item_id.localeCompare(b.item_id) || b.version - a.version)) };
+    },
+    async getKnowledge(id, version) {
+      const revision = exact(id, version);
+      if (!revision) throw Object.assign(new Error('Revision unavailable'), { status: 404 });
+      return { revision: structuredClone(revision) };
+    },
+    async getStaleKnowledge() {
+      return { revisions: structuredClone(revisions.filter((row) => visible(row) && row.current && row.stale_reasons.length)), town_confirmations: [] };
+    },
+    async decideKnowledge(item, version, { decision, effective_on, last_checked_on }) {
+      const row = exact(item, version);
+      const [from, to] = decisions[decision];
+      if (!row || row.version !== latest(item) || row.status !== from) throw fixtureConflict();
+      row.status = to;
+      if (to === 'approved' || to === 'retired') {
+        revisions.filter((candidate) => candidate.item_id === item).forEach((candidate) => { candidate.current = false; });
+        Object.assign(row, { effective_on, last_checked_on, approved_by: actor,
+          approved_at: '2026-11-21T15:00:00Z', current: to === 'approved' });
+      }
+      save();
+      return { item_id: item, version, status: to };
+    },
+    async saveKnowledgeDraft(item, { kind, version, revision, sources, scopes, topics, steps }) {
+      const previous = item && exact(item, version);
+      if (item && (!previous || version !== latest(item))) throw fixtureConflict();
+      const next = { ...exampleRate, notes: null, measure: null, unit: null, age_band: null, vendor_party_id: null,
+        loan_program: null, expires_on: null, kind: previous ? previous.kind : kind, ...revision,
+        item_id: item || uuidv4(), version: previous ? version + 1 : 1,
+        amount: revision.amount == null ? null : String(revision.amount),
+        upper_amount: revision.upper_amount == null ? null : String(revision.upper_amount),
+        denominator: revision.denominator == null ? null : String(revision.denominator),
+        status: 'draft', current: false, changed_by: actor,
+        private: previous?.private ?? false,
+        sources: sources.map((source) => ({ id: uuidv4(), locator: null, observed_on: null, document_id: null,
+          activity_id: null, deal_id: null, ...source })),
+        scopes: scopes.map((scope) => ({ id: uuidv4(), deal_kind: null, practice_type: null, practice_stage: null,
+          market_id: null, market_city: null, client_party_id: null, deal_id: null, workflow_id: null, todo_key: null, ...scope })),
+        topics: topics.map((topic) => ({ topic })),
+        ...(steps && { steps }),
+      };
+      revisions = [...revisions, next];
+      save();
+      return { item_id: next.item_id, version: next.version };
+    },
+    async getFixtureLoanPrograms(vendor) {
+      if (vendor !== EXAMPLE_LENDER) return null;
+      return {
+        deals_chosen: 3, deals_closed: 2,
+        programs: exampleTerms.map((loan_program) => ({ loan_program,
+          terms: revisions.filter((row) => row.current && row.vendor_party_id === vendor && row.loan_program === loan_program)
+            .map(({ item_id, version, title, measure, unit, amount, upper_amount, effective_on, last_checked_on, expires_on, sources }) =>
+              ({ item_id, version, title, measure, unit, amount, upper_amount, effective_on, last_checked_on, expires_on, sources })),
+        })),
+      };
+    },
+  };
+}
+
 const IDEM_TTL_MS = 60 * 60 * 1000;
 const PORTAL_ORIGIN = 'https://share.doctorcre.com';
 /** The cells patch-deal-field bases on; mirrors the record layer's DEAL_ROOM_FIELDS. */
@@ -1194,6 +1398,7 @@ export async function createFixtureClient(opts = {}) {
   const emailSeedDeals = [...deals.values()].map(({ id, phase }) => ({ id, phase }));
   const askRequests = new Map();
   const client = {
+    ...fixtureKnowledge(selfActor),
     ...invoices,
     async getRelationshipNetwork() { return relationshipNetworkFixture(); },
     mode: /** @type {const} */ ('fixture'),
@@ -1271,6 +1476,8 @@ export async function createFixtureClient(opts = {}) {
     async listDealDocuments(args) { return (await dealDocumentsFixture()).listDealDocuments(args); },
 
     async getDeal(dealId) {
+      const workflow = client.fixtureWorkflowDeal(dealId);
+      if (workflow) return workflow;
       const deal = { ...getDealOrThrow(dealId) };
       const thread = (threads.get(dealId) || [])
         .slice()

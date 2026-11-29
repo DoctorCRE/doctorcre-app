@@ -41,6 +41,7 @@ export interface CardSectionProps<T> {
   load: (signal: AbortSignal) => Promise<T>;
   // The opened view paints here, and the table beside it steps aside while it has content.
   stage: HTMLElement;
+  openWorkflow?: (deal: string, opener: HTMLElement) => void;
   // Present when the partner can change who is on a deal; without it the vendor boxes are labels.
   doors?: VendorDoors | null;
 }
@@ -406,7 +407,7 @@ function withRoles(link: VendorLink, roles: Role[]): Pick<LinkValue, "party"> {
   };
 }
 
-function ClientDeals({ subject: client, load, stage, doors = null }: CardSectionProps<ClientDeal[]>) {
+function ClientDeals({ subject: client, load, stage, doors = null, openWorkflow }: CardSectionProps<ClientDeal[]>) {
   const { read, deals, reload, check, write, links } = useDealLinks(load);
   const [targets, setTargets] = useState(new Map<string, { node: HTMLElement; expanded: boolean }[]>());
   const registerNotice = useCallback((deal: string, vendor: string, node: HTMLElement) => {
@@ -562,6 +563,15 @@ function ClientDeals({ subject: client, load, stage, doors = null }: CardSection
           </header>
           {opened !== deal.id && noticesFor(deal)}
           <DealDiagram client={client} deal={deal} menu={menuFor(deal)} />
+          {openWorkflow && (
+            <button
+              className="btn workflow-touch"
+              type="button"
+              onClick={(event) => openWorkflow(deal.id, event.currentTarget)}
+            >
+              Client workflow
+            </button>
+          )}
           {doors && <AddVendor deal={deal} doors={doors} actions={actionsFor(deal, doors)} />}
         </article>
       ))}

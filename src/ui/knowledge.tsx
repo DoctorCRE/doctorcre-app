@@ -1,0 +1,721 @@
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  type KnowledgeSource,
+  KnowledgeSources,
+  type KnowledgeValue,
+  knowledgeDate,
+  knowledgeSaveError,
+  shownValue,
+  words,
+} from "./knowledge-values.tsx";
+
+const filterFields = {
+  topic: "Topic",
+  kind: "Kind",
+  status: "Status",
+  workflow_id: "Workflow",
+  source_id: "Source",
+  deal_kind: "Deal kind",
+  practice_type: "Practice type",
+  practice_stage: "Practice stage",
+};
+const revisionFields = [
+  ["title", "Title"],
+  ["notes", "Notes"],
+  ["measure", "Measure"],
+  ["unit", "Unit"],
+  ["amount", "Amount"],
+  ["upper_amount", "Upper amount"],
+  ["denominator", "Denominator"],
+  ["denominator_unit", "Denominator unit"],
+  ["age_band", "Age band"],
+  ["vendor_party_id", "Vendor"],
+  ["loan_program", "Loan program"],
+  ["expires_on", "Expires on"],
+] as const;
+const numericFields = new Set<string>(["amount", "upper_amount", "denominator"]);
+const sourceFields = {
+  locator: "Source name or link",
+  observed_on: "Observed on",
+  document_id: "Document",
+  activity_id: "Activity",
+  deal_id: "Source deal",
+};
+const scopeFields = {
+  deal_kind: "Deal kind",
+  practice_type: "Practice type",
+  practice_stage: "Practice stage",
+  market_id: "Market",
+  market_city: "Town",
+  client_party_id: "Client",
+  deal_id: "Deal",
+  workflow_id: "Workflow",
+  todo_key: "To-do",
+};
+function filterChoices(revisions: Revision[]) {
+  return {
+    source_id: new Map(
+      revisions.flatMap((revision) =>
+        revision.sources.map((source) => [
+          source.id,
+          source.locator ||
+            `${revision.title} · ${source.document_id ? "Filed document" : source.deal_id ? "Source deal" : "Recorded activity"}`,
+        ]),
+      ),
+    ),
+    workflow_id: new Map(
+      revisions
+        .filter((revision) => revision.kind === "workflow")
+        .map((revision) => [revision.item_id, revision.title]),
+    ),
+  };
+}
+
+const dated = new Set<string>(["approve", "retire"]);
+const staleLabels: Record<string, string> = {
+  check_due: "Review due",
+  expired: "Expired",
+  town_retired: "Town retired",
+  deal_scope_changed: "Deal changes affected where this applies",
+  geography_changed: "Geography changed",
+};
+
+type RevisionKey = { item_id: string; version: number };
+type Revision = RevisionKey &
+  KnowledgeValue &
+  Partial<
+    Record<Exclude<(typeof revisionFields)[number][0], "amount" | "upper_amount" | "denominator">, string | null>
+  > & {
+    title: string;
+    kind: string;
+    status: string;
+    current: boolean;
+    changed_by: "joe" | "dell" | null;
+    approved_by: "joe" | "dell" | null;
+    changed_by_job: string | null;
+    changed_at: string;
+    approved_at: string | null;
+    private: boolean;
+    due_on: string | null;
+    stale_reasons: string[];
+    topics: { topic: string }[];
+    sources: KnowledgeSource[];
+    scopes: (Record<string, string | null | undefined> & { id: string })[];
+    steps?: {
+      todo_key: string;
+      phase: string;
+      position: number;
+      label: string;
+      common: boolean;
+      notes?: string | null;
+    }[];
+  };
+type Town = {
+  property_id: string;
+  market_id: string;
+  city: string;
+  source_locator: string;
+  due_on: string;
+  stale_reasons: string[];
+};
+type List = { revisions: Revision[]; town_confirmations?: Town[] };
+type Client = {
+  listKnowledge: (filters: Record<string, string>) => Promise<List>;
+  getKnowledge: (itemId: string, version: number) => Promise<{ revision: Revision }>;
+  getStaleKnowledge: () => Promise<List>;
+  decideKnowledge: (itemId: string, version: number, args: object) => Promise<unknown>;
+  saveKnowledgeDraft: (itemId: string, args: object) => Promise<RevisionKey>;
+};
+const partnerName = (slug: "joe" | "dell") => (slug === "joe" ? "Joe" : "Dell");
+type Read<T> = { state: "loading" | "failed" } | { state: "ready"; data: T };
+type Decision = "submit" | "reference" | "approve" | "decline" | "retire";
+const statusOf = (revision: Revision) => (revision.current ? "Current" : words(revision.status));
+const revisionLabel = (revision: Revision) => `Version ${revision.version} · ${statusOf(revision)}`;
+const actions = (status: string, kind: string): Decision[] =>
+  status === "draft"
+    ? kind === "lesson"
+      ? ["submit", "reference"]
+      : ["submit"]
+    : status === "proposed"
+      ? ["approve", "decline", "retire"]
+      : [];
+const decisionLabels = {
+  approve: "Approve",
+  decline: "Decline",
+  retire: "Retire",
+  submit: "Submit for approval",
+  reference: "Keep as reference",
+};
+const savedLabels = {
+  approve: "Approved.",
+  decline: "Declined.",
+  retire: "Retired.",
+  submit: "Submitted for approval.",
+  reference: "Kept as reference.",
+};
+
+const formStrings = (data: FormData, fields: string[], prefix = "") =>
+  Object.fromEntries(
+    fields.flatMap((key) => {
+      const value = String(data.get(prefix + key) ?? "").trim();
+      return value ? [[key, value]] : [];
+    }),
+  );
+
+function EditRows({
+  label,
+  fields,
+  rows,
+  name,
+}: {
+  label: string;
+  fields: Record<string, string>;
+  rows: Record<string, string | null | undefined>[];
+  name: string;
+}) {
+  const [keys, setKeys] = useState(() => rows.map((_, i) => i));
+  const next = useRef(rows.length);
+  return (
+    <details>
+      <summary>{label}</summary>
+      {keys.map((key) => (
+        <fieldset className="knowledge-form" key={key}>
+          <legend>
+            {label} {keys.indexOf(key) + 1}
+          </legend>
+          <input type="hidden" name={name} value={key} />
+          {Object.entries(fields).map(([field, label]) => (
+            <label key={field}>
+              {label}
+              <input
+                name={`${name}:${key}:${field}`}
+                type={field === "observed_on" ? "date" : "text"}
+                defaultValue={rows[key]?.[field] ?? ""}
+              />
+            </label>
+          ))}
+          <button className="btn" type="button" onClick={() => setKeys(keys.filter((row) => row !== key))}>
+            Remove
+          </button>
+        </fieldset>
+      ))}
+      <button
+        className="btn"
+        type="button"
+        onClick={() => {
+          const index = next.current++;
+          setKeys([...keys, index]);
+        }}
+      >
+        Add {name}
+      </button>
+    </details>
+  );
+}
+
+function DraftEditor({
+  revision,
+  save,
+  cancel,
+  busy,
+}: {
+  revision: Revision;
+  save: (args: object) => void;
+  cancel: () => void;
+  busy: boolean;
+}) {
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        const values = Object.entries(
+          formStrings(
+            data,
+            revisionFields.map(([key]) => key),
+          ),
+        ).map(([key, value]) => [key, numericFields.has(key) ? Number(value) : value]);
+        const rowsFor = (name: string, fields: object) =>
+          data.getAll(name).map((id) => formStrings(data, Object.keys(fields), `${name}:${id}:`));
+        save({
+          version: revision.version,
+          revision: Object.fromEntries(values),
+          sources: rowsFor("source", sourceFields),
+          scopes: rowsFor("scope", scopeFields),
+          topics: String(data.get("topics") ?? "")
+            .split(",")
+            .map((topic) => topic.trim())
+            .filter(Boolean),
+          ...(revision.steps && { steps: revision.steps }),
+        });
+      }}
+    >
+      <fieldset disabled={busy}>
+        <legend>Edit draft</legend>
+        <div className="knowledge-form">
+          {revisionFields
+            .filter(([key]) => !["vendor_party_id", "loan_program"].includes(key) || revision.kind === "lender_term")
+            .map(([key, label]) => {
+              const value = revision[key] ?? "";
+              return (
+                <label key={key} htmlFor={`edit-${key}`} className={key === "notes" ? "wide" : undefined}>
+                  {label}
+                  {key === "notes" ? (
+                    <textarea id={`edit-${key}`} name={key} defaultValue={value} />
+                  ) : (
+                    <input
+                      id={`edit-${key}`}
+                      name={key}
+                      defaultValue={value}
+                      required={key === "title"}
+                      type={key === "expires_on" ? "date" : numericFields.has(key) ? "number" : "text"}
+                      step={numericFields.has(key) ? "any" : undefined}
+                    />
+                  )}
+                </label>
+              );
+            })}
+          <label className="wide">
+            Topics (separated by commas)
+            <input name="topics" defaultValue={revision.topics.map(({ topic }) => topic).join(", ")} />
+          </label>
+        </div>
+        <EditRows label="Sources" fields={sourceFields} rows={revision.sources} name="source" />
+        <EditRows label="Where it applies" fields={scopeFields} rows={revision.scopes} name="scope" />
+        <div className="knowledge-actions">
+          <button className="btn btn-primary" type="submit">
+            Save draft
+          </button>
+          <button className="btn" type="button" onClick={cancel}>
+            Cancel
+          </button>
+        </div>
+      </fieldset>
+    </form>
+  );
+}
+
+function RevisionView({ revision }: { revision: Revision }) {
+  const data: [string, string | null | undefined][] = [
+    ["Effective on", revision.effective_on],
+    ["Last checked on", revision.last_checked_on],
+    ["Expires on", revision.expires_on],
+    ["Review due", revision.due_on],
+  ];
+  const dates = data.filter(([, date]) => date);
+  const amount = shownValue(revision);
+  return (
+    <>
+      <p>
+        {revisionLabel(revision)}
+        {revision.private && " · Private"}
+      </p>
+      {revision.notes && <p>{revision.notes}</p>}
+      {(revision.measure || amount) && <p>{[words(revision.measure), amount].filter(Boolean).join(" · ")}</p>}
+      {dates.length > 0 && (
+        <dl>
+          {dates.map(([label, date]) => (
+            <DateFact key={label} label={label} date={date} />
+          ))}
+        </dl>
+      )}
+      {revision.changed_by && (
+        <p>
+          Changed by {partnerName(revision.changed_by)} · {knowledgeDate(revision.changed_at)}
+        </p>
+      )}
+      {revision.changed_by_job && (
+        <p>
+          Changed by {words(revision.changed_by_job)} · {knowledgeDate(revision.changed_at)}
+        </p>
+      )}
+      {revision.approved_by && (
+        <p>
+          Approved by {partnerName(revision.approved_by)} · {knowledgeDate(revision.approved_at)}
+        </p>
+      )}
+      {revision.topics.length > 0 && <p>Topics · {revision.topics.map(({ topic }) => words(topic)).join(", ")}</p>}
+      <KnowledgeSources sources={revision.sources} />
+      {revision.steps && revision.steps.length > 0 && (
+        <section aria-label="Workflow to-dos">
+          <h3>Workflow to-dos</h3>
+          <ol>
+            {revision.steps.map((step) => (
+              <li key={step.todo_key}>
+                <strong>{step.label}</strong> · {words(step.phase)} · {step.common ? "Common" : "When it applies"}
+                {step.notes && <p>{step.notes}</p>}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+      {revision.scopes.length > 0 && (
+        <section aria-label="Where it applies">
+          <h3>Where it applies</h3>
+          <ul>
+            {revision.scopes.map((scope) => (
+              <li key={scope.id}>
+                {Object.entries(scopeFields)
+                  .flatMap(([key, label]) => {
+                    const value = scope[key];
+                    return value ? [`${label} · ${words(value)}`] : [];
+                  })
+                  .join(", ")}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {revision.loan_program && revision.vendor_party_id && (
+        <p>
+          {revision.loan_program} ·{" "}
+          <a href={`/vendors?all=true&record=${encodeURIComponent(revision.vendor_party_id)}`}>Open vendor</a>
+        </p>
+      )}
+    </>
+  );
+}
+
+function DateFact({ label, date }: { label: string | null | undefined; date: string | null | undefined }) {
+  return (
+    <>
+      <dt>{label}</dt>
+      <dd>{knowledgeDate(date)}</dd>
+    </>
+  );
+}
+
+function Knowledge({ client, today }: { client: Client; today: string }) {
+  const params = new URLSearchParams(location.search);
+  const itemId = params.get("item");
+  const version = Number(params.get("version"));
+  const [catalog, setCatalog] = useState<Revision[]>([]);
+  const [filters, setFilters] = useState<Record<string, string>>({});
+  const [stale, setStale] = useState(false);
+  const [filtering, setFiltering] = useState(false);
+  const [list, setList] = useState<Read<List>>({ state: "loading" });
+  const [selected, setSelected] = useState<RevisionKey | null>(
+    itemId && version > 0 ? { item_id: itemId, version } : null,
+  );
+  const [detail, setDetail] = useState<Read<Revision>>({ state: "loading" });
+  const [editing, setEditing] = useState(params.get("edit") === "1");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [expired, setExpired] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const returnFocus = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const end = () => setExpired(true);
+    window.addEventListener("doctorcre-session-invalidated", end);
+    return () => window.removeEventListener("doctorcre-session-invalidated", end);
+  }, []);
+
+  useEffect(() => {
+    if (selected || expired) return;
+    let active = true;
+    setList({ state: "loading" });
+    void (stale ? client.getStaleKnowledge() : client.listKnowledge(filters)).then(
+      (data) => {
+        if (!active) return;
+        if (!Array.isArray(data?.revisions)) return setList({ state: "failed" });
+        if (!stale && !Object.keys(filters).length) setCatalog(data.revisions);
+        setList({ state: "ready", data });
+      },
+      () => {
+        if (active) setList({ state: "failed" });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client, filters, stale, selected, expired]);
+
+  useEffect(() => {
+    if (!selected || expired) return;
+    let active = true;
+    setDetail({ state: "loading" });
+    void client.getKnowledge(selected.item_id, selected.version).then(
+      ({ revision }) => {
+        if (active)
+          setDetail(
+            revision?.item_id === selected.item_id &&
+              revision.version === selected.version &&
+              Array.isArray(revision.sources) &&
+              Array.isArray(revision.topics) &&
+              Array.isArray(revision.scopes)
+              ? { state: "ready", data: revision }
+              : { state: "failed" },
+          );
+      },
+      () => {
+        if (active) setDetail({ state: "failed" });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client, selected, expired]);
+
+  useEffect(() => {
+    if (selected && detail.state === "ready") heading.current?.focus();
+    if (!selected && list.state === "ready") returnFocus.current?.focus();
+  }, [selected, detail.state, list.state]);
+
+  const update = () => (selected ? setSelected({ ...selected }) : setFilters({ ...filters }));
+  const open = (key: RevisionKey | null) => {
+    setEditing(false);
+    setMessage("");
+    setDetail({ state: "loading" });
+    setSelected(key);
+    const address = new URL(location.href);
+    for (const field of ["item", "version", "edit"]) address.searchParams.delete(field);
+    if (key) {
+      address.searchParams.set("item", key.item_id);
+      address.searchParams.set("version", String(key.version));
+    }
+    history.replaceState(history.state, "", address);
+  };
+
+  async function submit(operation: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      await operation();
+    } catch (error) {
+      setMessage(knowledgeSaveError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (expired)
+    return (
+      <p role="status">
+        Your session ended. <a href="/auth/login">Sign in again</a>
+      </p>
+    );
+  if (selected) {
+    const revision = detail.state === "ready" ? detail.data : null;
+    const buttons = revision ? actions(revision.status, revision.kind) : [];
+    const canEdit = revision?.status === "draft" || (revision?.current && revision.kind === "lender_term");
+    function decide(event: FormEvent<HTMLFormElement>) {
+      event.preventDefault();
+      const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null;
+      if (!revision || !(submitter instanceof HTMLButtonElement)) return;
+      const decision = buttons.find((action) => action === submitter.value);
+      if (!decision) return;
+      const dates = dated.has(decision)
+        ? formStrings(new FormData(event.currentTarget), ["effective_on", "last_checked_on"])
+        : {};
+      void submit(async () => {
+        await client.decideKnowledge(revision.item_id, revision.version, { decision, ...dates });
+        setMessage(savedLabels[decision]);
+        update();
+      });
+    }
+    return (
+      <div className="knowledge-detail">
+        <button className="btn" type="button" disabled={busy} onClick={() => open(null)}>
+          Back to Knowledge
+        </button>
+        {detail.state === "loading" && <p role="status">Opening revision…</p>}
+        {detail.state === "failed" && (
+          <p role="status">
+            This revision is unavailable.{" "}
+            <button className="btn" type="button" onClick={update}>
+              Try again
+            </button>
+          </p>
+        )}
+        {revision && (
+          <>
+            <h2 ref={heading} tabIndex={-1}>
+              {revision.title}
+            </h2>
+            <RevisionView revision={revision} />
+            {editing && canEdit ? (
+              <DraftEditor
+                key={revision.version}
+                revision={revision}
+                busy={busy}
+                cancel={() => setEditing(false)}
+                save={(args) =>
+                  void submit(async () => {
+                    const next = await client.saveKnowledgeDraft(revision.item_id, args);
+                    open(next);
+                    setMessage("Draft saved.");
+                  })
+                }
+              />
+            ) : (
+              <>
+                {canEdit && (
+                  <button className="btn" type="button" disabled={busy} onClick={() => setEditing(true)}>
+                    {revision.status === "draft" ? "Edit draft" : "Propose term edit"}
+                  </button>
+                )}
+                {buttons.length > 0 && (
+                  <form className="knowledge-form" onSubmit={decide}>
+                    {buttons.some((action) => dated.has(action)) && (
+                      <>
+                        <label>
+                          Effective on
+                          <input name="effective_on" type="date" required defaultValue={today} disabled={busy} />
+                        </label>
+                        <label>
+                          Last checked on
+                          <input name="last_checked_on" type="date" required defaultValue={today} disabled={busy} />
+                        </label>
+                      </>
+                    )}
+                    <div className="knowledge-actions">
+                      {buttons.map((action) => (
+                        <button
+                          className={action === "approve" || action === "submit" ? "btn btn-primary" : "btn"}
+                          key={action}
+                          type="submit"
+                          value={action}
+                          disabled={busy}
+                          formNoValidate={!dated.has(action)}
+                        >
+                          {decisionLabels[action]}
+                        </button>
+                      ))}
+                    </div>
+                  </form>
+                )}
+              </>
+            )}
+          </>
+        )}
+        {message && <p role="status">{message}</p>}
+      </div>
+    );
+  }
+  const rows = list.state === "ready" ? list.data.revisions : [];
+  const towns = list.state === "ready" ? (list.data.town_confirmations ?? []) : [];
+  const choices = filtering ? filterChoices(catalog) : null;
+  return (
+    <>
+      <div className="knowledge-toolbar">
+        <button className="btn" type="button" aria-pressed={!stale} onClick={() => setStale(false)}>
+          All revisions
+        </button>
+        <button
+          className="btn"
+          type="button"
+          aria-pressed={stale}
+          onClick={() => {
+            setStale(true);
+            setFiltering(false);
+          }}
+        >
+          Needs review
+        </button>
+        {!stale && (
+          <button
+            ref={returnFocus}
+            className="btn"
+            type="button"
+            aria-expanded={filtering}
+            onClick={() => setFiltering(!filtering)}
+          >
+            Filter
+          </button>
+        )}
+      </div>
+      {!stale && filtering && (
+        <form
+          className="knowledge-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setFilters(formStrings(new FormData(event.currentTarget), Object.keys(filterFields)));
+            setFiltering(false);
+          }}
+        >
+          {Object.entries(filterFields).map(([name, label]) => (
+            <label key={name} htmlFor={`filter-${name}`}>
+              {label}
+              {choices && (name === "workflow_id" || name === "source_id") ? (
+                <select id={`filter-${name}`} name={name} defaultValue={filters[name] ?? ""}>
+                  <option value="">Any</option>
+                  {[...choices[name]].map(([key, title]) => (
+                    <option key={key} value={key}>
+                      {title}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input id={`filter-${name}`} name={name} defaultValue={filters[name] ?? ""} />
+              )}
+            </label>
+          ))}
+          <div className="knowledge-actions">
+            <button className="btn btn-primary" type="submit">
+              Apply filters
+            </button>
+            <button
+              className="btn"
+              type="reset"
+              onClick={() => {
+                setFilters({});
+                setFiltering(false);
+              }}
+            >
+              Clear filters
+            </button>
+          </div>
+        </form>
+      )}
+      {list.state === "loading" && <p role="status">Reading Knowledge…</p>}
+      {list.state === "failed" && (
+        <p role="status">
+          Knowledge is unavailable.{" "}
+          <button className="btn" type="button" onClick={update}>
+            Try again
+          </button>
+        </p>
+      )}
+      {list.state === "ready" && !rows.length && !towns.length && (
+        <p>{stale ? "Nothing due for review." : "No matching revisions."}</p>
+      )}
+      <ul className="knowledge-list" aria-label="Revisions">
+        {rows.map((row) => (
+          <li key={`${row.item_id}:${row.version}`}>
+            <button type="button" onClick={() => open(row)}>
+              <strong>{row.title}</strong>
+              <span>{revisionLabel(row)}</span>
+            </button>
+            {stale && (
+              <p>
+                {row.stale_reasons.map((reason) => staleLabels[reason] ?? words(reason)).join(" · ")} ·{" "}
+                {knowledgeDate(row.due_on)}
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
+      {towns.length > 0 && (
+        <section>
+          <h2>Town confirmations</h2>
+          <ul>
+            {towns.map((town) => (
+              <li key={`${town.property_id}:${town.market_id}`}>
+                {town.city} · {town.source_locator} ·{" "}
+                {town.stale_reasons.map((reason) => staleLabels[reason] ?? words(reason)).join(" · ")} ·{" "}
+                {knowledgeDate(town.due_on)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
+  );
+}
+
+export function mountKnowledge(host: HTMLElement, client: Client, today: string) {
+  createRoot(host).render(<Knowledge client={client} today={today} />);
+}

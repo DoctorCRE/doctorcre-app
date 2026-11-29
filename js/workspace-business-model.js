@@ -588,8 +588,15 @@ export function validRecordPayload(payload, dataset, id = null, { people = false
   if (payload.partial && payload.partial.count > 1) return false;
   const record = payload.record;
   const withPeople = dataset === 'vendors' && people;
-  if (!extendedKeys(record, [...RECORD_KEYS[dataset], ...(withPeople ? ['people'] : [])], ["party_id", ...(dataset === "vendors" ? ["relationship", "loan_programs"] : ["deal_type", "last_deal_at", "active_deals", "record_links"])]) || typeof record.id !== "string" || !UUID.test(record.id)) return false;
+  if (!extendedKeys(record, [...RECORD_KEYS[dataset], ...(withPeople ? ['people'] : [])], ["party_id", ...(dataset === "vendors" ? ["relationship", "loan_programs", "loan_program_details"] : ["deal_type", "last_deal_at", "active_deals", "record_links", "practice_type", "practice_stage"])]) || typeof record.id !== "string" || !UUID.test(record.id)) return false;
   if (record.party_id !== undefined && (typeof record.party_id !== "string" || !UUID.test(record.party_id))) return false;
+  if ([record.practice_type, record.practice_stage].some(value => value != null && typeof value !== "string")) return false;
+  const programs = record.loan_program_details;
+  if (programs != null && (!Number.isSafeInteger(programs.deals_chosen) || !Number.isSafeInteger(programs.deals_closed) ||
+    !Array.isArray(programs.programs) || !programs.programs.every(program =>
+      typeof program?.loan_program === "string" && Array.isArray(program.terms) && program.terms.every(term =>
+        typeof term?.title === "string" && typeof term.item_id === "string" && Number.isInteger(term.version) && Array.isArray(term.sources) &&
+        term.sources.every(source => source && (source.locator == null || typeof source.locator === "string")))))) return false;
   if (!activeDealsValid(record.active_deals)) return false;
   if (withPeople && !peopleValid(record.people)) return false;
   if (typeof record.name !== "string" || !record.name) return false;
@@ -739,6 +746,7 @@ const CLIENT_SECTIONS = [
     ["recorded_etl_status", "ETL status"],
     ["recorded_client_type", "Client type", "recorded_client_type_label"],
     ["vertical", "Practice type"],
+    ["practice_stage", "Practice stage"],
     ["subtype", "Subtype"],
     ["specialty_type_label", "Specialty type"],
     ["deal_type_label", "Deal type"],
@@ -824,6 +832,7 @@ const CONTACT_STATES = new Map([
 
 function clientField(key, value) {
   if (typeof value !== "string") return value;
+  if (key === "practice_stage") return value.replaceAll("_", " ").replace(/^./, letter => letter.toUpperCase());
   if (key === "acquisition_source") return HOW_FOUND.get(value.trim().toLowerCase()) ?? value;
   if (key === "acquisition_detail" && /^Existing active Salesforce opportunity imported; original acquisition source unavailable\.?$/i.test(value.trim()))
     return "Imported from Salesforce. Original source not recorded.";
@@ -843,7 +852,7 @@ export function recordSections(dataset, record) {
   const groups = dataset === "clients" ? CLIENT_SECTIONS : VENDOR_SECTIONS;
   return groups.map((group) => ({
     title: group.title,
-    fields: group.fields.map(([key, label, labelKey]) => {
+    fields: group.fields.filter(([key]) => key !== "practice_stage" || Object.hasOwn(record ?? {}, key)).map(([key, label, labelKey]) => {
       // A vendor's card says Contact status only when it is not Active, so it never reads "Active" beside its relationship.
       const value = key === "contact_state" && dataset === "vendors" && record?.[key] === "active" ? null
         : key === "contact_state" ? CONTACT_STATES.get(record?.[key]) ?? record?.[key]

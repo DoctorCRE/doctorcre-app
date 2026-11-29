@@ -1,0 +1,99 @@
+.knowledge {
+  padding-inline: var(--space-4, 16px);
+  padding-block-end: var(--space-6, 24px);
+}
+.knowledge :is(h1,h2,h3,p,ul,dl),
+.workflow-card :is(h2,h3,p,ul,dl) { margin-block: 0 var(--space-2, 8px); }
+.knowledge-toolbar,.knowledge-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 8px);
+}
+.knowledge :is(button,input,select,textarea),
+.workflow-card :is(button,input,select,textarea) {
+  color: inherit;
+  font: inherit;
+  min-block-size: 32px;
+  max-inline-size: 100%;
+}
+.knowledge :is(input,select,textarea),.workflow-card :is(input,select,textarea) {
+  background: var(--surface-1);
+  border: 1px solid var(--hairline);
+  border-radius: 4px;
+  padding-inline: 8px;
+}
+.knowledge :is(button,a),.workflow-card :is(button,a),.loan-programs summary { overflow-wrap: anywhere; }
+.knowledge-list { padding: 0; list-style: none; }
+.knowledge-list li { border-block-end: 1px solid var(--hairline); }
+.knowledge-list button {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  align-items: center;
+  inline-size: 100%;
+  min-block-size: 36px;
+  padding: 4px 0;
+  border: 0;
+  text-align: start;
+  background: transparent;
+  cursor: pointer;
+}
+.knowledge-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%, 160px),1fr));
+  gap: 8px 16px;
+  margin-block: 8px 16px;
+}
+.knowledge-form label { display: grid; gap: 4px; min-inline-size: 0; }
+.knowledge-form .knowledge-actions,.knowledge-form .wide { grid-column: 1 / -1; }
+.knowledge-detail,.workflow-card { overflow-wrap: anywhere; }
+.knowledge-detail { max-inline-size: 720px; }
+.knowledge-detail dl,.workflow-card dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; }
+.knowledge-detail dd,.workflow-card dd { margin: 0; }
+.workflow-card {
+  inline-size: min(560px, calc(100% - 32px));
+  max-block-size: calc(100% - 32px);
+  overflow: auto;
+  padding: 16px;
+  color: var(--fg);
+  background: var(--ground);
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+}
+.workflow-card::backdrop { background: rgb(0 0 0 / 50%); }
+.workflow-card header { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
+.workflow-card article { border-block-start: 1px solid var(--hairline); padding-block: 8px; }
+.loan-programs ul { padding: 0; list-style: none; }
+.loan-programs li { padding-block: 4px; }
+.loan-programs summary { cursor: pointer; }
+@media (pointer: coarse) {
+  .knowledge :is(button,input,select,textarea),
+  .workflow-card :is(button,input,select,textarea),
+  .loan-programs summary,
+  .loan-programs a,
+  .knowledge-detail a { min-block-size: 44px; min-inline-size: 44px; }
+  .loan-programs :is(summary,a),.knowledge-detail a { align-content: center; }
+  .knowledge-detail a,.loan-programs a { display: inline-block; }
+}
+.workflow-open {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  border: 0;
+  padding: 4px 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.workflow-open span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workflow-open small { color: var(--fg-muted); }
+@media (pointer: coarse) {
+  .workflow-open,.workflow-touch,.workflow-card summary,.knowledge summary { min-block-size: 44px; min-inline-size: 44px; }
+  .workflow-card summary,.knowledge summary { align-content: center; }
+}

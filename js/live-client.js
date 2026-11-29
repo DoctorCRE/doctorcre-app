@@ -127,6 +127,15 @@ export function createLiveClient(opts = {}) {
     headers: { 'content-type': 'application/json', ...(csrf && { 'x-carr-csrf': csrf }) }, body: JSON.stringify(body),
   })), { timeoutMs: opts.writeTimeoutMs || 10_000 });
 
+  const knowledgeWrite = (path, args, accepts) =>
+    sessionCommands.send(path, args, async (body, binding) => {
+      const data = await engineSave(path, body, binding.slice(binding.indexOf(':') + 1));
+      if (!accepts(data)) throw new Error('Save receipt unavailable');
+      return { ok: true, data };
+    }).then(({ data }) => data);
+
+  const revisionPath = (item, version) => `/api/engine/knowledge/${encodeURIComponent(item)}/${version}`;
+
   async function rawRpc(verb, args = {}, signal, timeoutMs, headers) {
     const outcome = await requestMcp(verb, args, { signal, timeoutMs, headers });
     if (outcome.kind === 'authorization' || outcome.reason === 'http') {
@@ -472,6 +481,34 @@ export function createLiveClient(opts = {}) {
     async editEmailDraft(args) { return write('edit-email-draft', args); },
     async submitEmailDraft(args) { return write('submit-email-draft', args); },
     async dismissEmailProposal(args) { return write('dismiss-email-proposal', args); },
+
+    async listKnowledge(filters = {}) {
+      const query = new URLSearchParams(filters).toString();
+      return engineRead(`/api/engine/knowledge${query ? `?${query}` : ''}`);
+    },
+    async getKnowledge(item, version) { return engineRead(revisionPath(item, version)); },
+    async getStaleKnowledge() { return engineRead('/api/engine/knowledge/stale'); },
+    async decideKnowledge(item, version, args) {
+      return knowledgeWrite(`${revisionPath(item, version)}/decision`, args,
+        data => data?.item_id === item && data.version === version &&
+          data.status === { submit: 'proposed', approve: 'approved', decline: 'declined', retire: 'retired', reference: 'reference' }[args.decision]);
+    },
+    async saveKnowledgeDraft(item, args) {
+      const path = item ? `/api/engine/knowledge/${encodeURIComponent(item)}/revisions` : '/api/engine/knowledge/drafts';
+      return knowledgeWrite(path, args,
+        data => typeof data?.item_id === 'string' && (!item || data.item_id === item) && Number.isInteger(data.version));
+    },
+    async saveWorkflowTodo(deal, todo, action, args = {}) {
+      return knowledgeWrite(`/api/engine/deals/${encodeURIComponent(deal)}/workflow/todos/${encodeURIComponent(todo)}/${action}`, args,
+        data => data?.deal_id === deal && data.todo_key === todo);
+    },
+    async saveWorkflowOverride(args) {
+      return knowledgeWrite('/api/engine/knowledge/workflow-overrides', args, data => typeof data?.override_id === 'string');
+    },
+    async getMarketKnowledge(market, filters = {}) {
+      const query = new URLSearchParams(filters).toString();
+      return engineRead(`/api/engine/markets/${encodeURIComponent(market)}/knowledge${query ? `?${query}` : ''}`);
+    },
 
     async readDealCallOutcomes(dealId) {
       return engineRead(`/api/engine/deals/${encodeURIComponent(dealId)}/call-outcomes`);
