@@ -1,4 +1,3 @@
-// biome-ignore-all lint/suspicious/noArrayIndexKey: Answer blocks and their contents are ordered snapshots without row IDs.
 import { useEffect, useId, useState } from "react";
 import { z } from "zod";
 
@@ -75,12 +74,22 @@ export function mermaidDiagramRenderer(mermaid: Mermaid): DiagramRenderer {
   return async (id, source) => (await mermaid.render(id, source)).svg;
 }
 
+function keyed<T>(items: readonly T[], label: (item: T) => string) {
+  const counts = new Map<string, number>();
+  return items.map((item) => {
+    const value = label(item);
+    const occurrence = counts.get(value) ?? 0;
+    counts.set(value, occurrence + 1);
+    return { item, key: JSON.stringify([value, occurrence]) };
+  });
+}
+
 function SourceLinks({ sources }: { sources: Citation[] }) {
   if (sources.length === 0) return null;
   return (
     <ul aria-label="Sources">
-      {sources.map(({ label, href }, index) => (
-        <li key={index}>
+      {keyed(sources, (source) => JSON.stringify(source)).map(({ item: { label, href }, key }) => (
+        <li key={key}>
           <a href={href}>{label}</a>
         </li>
       ))}
@@ -177,18 +186,18 @@ function VisualBody({ block, render }: { block: DocVisual; render: DiagramRender
         <table>
           <thead>
             <tr>
-              {block.columns.map((column, index) => (
-                <th key={index} scope="col">
+              {keyed(block.columns, (column) => column).map(({ item: column, key }) => (
+                <th key={key} scope="col">
                   {column}
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {block.rows.map((row, index) => (
-              <tr key={index}>
-                {row.map(({ text, source }, cell) => (
-                  <td key={cell}>{source ? <a href={source.href}>{text}</a> : text}</td>
+            {keyed(block.rows, (row) => JSON.stringify(row)).map(({ item: row, key }) => (
+              <tr key={key}>
+                {keyed(row, (cell) => JSON.stringify(cell)).map(({ item: { text, source }, key }) => (
+                  <td key={key}>{source ? <a href={source.href}>{text}</a> : text}</td>
                 ))}
               </tr>
             ))}
@@ -200,8 +209,8 @@ function VisualBody({ block, render }: { block: DocVisual; render: DiagramRender
         <>
           <ChartMarks {...block} />
           <ol>
-            {block.points.map(({ label, value, sources }, index) => (
-              <li key={index}>
+            {keyed(block.points, (point) => JSON.stringify(point)).map(({ item: { label, value, sources }, key }) => (
+              <li key={key}>
                 <b>{label}</b>{" "}
                 {block.unit === "usd"
                   ? dollars.format(value)
@@ -225,11 +234,10 @@ export function DocVisuals({
   renderDiagram?: DiagramRenderer;
 }) {
   const id = useId();
-  return blocks.map((block, index) => (
-    <section key={index} aria-labelledby={`${id}-${index}`} style={{ minWidth: 0, maxWidth: "100%" }}>
+  return keyed(blocks, (block) => JSON.stringify(block)).map(({ item: block, key }, index) => (
+    <section key={key} aria-labelledby={`${id}-${index}`} style={{ minWidth: 0, maxWidth: "100%" }}>
       <h3 id={`${id}-${index}`}>{block.title}</h3>
-      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: A wide table must be scrollable with the keyboard. */}
-      <div tabIndex={0} style={{ overflow: "auto" }}>
+      <div style={{ overflow: "auto" }}>
         <VisualBody block={block} render={renderDiagram} />
       </div>
     </section>

@@ -135,6 +135,14 @@ for (const width of [390, 1440]) {
       assert.equal(await months.locator("polyline").count(), 1);
     }
 
+    await show([table, bar]);
+    await host.getByRole("region", { name: bar.title }).evaluate((element) => {
+      element.dataset.retained = "yes";
+    });
+    await show([bar, table]);
+    assert.equal(await host.getByRole("region", { name: bar.title }).getAttribute("data-retained"), "yes");
+    assert.equal(await host.locator("section > div[tabindex]").count(), 0);
+
     await show(diagrams);
     assert.deepEqual(
       await host.getByRole("heading").allTextContents(),
