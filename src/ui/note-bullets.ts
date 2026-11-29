@@ -1,4 +1,8 @@
-export function bindNoteBullets(note: HTMLTextAreaElement) {
+const boundNotes = new WeakSet<HTMLTextAreaElement>();
+
+export function bindNoteBullets(note: HTMLTextAreaElement | null) {
+  if (!note || boundNotes.has(note)) return;
+  boundNotes.add(note);
   note.addEventListener("keydown", (event) => {
     if (
       event.key !== "Enter" ||

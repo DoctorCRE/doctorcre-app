@@ -506,7 +506,10 @@ test("Deals List groups the same deals and remembers folds and columns", async (
 
 test("Deals List saves and restores named views per partner", async (t) => {
   let actor = "joe";
-  const [joeDeal, dellDeal] = [deals[0], { ...deals[3], owner: "dell", market: "Example Market" }];
+  const joeDeal = deals[0];
+  const source = deals[3];
+  assert.ok(joeDeal && source);
+  const dellDeal = { ...source, owner: "dell", market: "Example Market" };
   const { server, browser } = await listFixture(t, [joeDeal, dellDeal], () => actor);
   for (const width of [390, 1440]) {
     await t.test(`${width}px`, async (t) => {
@@ -532,6 +535,8 @@ test("Deals List saves and restores named views per partner", async (t) => {
         await dialog.getByRole("button", { name: "Close views" }).click();
       }
 
+      await owner.getByRole("button", { name: "Dell" }).click();
+      await save("Joe by phase");
       await owner.getByRole("button", { name: "Joe" }).click();
       await save("Joe by phase");
       await owner.getByRole("button", { name: "Dell" }).click();

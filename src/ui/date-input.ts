@@ -4,7 +4,7 @@ type DateInputOptions = Readonly<{
   label: string;
   value?: string | null;
   now?: Date;
-  allows?: (day: string) => boolean;
+  allows?: (day: string, now: Date) => boolean;
   picker?: boolean;
   onChange: (day: string | null | undefined) => void;
 }>;
@@ -14,8 +14,9 @@ const dateLabel = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone
 // A date is ready as YYYY-MM-DD, cleared as null, or blocked as undefined.
 export function mountDateInput(
   container: HTMLElement,
-  { label, value = null, now = new Date(), allows = () => true, picker = true, onChange }: DateInputOptions,
+  { label, value = null, now, allows = () => true, picker = true, onChange }: DateInputOptions,
 ) {
+  const instant = () => now ?? new Date();
   const doc = container.ownerDocument;
   const field = doc.createElement("input");
   field.type = "text";
@@ -36,7 +37,7 @@ export function mountDateInput(
   chips.setAttribute("aria-label", "Quick dates");
   const preview = doc.createElement("output");
 
-  function show(result: BusinessDateResult, notify = true) {
+  function show(result: BusinessDateResult, at: Date, notify = true) {
     let day: string | null | undefined;
     let message = "";
     switch (result.status) {
@@ -44,7 +45,7 @@ export function mountDateInput(
         day = null;
         break;
       case "ready":
-        if (allows(result.day)) day = result.day;
+        if (allows(result.day, at)) day = result.day;
         else message = "Choose a date within the allowed range.";
         break;
       case "ambiguous":
@@ -63,25 +64,50 @@ export function mountDateInput(
     if (notify) onChange(day);
   }
 
-  function select(day: string) {
-    field.value = day;
-    show(parseBusinessDate(day, now));
+  function read(notify = true, at = instant()) {
+    show(parseBusinessDate(field.value, at), at, notify);
   }
 
-  field.addEventListener("input", () => show(parseBusinessDate(field.value, now)));
-  calendar.addEventListener("input", () => select(calendar.value));
-  for (const { label, day } of businessDateChoices(now)) {
+  function select(day: string, at = instant()) {
+    field.value = day;
+    read(true, at);
+  }
+
+  const initial = instant();
+  const buttons = businessDateChoices(initial).map(({ label }, index) => {
     const chip = doc.createElement("button");
     chip.type = "button";
     chip.className = "btn btn-secondary";
     chip.textContent = label;
-    chip.disabled = !allows(day);
-    chip.addEventListener("click", () => select(day));
+    chip.addEventListener("click", () => {
+      const at = instant();
+      const choice = refresh(at)[index];
+      if (choice && allows(choice.day, at)) select(choice.day, at);
+    });
     chips.append(chip);
+    return chip;
+  });
+
+  function refresh(at: Date) {
+    const choices = businessDateChoices(at);
+    buttons.forEach((button, index) => {
+      const choice = choices[index];
+      button.disabled = !choice || !allows(choice.day, at);
+    });
+    return choices;
   }
+
+  field.addEventListener("input", () => read());
+  calendar.addEventListener("input", () => select(calendar.value));
+  const recheck = () => refresh(instant());
+  chips.addEventListener("focusin", recheck);
+  chips.addEventListener("pointerover", recheck);
+  typed.addEventListener("focusin", recheck);
+  picked.addEventListener("focusin", recheck);
+  refresh(initial);
 
   container.replaceChildren(chips, typed);
   if (picker) container.append(picked);
   container.append(preview);
-  show(parseBusinessDate(field.value, now), false);
+  read(false, initial);
 }

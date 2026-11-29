@@ -318,11 +318,11 @@ test("by touch, Snooze and Drop stay reachable without hovering", { timeout: 180
   }
 });
 
-test("Home previews a typed Snooze day before saving its 8 AM return", { timeout: 90_000 }, async (t) => {
+async function verifyTypedSnooze(t: TestContext, width: number) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const { page, region } = await openHome(browser, {
-    width: 390,
+    width,
     timezoneId: "Asia/Tokyo",
     time: "2027-03-14T05:59:59Z",
   });
@@ -402,4 +402,10 @@ test("Home previews a typed Snooze day before saving its 8 AM return", { timeout
   assert.equal(write.until, until);
   assert.equal(write.action, "snooze");
   assert.equal(write.item_id, reminder.item_id);
-});
+}
+
+for (const width of [390, 1440]) {
+  test(`Home previews a typed Snooze day and saves its 8 AM return at ${width}px`, { timeout: 90_000 }, (t) =>
+    verifyTypedSnooze(t, width),
+  );
+}

@@ -776,6 +776,29 @@ async function openLink(t: import("node:test").TestContext, save: Answer) {
   return { page, sent, dialog: page.getByRole("dialog", { name: "Link Demo Partner 01 to someone" }) };
 }
 
+for (const width of [390, 1440]) {
+  test(`Directory links save a typed Central date, not the entered words at ${width}px`, async (t) => {
+    const { page, sent } = await setup(
+      t,
+      `/vendors?all=true&record=${vendor}`,
+      (call) => search(call) ?? { status: 201, json: { link_id: added } },
+      { width, record: { party_id: self } },
+    );
+    const panel = page.locator("#recordPanel");
+    if (width === 390) await panel.getByRole("button", { name: "Record actions" }).click();
+    await panel.getByRole("button", { name: "Link to someone" }).click();
+    const dialog = page.getByRole("dialog", { name: "Link Demo Partner 01 to someone" });
+    await dialog.getByLabel("Find a person or company").fill("Avery");
+    await dialog.getByLabel("Avery Example · Demo City").check();
+    const date = dialog.getByLabel("Since", { exact: true });
+    assert.equal(await date.getAttribute("type"), "text", "the directory mounts the shared typed date");
+    await date.fill("Dec 4, 2026");
+    await dialog.getByRole("button", { name: "Save link" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(posts(sent)[0]?.body?.started_on, "2026-12-04");
+  });
+}
+
 test("Link never offers the record itself and asks who to link when nobody is picked", async (t) => {
   const { sent, dialog } = await openLink(t, { status: 201, json: {} });
   await dialog.getByLabel("Find a person or company").fill("Avery");
@@ -1154,3 +1177,35 @@ test("Link notes continue dash bullets with native undo and save pasted text as 
   assert.equal(link?.path, "/api/engine/party-links");
   assert.equal(link?.body?.note, expected);
 });
+
+for (const width of [390, 1440])
+  test(`Vendor directory notes keep bullets after saving and reopening at ${width}px`, async (t) => {
+    const fake = engine(vendorParty, "vendor", vendorProfile);
+    const { page } = await setup(t, `/vendors?all=true&record=${vendor}`, fake.answer, {
+      width,
+      record: () => ({ offers: fake.state.profile.offers }),
+    });
+    const panel = page.locator("#recordPanel");
+    const openEdit = async () => {
+      if (width === 390) await panel.getByRole("button", { name: "Record actions" }).click();
+      await panel.getByRole("button", { name: "Edit", exact: true }).click();
+    };
+    const dialog = page.getByRole("dialog", { name: "Edit Demo Partner 01" });
+    const note = dialog.getByLabel("What they offer");
+    await openEdit();
+    await note.fill("- Share rates");
+    await note.press("End");
+    await note.press("Enter");
+    assert.equal(await note.inputValue(), "- Share rates\n- ");
+    await page.keyboard.insertText("Keep <draft> private");
+    const saved = "- Share rates\n- Keep <draft> private";
+    await dialog.getByRole("button", { name: "Save changes" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.goto(new URL(`/vendors?all=true&record=${vendor}&mode=live`, page.url()).href);
+    const details = panel.locator('[data-details-key="offers"]');
+    await details.getByText("Details", { exact: true }).click();
+    assert.equal(await details.locator(".entry-detail").textContent(), saved);
+    assert.equal(await details.locator("draft").count(), 0);
+    await openEdit();
+    assert.equal(await note.inputValue(), saved);
+  });

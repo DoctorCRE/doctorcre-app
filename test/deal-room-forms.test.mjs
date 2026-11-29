@@ -45,6 +45,13 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) {
       assert.deepEqual(await page.locator('#dialogBody [name]').evaluateAll(nodes => nodes.map(node => node.name)), fields);
       await page.waitForFunction(() => document.querySelector('#dialogBody').contains(document.activeElement));
       assert.equal(await page.locator('#dialogForm').evaluate(form => form.checkValidity()), method === 'parkDealForm' || method === 'marketAgentForm' || method === 'accountOwnerForm' || method === 'nextStepForm');
+      if (method === 'parkDealForm') {
+        const note = page.getByLabel('Context (optional)');
+        await note.fill('- Call after the holidays');
+        await note.press('End');
+        await note.press('Enter');
+        assert.equal(await note.inputValue(), '- Call after the holidays\n- ', 'parking context continues dash bullets');
+      }
       if (method === 'showConflict') {
         assert.equal(await page.locator('[name=winner]:checked').count(), 0);
         assert.match(await page.locator('#dialogBody').textContent(), /Previously recorded value.*Dell: Flagged.*Your proposed value.*Joe: Not flagged/s);

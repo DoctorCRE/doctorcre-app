@@ -1,5 +1,6 @@
 import { mountDealRoomForm } from './ui-deal-room-forms.generated.js';
 import { mountDealDate } from './ui-deal-overview-side.generated.js';
+import { bindNoteBullets } from './ui-note-bullets.generated.js';
 import { nameMatchDetails } from './ui-name-match.generated.js';
 import { mountDealRoomBoard } from './ui-board.generated.js';
 import { mountDealRoomAgenda } from './ui-agenda.generated.js';
@@ -1090,6 +1091,7 @@ function openForm({ context='Deal Room', title, submit='Save', form, national, o
       : form;
     formView = null;
   } else formView = mountDealRoomForm($('#dialogBody'), form, national);
+  if (form?.kind === 'park') bindNoteBullets($('#parkingNote'));
   $('#formError').hidden = true;
   let draft = null;
   const stepDate = form?.kind === 'next-step' ? mountDealDate($('#stepDate'), 'When?', raw => {

@@ -1927,6 +1927,19 @@ function watchExpiry() {
   } });
 }
 
+async function savedPracticeTypes(owner) {
+  if (view.tiles.key === `clients:${owner}` && view.tiles.payload) return view.tiles.payload.practice_types;
+  try {
+    const response = await fetchRead(tilesRequestUrl({ ...defaultQuery("clients"), owner }), { headers: { accept: "application/json" }, cache: "no-store" });
+    if (response.status === 401) return expireNow();
+    const body = await response.json().catch(() => null);
+    if (!response.ok && isSessionExpiry(response.status, body?.error)) return expireNow();
+    return response.ok ? tilesFrom("clients", body)?.practice_types : null;
+  } catch {
+    return null;
+  }
+}
+
 function start() {
   if (!dom.list) return;
   if (!datasetForPath(window.location.pathname)) {
@@ -1962,7 +1975,8 @@ function start() {
       return (await privateSession().verify()).actor.slug;
     },
     capture: () => viewHref({ ...view.query, q: (dom.search?.value || "").trim().slice(0, MAX_QUERY_LENGTH), page: 1 }),
-    apply: saved => {
+    apply: async (saved, isCurrent) => {
+      const href = currentHref();
       const search = saved.split("?")[1] || "";
       const { query } = parseViewState(DATASET_ROUTE[view.dataset], search);
       let omitted = viewHref(query) !== saved;
@@ -1970,10 +1984,13 @@ function start() {
         query.category = "";
         omitted = true;
       }
-      const practiceTypes = view.tiles.key === `${view.dataset}:${query.owner}` && view.tiles.payload?.practice_types;
-      if (query.practice_type && practiceTypes && !practiceTypes.some(tile => tile.practice_type === query.practice_type)) {
-        query.practice_type = "";
-        omitted = true;
+      if (query.practice_type && view.dataset === "clients") {
+        const practiceTypes = await savedPracticeTypes(query.owner);
+        if (!isCurrent() || view.signedOut || currentHref() !== href) return false;
+        if (!practiceTypes?.some(tile => tile.practice_type.toLowerCase() === query.practice_type.toLowerCase())) {
+          query.practice_type = "";
+          omitted = true;
+        }
       }
       if (query.status && view.dataset === "clients" && !CLIENT_STATUS_CHIPS.some(chip => chip.status === query.status)) {
         query.status = "";

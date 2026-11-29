@@ -39,12 +39,11 @@ export function SnoozeMenu({
     if (!dateInput.current) return;
     mountDateInput(dateInput.current, {
       label: "Type a date",
-      now,
-      allows: (day) => canSnoozeTo(day, now),
+      allows: canSnoozeTo,
       picker: false,
       onChange: setTypedDay,
     });
-  }, [now]);
+  }, []);
   const quick = [
     ["Tomorrow", snoozeTomorrow(now)],
     ["Next week", snoozeNextWeek(now)],

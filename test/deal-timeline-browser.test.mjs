@@ -377,6 +377,27 @@ for (const width of [320,390,1440]) for (const theme of ['light','dark']) test(`
  assert.deepEqual(saves.map(({seen_change_id})=>seen_change_id),[12,13]);
 });
 
+for (const width of [390,1440]) test(`Plan step date saves the chosen Central day at ${width}px`,async t=>{
+ const {page}=await open(t,{width,height:900,touch:width===390});
+ const saves=[];
+ await page.route('**/api/engine/next-steps/sample/changes',async route=>{
+  saves.push(route.request().postDataJSON());
+  await route.fulfill({json:{change_id:13}});
+ });
+ const tab=await showPlan(page,{canSave:true});
+ const items=width<1280?tab.getByRole('list',{name:'Plan items'}):tab.locator('[data-row="step:sample"] .timeline-label');
+ await items.getByRole('button',{name:'Call about the lease',exact:true}).click();
+ const detail=tab.getByRole('region',{name:'Call about the lease'});
+ await detail.getByRole('button',{name:'Change date',exact:true}).click();
+ const date = detail.getByLabel('New date',{exact:true});
+ assert.equal(await date.getAttribute('type'),'text','Plan mounts the shared typed date');
+ await detail.getByRole('button',{name:'Tomorrow',exact:true}).click();
+ assert.equal(await date.inputValue(),'2026-10-05');
+ await detail.getByRole('button',{name:'Save date',exact:true}).click();
+ await page.locator('#workspacePlanStatus').getByText(/Call about the lease moved to/).waitFor();
+ assert.deepEqual(saves.map(({due_on})=>due_on),['2026-10-05']);
+});
+
 for (const receipt of ['written','crossed-again','old-engine']) test('a rebased step save guards Undo with the saved write version: '+receipt,async t=>{
  const {page}=await open(t,{width:1440,height:900});
  const saves=[];

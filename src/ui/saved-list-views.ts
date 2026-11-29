@@ -4,7 +4,7 @@ type ViewOptions = {
   list: () => ListName;
   actor: () => string | null | Promise<string | null>;
   capture: () => string;
-  apply: (filters: string) => boolean;
+  apply: (filters: string, isCurrent: () => boolean) => boolean | Promise<boolean>;
   feedbackAfter?: HTMLElement;
 };
 
@@ -66,21 +66,25 @@ export function mountSavedListViews(host: HTMLElement, options: ViewOptions) {
       entries.textContent = "No saved views";
       return;
     }
-    for (const view of views) {
+    views.forEach((view) => {
       const choice = doc.createElement("button");
       choice.type = "button";
       choice.className = "btn";
       choice.textContent = view.name;
       choice.addEventListener("click", async () => {
-        const openGeneration = generation;
+        const attempt = ++generation;
+        const scopedKey = key;
+        const list = options.list();
         const verified = await storageKey().catch(() => null);
-        if (!dialog.open || !key || key !== verified || generation !== openGeneration) return;
-        const omitted = options.apply(view.filters);
+        const isCurrent = () => dialog.open && key === scopedKey && generation === attempt && list === options.list();
+        if (!scopedKey || scopedKey !== verified || !isCurrent()) return;
+        const omitted = await options.apply(view.filters, isCurrent);
+        if (!isCurrent()) return;
         dialog.close();
         feedback.textContent = omitted ? "Some saved filters are unavailable." : "";
       });
       entries.append(choice);
-    }
+    });
   };
 
   trigger.addEventListener("click", async () => {

@@ -1,4 +1,6 @@
-import { type ComponentProps, type FormEvent, useRef, useState } from "react";
+import { type ComponentProps, type FormEvent, type RefObject, useRef, useState } from "react";
+import { FormDate } from "./form-date.tsx";
+import { bindNoteBullets } from "./note-bullets";
 
 export const partners = { joe: "Joe", dell: "Dell" };
 export type Partner = keyof typeof partners;
@@ -109,24 +111,45 @@ function ProspectSaveFeedback({ save, reload }: { save: ReturnType<typeof usePro
 }
 
 type Props = { id: string; client: ProspectClient; saved: () => void };
-export function NoteField(props: ComponentProps<"input">) {
+export function NoteField({
+  fieldRef,
+  disabled,
+  ...props
+}: Pick<ComponentProps<"textarea">, "name" | "onChange" | "disabled"> & {
+  fieldRef?: RefObject<HTMLTextAreaElement | null>;
+}) {
   return (
-    <label>
-      Add note
-      <input {...props} required placeholder="Write a note and press Enter" />
-    </label>
+    <>
+      <label>
+        Add note
+        <textarea
+          {...props}
+          ref={(note) => {
+            if (fieldRef) fieldRef.current = note;
+            bindNoteBullets(note);
+          }}
+          required
+          rows={2}
+          disabled={disabled}
+          placeholder="Write a note"
+        />
+      </label>
+      <button className="btn" type="submit" disabled={disabled}>
+        Save note
+      </button>
+    </>
   );
 }
 
 export function ProspectNote({ id, client, saved }: Props) {
   const form = useRef<HTMLFormElement>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
   const [message, setMessage] = useState("");
   const note = useProspectSave(client, `${prospects}/note`, `${id}:note`, "activity_id", (_data, sent) => {
     if (input.current?.value.trim() === sent.summary) {
       form.current?.reset();
       setMessage("");
-    } else if (input.current?.value.trim()) setMessage("Earlier note confirmed. Press Enter to save your draft.");
+    } else if (input.current?.value.trim()) setMessage("Earlier note confirmed. Choose Save note to save your draft.");
     saved();
   });
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -137,7 +160,7 @@ export function ProspectNote({ id, client, saved }: Props) {
   return (
     <>
       <form className="field" ref={form} onSubmit={submit}>
-        <NoteField ref={input} name="summary" disabled={note.blocked} onChange={() => setMessage("")} />
+        <NoteField fieldRef={input} name="summary" disabled={note.blocked} onChange={() => setMessage("")} />
       </form>
       <ProspectSaveFeedback save={note} />
       {message && <p role="status">{message}</p>}
@@ -158,11 +181,17 @@ export function ProspectFollowUp({
 }) {
   const form = useRef<HTMLFormElement>(null);
   const whatInput = useRef<HTMLInputElement>(null);
-  const dateInput = useRef<HTMLInputElement>(null);
+  const [dateVersion, resetDate] = useState(0);
   const base = useRef<{ step: StepVersion | undefined }>(null);
   const save = useProspectSave(client, `${prospects}/follow-up`, `${id}:follow-up`, "next_step_id", (_data, sent) => {
-    if (whatInput.current?.value.trim() === sent.what && dateInput.current?.value === sent.due_on) {
+    const date = form.current?.elements.namedItem("due_on");
+    if (
+      whatInput.current?.value.trim() === sent.what &&
+      date instanceof HTMLInputElement &&
+      date.value === sent.due_on
+    ) {
       form.current?.reset();
+      resetDate((version) => version + 1);
       base.current = null;
     }
     saved();
@@ -187,7 +216,7 @@ export function ProspectFollowUp({
       <form
         className="field"
         ref={form}
-        onChange={() => {
+        onInput={() => {
           base.current ??= { step: current };
         }}
         onSubmit={submit}
@@ -196,10 +225,7 @@ export function ProspectFollowUp({
           Your follow-up
           <input ref={whatInput} name="what" required disabled={save.blocked} />
         </label>
-        <label>
-          Follow-up date
-          <input ref={dateInput} name="due_on" type="date" required disabled={save.blocked} />
-        </label>
+        <FormDate name="due_on" label="Follow-up date" key={dateVersion} required disabled={save.blocked} />
         <button type="submit" className="btn" disabled={save.blocked}>
           Set your follow-up
         </button>

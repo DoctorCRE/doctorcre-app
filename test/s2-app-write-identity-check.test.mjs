@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { uiBundle, FORM_ENTRY } from '../scripts/ui-bundle.mjs';
+import { mountDealDate } from '../src/ui/deal-overview-side.ts';
 const bundle = await uiBundle(path => readFile(new URL('../' + path, import.meta.url), 'utf8'), FORM_ENTRY);
 const { mountDealRoomForm } = await import('data:text/javascript;base64,' + bundle.toString('base64'));
 
@@ -15,10 +16,14 @@ for (const [method, values, currentText] of [
  ['nextStepForm', {text:'Synthetic unsent step',next_date:'2026-11-12'}, 'Partner step'],
  ['marketAgentForm', {agent_name:'Synthetic unsent agent',market:'Synthetic unsent city'}, 'Partner agent'],
  ['accountOwnerForm', {owner:'joe'}, 'dell'],
-]) test(`${method} preserves an unsent draft across conflict, review and reopen`, async () => {
+]) test(`${method} preserves an unsent draft across conflict, review and reopen`, async (t) => {
  const source = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
  const dom = new JSDOM('<dialog id="formDialog"><p id="dialogContext"></p><h2 id="dialogTitle"></h2><form id="dialogForm"><div id="dialogBody"></div><p id="formError"></p><button id="dialogSubmit"></button></form></dialog>');
  globalThis.window = dom.window; globalThis.document = dom.window.document;
+ const priorInput = globalThis.HTMLInputElement, priorEvent = globalThis.Event;
+ globalThis.HTMLInputElement = dom.window.HTMLInputElement;
+ globalThis.Event = dom.window.Event;
+ t.after(() => { globalThis.HTMLInputElement = priorInput; globalThis.Event = priorEvent; });
  const document = dom.window.document, dialog = document.querySelector('dialog');
  dialog.showModal = () => { dialog.open = true; }; dialog.close = () => { dialog.open = false; };
  const deal = {id:'synthetic-deal',name:'Synthetic deal',version:1,next_step:'Prior step',next_date:null,market_agent:'Prior agent',market:'Prior city'};
@@ -30,18 +35,22 @@ for (const [method, values, currentText] of [
    getBoard:async()=>({actor:'joe',accounts:[{...selected,base_version:2,account_owner:'dell'}]}),
    setNextStep:send,setMarketAgent:send,setNationalAccountOwner:send,
  }};
- const context = vm.createContext({document,state,mountDealRoomForm,createRetainedCommands,uuidv4:randomUUID,FormData:dom.window.FormData,
+ const context = vm.createContext({document,state,mountDealRoomForm,mountDealDate,createRetainedCommands,uuidv4:randomUUID,FormData:dom.window.FormData,
    $:(selector,root=document)=>root.querySelector(selector),$$:(selector,root=document)=>[...root.querySelectorAll(selector)],
    esc:String,actorName:String,setTimeout:()=>0,account:()=>state.accounts[0],loadHome:async()=>{},showToast(){},renderBoardOnly(){},confirmLocalWrite:()=>deal});
  vm.runInContext(source.slice(source.indexOf('function appWrite('),source.indexOf('function accountOwnerField(')) +
    source.slice(source.indexOf('function accountOwnerForm('),source.indexOf('function showConflict(')) + `\nglobalThis.open = () => ${method}('synthetic-deal');`,context);
  const submit = () => document.querySelector('#dialogForm').onsubmit({preventDefault(){},currentTarget:document.querySelector('#dialogForm')});
- context.open();
- for (const [name,value] of Object.entries(values)) document.querySelector(`[name="${name}"]`).value = value;
+ await context.open();
+ for (const [name,value] of Object.entries(values)) {
+  const input = document.querySelector(`[name="${name}"]`);
+  input.value = value;
+  input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+ }
  await submit();
  assert.equal(writes.length,0);
  assert.match(document.querySelector('#formError').textContent,new RegExp(currentText));
- dialog.close(); context.open();
+ dialog.close(); await context.open();
  for (const [name,value] of Object.entries(values)) assert.equal(document.querySelector(`[name="${name}"]`).value,value);
  await submit(); assert.equal(writes.length,0,'reopening alone does not approve the new version');
  const review = [...document.querySelectorAll('button')].find(node=>node.textContent === 'Review current values');

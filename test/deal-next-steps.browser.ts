@@ -37,7 +37,8 @@ async function openDeal(
     holdEmail = false,
     workflowWith,
     secondEmail = false,
-  }: { holdEmail?: boolean; workflowWith?: "filing" | "email" | "open"; secondEmail?: boolean } = {},
+    at = "2026-11-25T17:00:00Z",
+  }: { holdEmail?: boolean; workflowWith?: "filing" | "email" | "open"; secondEmail?: boolean; at?: string } = {},
 ) {
   const writes: [string, unknown][] = [];
   const emailReads: string[] = [];
@@ -218,7 +219,7 @@ async function openDeal(
     (theme) => localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme })),
     theme,
   );
-  await page.clock.setFixedTime(new Date("2026-11-25T17:00:00Z"));
+  await page.clock.setFixedTime(new Date(at));
   await page.route(/\/(mcp|api\/engine\/.*)$/, async (route) => {
     const request = route.request();
     const posted = request.postData();
@@ -528,3 +529,27 @@ test("typed dates preview the same Central day before a next step or critical da
     ],
   ]);
 });
+
+for (const width of [390, 1440])
+  test(`an open date editor refreshes Today and Tomorrow across Central New Year at ${width}px`, async (t) => {
+    const { page, tile, writes } = await openDeal(t, { width, height: 900 }, "light", { at: "2027-01-01T05:59:59Z" });
+    await tile.getByText("Add step", { exact: true }).click();
+    const step = tile.locator("form#detailUpdateForm");
+    const field = step.getByLabel("Next date");
+    const chips = step.getByRole("group", { name: "Quick dates" });
+    await chips.getByRole("button", { name: "Today", exact: true }).click();
+    assert.equal(await field.inputValue(), "2026-12-31");
+
+    await page.clock.setFixedTime(new Date("2027-01-01T06:00:01Z"));
+    await chips.getByRole("button", { name: "Today", exact: true }).click();
+    assert.equal(await field.inputValue(), "2027-01-01");
+    await chips.getByRole("button", { name: "Tomorrow", exact: true }).click();
+    assert.equal(await field.inputValue(), "2027-01-02");
+    await step.getByLabel("Your next step").fill("Check the example floor plan");
+    const saved = page.waitForResponse((response) => response.url().endsWith("/mcp") && writes.length === 1);
+    await step.getByRole("button", { name: "Save next step" }).click();
+    await saved;
+    const payload = writes[0]?.[1];
+    assert.ok(payload && typeof payload === "object" && "due_on" in payload);
+    assert.equal(payload.due_on, "2027-01-02");
+  });

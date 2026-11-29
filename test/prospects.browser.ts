@@ -535,29 +535,35 @@ test("partners see and manage prospects from Deals", async (t) => {
       notes = [{ ...note, activity_id: crypto.randomUUID(), summary: "Other partner update" }, ...notes];
       await dialog.getByRole("button", { name: "Reload prospect" }).click();
       await dialog.getByText("Other partner update", { exact: true }).waitFor();
+      const bulletNote = dialog.getByRole("textbox", { name: "Add note" });
+      await bulletNote.fill("- Ask about parking");
+      await bulletNote.press("End");
+      await bulletNote.press("Enter");
+      assert.equal(await bulletNote.inputValue(), "- Ask about parking\n- ", "a prospect note continues dash bullets");
+      await bulletNote.clear();
       if (width === 1440) {
         const input = dialog.getByRole("textbox", { name: "Add note" });
         const checkOutcome = dialog.getByRole("button", { name: "Check outcome" });
         await input.fill("Earlier note");
-        await input.press("Enter");
+        await dialog.getByRole("button", { name: "Save note", exact: true }).click();
         await checkOutcome.waitFor();
         await dialog.getByRole("button", { name: "Back to Deals" }).click();
         await open.click();
         await input.fill("New draft");
-        await input.press("Enter");
+        await dialog.getByRole("button", { name: "Save note", exact: true }).click();
         await checkOutcome.click();
         await settles(async () => assert.equal(await input.isEnabled(), true));
         assert.equal(await input.inputValue(), "New draft");
         assert.equal(writeKeys.length, 2);
         assert.equal(writeKeys[0], writeKeys[1]);
-        await input.press("Enter");
+        await dialog.getByRole("button", { name: "Save note", exact: true }).click();
         await dialog.getByText("New draft", { exact: true }).waitFor();
         assert.notEqual(writeKeys[2], writeKeys[1]);
         await input.fill("Save refused for account");
-        await input.press("Enter");
+        await dialog.getByRole("button", { name: "Save note", exact: true }).click();
         await dialog.getByText("Your account is not set up to save prospects. Ask the app administrator.").waitFor();
         await input.fill("Save refused for data");
-        await input.press("Enter");
+        await dialog.getByRole("button", { name: "Save note", exact: true }).click();
         await dialog.getByText("The change was refused. Reload the prospect, then try again.").waitFor();
         const summary = dialog.getByRole("textbox", { name: "Your follow-up", exact: true });
         await summary.fill("Send the details");
@@ -873,12 +879,12 @@ test("an open prospect shows a partner's new note without disturbing the draft o
       const draft = dialog.getByRole("textbox", { name: "Add note" });
       await draft.fill("Draft about next week");
       await draft.evaluate((input) => {
-        if (input instanceof HTMLInputElement) input.setSelectionRange(6, 6);
+        if (input instanceof HTMLTextAreaElement) input.setSelectionRange(6, 6);
       });
       const checkDraft = async () => {
         assert.equal(await draft.inputValue(), "Draft about next week");
         assert.equal(await draft.evaluate((el) => el === document.activeElement), true);
-        assert.equal(await draft.evaluate((el) => el instanceof HTMLInputElement && el.selectionStart), 6);
+        assert.equal(await draft.evaluate((el) => el instanceof HTMLTextAreaElement && el.selectionStart), 6);
       };
       const detailResponse = (status: number) =>
         page.waitForResponse((response) => new URL(response.url()).pathname === path && response.status() === status, {
