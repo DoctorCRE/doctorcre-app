@@ -1,3 +1,4 @@
+import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
 import { directoryTilePlaceholderHtml } from "./ui-page-placeholders.generated.js";
 import { BUSINESS_TIME_ZONE } from './business-date.js';
 import { partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
@@ -676,7 +677,7 @@ function rowHtml(dataset, row, selectedId) {
     : `<span class="row-name">${escapeHtml(row.name)}</span>`;
   const facts = rowFacts(dataset, row).filter((fact) => fact.known).map((fact) =>
     `<span class="row-fact${fact.unresolved ? " unresolved" : ""}${fact.history ? " history" : ""}" data-fact="${escapeHtml(fact.label)}"><span class="fact-label">${escapeHtml(fact.label)}</span><span class="fact-value">${breakAfterSlashes(fact.value)}</span></span>`).join("");
-  return `<li class="record-item"><a class="record-row${selected ? " selected" : ""}" id="row-${escapeHtml(row.id)}" data-record-id="${escapeHtml(row.id)}" href="${escapeHtml(viewHref(view.query, row.id))}"${selected ? ' aria-current="true"' : ""}><span class="row-head">${name}</span><span class="row-facts">${facts}</span>${vendor ? vendorContactDate(row) : ''}<span class="row-foot">${owner.known ? `<span class="row-owner"><span class="fact-label">Owner: </span>${escapeHtml(owner.text)}</span>` : ""}<span class="row-updated"><span class="fact-label">Updated </span>${escapeHtml(formatMoment(row.updated_at))}</span></span></a>${dataset === "clients" ? dealLinks(row) : ""}</li>`;
+  return `<li class="record-item"><a class="record-row${selected ? " selected" : ""}" id="row-${escapeHtml(row.id)}" data-record-id="${escapeHtml(row.id)}" href="${escapeHtml(viewHref(view.query, row.id))}"${selected ? ' aria-current="true"' : ""}><span class="row-head">${name}</span><span class="row-facts">${facts}</span>${vendor ? vendorContactDate(row) : ''}<span class="row-foot">${owner.known ? `<span class="row-owner"><span class="fact-label">Owner: </span>${escapeHtml(owner.text)}</span>` : ""}<span class="row-updated"><span class="fact-label">Updated </span>${escapeHtml(formatMoment(row.updated_at))}</span></span></a>${dataset === "clients" ? dealLinks(row) : ""}<button type="button" id="quick-${escapeHtml(row.id)}" data-quick-menu aria-label="Quick actions"><span aria-hidden="true">⋯</span></button></li>`;
 }
 
 // The columns a heading click can sort, by the engine sort each one asks for.
@@ -805,6 +806,7 @@ async function loadPlaceCounts(key) {
 }
 
 function paintList(html, { busy = false } = {}) {
+  dismissCardQuickMenu(dom.list);
   const activeId = dom.list?.contains(document.activeElement) ? document.activeElement?.id : null;
   if (dom.list) dom.list.innerHTML = html;
   if (dom.listRegion) dom.listRegion.setAttribute("aria-busy", busy ? "true" : "false");
@@ -1170,12 +1172,14 @@ function recordActionsHtml() {
   return `<div class="party-record-actions">${inner}${copy}</div>`;
 }
 
+const recordLink = (dataset, id) => `${location.origin}/${dataset}?record=${encodeURIComponent(id)}`;
+
 async function copyRecordLink() {
   const dataset = view.dataset;
   const recordId = view.recordId;
   if (!dataset || !recordId) return;
   setPanelStatus("");
-  const url = `${location.origin}/${dataset}?record=${encodeURIComponent(recordId)}`;
+  const url = recordLink(dataset, recordId);
   try {
     await navigator.clipboard.writeText(url);
   } catch {
@@ -1759,6 +1763,35 @@ function wireControls() {
     if (chip.classList.contains("chip-reset")) return navigate(viewHref(clearedQuery(), view.recordId));
     updateQuery({ [chip.dataset.chip]: chip.dataset.chipReset ?? "" });
   });
+
+  if (dom.list) {
+    const status = document.createElement("p");
+    status.setAttribute("role", "status");
+    status.hidden = true;
+    dom.list.before(status);
+    bindCardQuickMenu(dom.list, {
+      card: ".record-item",
+      exclude: ".row-name, .client-deals",
+      rowLink: ".record-row",
+      trigger: "[data-quick-menu]",
+      name: row => row.querySelector(".row-name").textContent.trim(),
+      focusTarget: row => row.querySelector("[data-quick-menu]"),
+      actions: row => {
+        const control = row.querySelector("[data-quick-menu]");
+        const id = row.querySelector(".record-row").dataset.recordId;
+        return [{ label: "Copy link", control, run: async () => {
+          status.hidden = false;
+          status.textContent = "";
+          try {
+            await navigator.clipboard.writeText(recordLink(view.dataset, id));
+            status.textContent = COPY_LINK_DONE;
+          } catch {
+            status.textContent = "Could not copy link.";
+          }
+        } }];
+      },
+    });
+  }
 
   dom.list?.addEventListener("click", (event) => {
     const column = event.target.closest("[data-column-sort]")?.dataset.columnSort;

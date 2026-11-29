@@ -1,3 +1,4 @@
+import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
 import { partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
 import { scrollAtEdge } from './touch-layout.js';
 import { dealsSaveToEngine } from "./boot-mode.js";
@@ -94,16 +95,16 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     const badge = lead.new_from_email && emailAcknowledgements.get(lead.id) !== "cleared"
       ? '<span class="lead-email-badge">New from email</span>' : "";
     return workCard({ variant: "tile", className: "lead-card", attributes: `data-lead-id="${esc(lead.id)}" data-selected="${lead.id === state.selectedId}" draggable="${editable}"`,
-      title: `${dragHandle}<button class="lead-open" data-open="${esc(lead.id)}" aria-pressed="${lead.id === state.selectedId}">${esc(leadTitle(lead))}</button>`,
+      title: `${dragHandle}<button class="lead-open" data-open="${esc(lead.id)}" aria-pressed="${lead.id === state.selectedId}"><span data-lead-name>${esc(leadTitle(lead))}</span></button>`,
       meta: esc(ownerName(lead.owner)),
       status: followUp(lead)?.days_overdue > 0 ? "Follow-up late" : "",
       body: badge + (editable ? "" : `<p>${readOnlyMessage}</p>`),
-      actions: claimButton(lead) });
+      actions: claimButton(lead) + `<button type="button" data-quick-menu="${esc(lead.id)}" aria-label="Quick actions"><span aria-hidden="true">⋯</span></button>` });
   }
   function focusIdentity(node) {
     const container = node?.closest?.("#leadBoard, #detailBody, #marketCounts, #territoryMapFrame");
     if (container) {
-      for (const attr of ["data-claim", "data-undo", "data-link", "data-open", "data-lead-id", "data-market", "data-expand-stage", "data-map-lead", "data-map-marker"]) {
+      for (const attr of ["data-claim", "data-undo", "data-link", "data-open", "data-quick-menu", "data-lead-id", "data-market", "data-expand-stage", "data-map-lead", "data-map-marker"]) {
         if (node.hasAttribute(attr)) return { container: container.id, attr, value: node.getAttribute(attr), client: node.dataset.clientId };
       }
     }
@@ -117,6 +118,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   }
   const emptyStagesNote = count => count ? `<p class="stages-hidden"><span>${state.showEmptyStages ? `Showing ${count} stage${count === 1 ? "" : "s"} with no leads` : `${count} stage${count === 1 ? "" : "s"} hidden`}</span> <button type="button" data-toggle-empty-stages aria-pressed="${state.showEmptyStages}"><span aria-hidden="true">${state.showEmptyStages ? "− " : "+ "}</span>${state.showEmptyStages ? "Hide empty stages" : "Show empty stages"}</button></p>` : "";
   function render() {
+    dismissCardQuickMenu($("leadBoard"));
     renderedQuiet = state.quiet;
     const focused = focusIdentity(doc.activeElement);
     const boardScroll = $("leadBoard").querySelector(".stage-columns")?.scrollLeft || 0;
@@ -589,11 +591,12 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     }
     $("copyLeadStatus").textContent = text;
   }
+  const leadLink = id => `${win.location.origin}/leads?lead=${encodeURIComponent(id)}`;
   async function copyLeadLink() {
     const id = state.detailId;
     if (!id) return;
     setCopyLinkStatus("");
-    const url = `${win.location.origin}/leads?lead=${encodeURIComponent(id)}`;
+    const url = leadLink(id);
     const clipboard = win.navigator?.clipboard;
     try {
       if (typeof clipboard?.writeText !== "function") throw new Error("clipboard unavailable");
@@ -608,7 +611,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     copyLinkTimer = setTimeout(() => setCopyLinkStatus(""), 2000);
   }
 
-  async function readDetail(id, { open = true, intent = null, resolvedDetail = null } = {}) {
+  async function readDetail(id, { open = true, intent = null, resolvedDetail = null, focusStage = false } = {}) {
     const lead = leadById(id), epoch = ++state.detailEpoch, actor = state.actor;
     state.historyRequest = null;
     if (open) state.historyError = null;
@@ -649,6 +652,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       const unchanged = JSON.stringify(state.detail) === JSON.stringify(response.detail);
       state.detail = response.detail; if (!unchanged || !researchView) paintDetail(response.detail, intent);
       state.resumeDetail = null;
+      if (focusStage) $("detailStage").focus();
       if ($("leadDetail").open && state.identityReady) void acknowledgeDrawerEmail(state.detail, actor);
     } catch (error) { if (epoch !== state.detailEpoch || authorizationFailure(error)) return; clearGuidance(); state.detail = null; const unreachable = error?.code === "network_error" || error?.code === "read_timeout"; $("detailBody").innerHTML = `<p class="empty" role="alert">${unreachable ? "Connection interrupted · reconnecting…" : "Lead details were refused."}</p>`; }
   }
@@ -904,6 +908,36 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   }
   $("detailBody").addEventListener("click", clickLead);
   const board = $("leadBoard");
+  const quickMenuStatus = doc.createElement("p");
+  quickMenuStatus.setAttribute("role", "status");
+  quickMenuStatus.hidden = true;
+  board.before(quickMenuStatus);
+  bindCardQuickMenu(board, {
+    card: ".lead-card",
+    exclude: "[data-lead-name]",
+    trigger: "[data-quick-menu]",
+    name: card => leadTitle(leadById(card.dataset.leadId)),
+    focusTarget: card => card.querySelector("[data-quick-menu]"),
+    actions: card => {
+      const control = card.querySelector("[data-quick-menu]");
+      if (!control) return [];
+      const id = card.dataset.leadId;
+      const actions = [{ label: "Copy link", control, run: async () => {
+        quickMenuStatus.hidden = false;
+        quickMenuStatus.textContent = "";
+        try {
+          await win.navigator.clipboard.writeText(leadLink(id));
+          quickMenuStatus.textContent = COPY_LINK_DONE;
+        } catch {
+          quickMenuStatus.textContent = "Could not copy link.";
+        }
+      } }];
+      if (state.identityReady && !state.pending && !state.writing && hasLeadVersion(leadById(id))) {
+        actions.push({ label: "Move phase", control, run: () => readDetail(id, { focusStage: true }) });
+      }
+      return actions;
+    },
+  });
   board.addEventListener("click", clickLead);
   board.addEventListener("scroll", paintLaneCue, { capture: true, passive: true });
   const boardResize = win.ResizeObserver ? new win.ResizeObserver(paintLaneCue) : null;

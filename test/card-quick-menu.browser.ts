@@ -4,6 +4,8 @@ import type { Locator, Page } from "playwright";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
 import { chromium } from "./browser-harness.mjs";
+import { directoryFixture } from "./fixtures/vendor-directory.synthetic.mjs";
+import { routeLeads } from "./leads-browser-fixture.mjs";
 
 // Synthetic fixture data only: the seed's demo deals, with one parked so a list
 // row carries a second control (Revive) for the menu to offer.
@@ -635,4 +637,80 @@ test("the Home menu's Drop opens the same drop dialog as the card's Drop button"
       await page.close();
     }
   }
+});
+
+test("directory row menus copy the exact record link without opening the row", async (t) => {
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(),
+    env: { APP_ENV: "fixture", CARR: { fetch: async () => new Response("synthetic") } },
+  });
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  for (const kind of ["clients", "vendors"]) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    try {
+      const copied: string[] = [];
+      await page.exposeFunction("captureCopiedLink", (value: string) => copied.push(value));
+      await page.addInitScript(() =>
+        Object.defineProperty(navigator, "clipboard", {
+          value: { writeText: Reflect.get(window, "captureCopiedLink") },
+        }),
+      );
+      await page.route("https://**", (route) => route.abort());
+      await page.route("**/api/v1/business/**", (route) =>
+        route.fulfill({ json: directoryFixture(route.request().url()) }),
+      );
+      await page.goto(`${server.origin}/${kind}?all=true&owner=joe`);
+      const row = page.locator(".record-item").first();
+      const id = await row.locator("[data-record-id]").getAttribute("data-record-id");
+      const trigger = row.getByRole("button", { name: "Quick actions" });
+      await trigger.tap({ timeout: 5000 });
+      const menu = page.getByRole("menu");
+      assert.deepEqual(await menu.getByRole("menuitem").allInnerTexts(), ["Copy link"]);
+      await page.keyboard.press("Escape");
+      assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
+      await trigger.press("Shift+F10");
+      await menu.getByRole("menuitem", { name: "Copy link" }).click();
+      assert.deepEqual(copied, [`${server.origin}/${kind}?record=${id}`]);
+      assert.equal(new URL(page.url()).searchParams.has("record"), false);
+      assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
+      await row.locator(".row-fact:visible .fact-value").first().click({ button: "right" });
+      await menu.waitFor();
+      await page.locator("#searchInput").click();
+      await menu.waitFor({ state: "hidden" });
+    } finally {
+      await page.close();
+    }
+  }
+});
+
+test("the lead quick menu uses the existing stage review and exact link", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+  const copied: string[] = [];
+  await page.exposeFunction("captureCopiedLink", (value: string) => copied.push(value));
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: Reflect.get(window, "captureCopiedLink") } }),
+  );
+  await routeLeads(page);
+  await page.goto("http://localhost/leads");
+  const card = page.locator(".lead-card").first();
+  const id = await card.getAttribute("data-lead-id");
+  const trigger = card.getByRole("button", { name: "Quick actions" });
+  await trigger.press("Shift+F10", { timeout: 5000 });
+  const menu = page.getByRole("menu");
+  await menu.getByRole("menuitem", { name: "Copy link" }).click();
+  assert.deepEqual(copied, [`http://localhost/leads?lead=${id}`]);
+  assert.equal(await page.locator("#leadDetail").isVisible(), false);
+  await trigger.click();
+  await menu.getByRole("menuitem", { name: "Move phase" }).click();
+  const stage = page.locator("#detailStage");
+  await stage.waitFor();
+  assert.equal(await stage.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await stage.inputValue(), "new");
+  await stage.selectOption("qualified");
+  await page.locator("#stageDialog").waitFor();
 });
