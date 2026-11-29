@@ -214,3 +214,54 @@ test("same-name contacts without details show where they open", () => {
   };
   assert.deepEqual(labels({ network }, "Contact"), ["Alex Example · in Relationships", "Alex Example · Lead"]);
 });
+
+test("same-name contacts with indistinguishable details get stable positions", () => {
+  for (const city of [undefined, "Springfield"]) {
+    const nodes = ["party:b", "party:a"].map((id) => ({ id, name: "Alex Example", kind: "contact", city }));
+    const results = (rows: typeof nodes) =>
+      Object.fromEntries(destinations({ network: { nodes: rows } }).items.map(({ href, label }) => [href, label]));
+    const expected = {
+      "/relationships?node=party%3Aa": "Alex Example · 1 of 2 with this name",
+      "/relationships?node=party%3Ab": "Alex Example · 2 of 2 with this name",
+    };
+    assert.deepEqual(results(nodes), expected);
+    assert.deepEqual(results(nodes.toReversed()), expected);
+  }
+});
+
+test("a vendor and a lead with the same table-local ID open separate records", () => {
+  const network = {
+    nodes: [
+      { id: "party:example-vendor", name: "Example Supply", kind: "vendor", record_id: "shared-id" },
+      { id: "party:example-lead", name: "Example Practice", kind: "lead", record_id: "shared-id" },
+    ],
+  };
+  assert.deepEqual(
+    destinations({ network }).items.map(({ label, href }) => ({ label, href })),
+    [
+      { label: "Example Supply", href: "/vendors?record=shared-id" },
+      { label: "Example Practice", href: "/leads?lead=shared-id" },
+    ],
+  );
+});
+
+test("a full network does not repeatedly compare earlier party identities", () => {
+  const size = 5000;
+  const nodes = Array.from({ length: size }, (_, index) => ({
+    id: `party:sample-${index}`,
+    name: `Example Contact ${index}`,
+    kind: "contact",
+  }));
+  const includes = Array.prototype.includes;
+  let comparisons = 0;
+  Array.prototype.includes = function (this: unknown[], value: unknown, fromIndex?: number) {
+    if (typeof value === "string" && value.startsWith("party:sample-")) comparisons += this.length;
+    return includes.call(this, value, fromIndex);
+  };
+  try {
+    assert.equal(destinations({ network: { nodes } }).items.length, size);
+  } finally {
+    Array.prototype.includes = includes;
+  }
+  assert.ok(comparisons <= size, `Compared party identities ${comparisons} times for ${size} nodes`);
+});

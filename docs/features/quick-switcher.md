@@ -52,11 +52,16 @@ its producer does not supply navigable deal links. The chosen local index gives
 instant filtering over existing navigable reads without a new server contract.
 The board and Home supply task destinations and exclude cancelled tasks. The
 switcher skips legacy Enrich tasks. A task shows the instruction and its record
-name, adding the name only when the instruction omits it. Each party ID appears
-once. Contacts that share a name show their company, city and role when available
+name, adding the name only when the instruction omits it.
+Contacts that share a name show their company, city and role when available
 (ruling 35(6)). When no detail is available, the label names the destination.
-Nodes sharing a record or party appear once. Leads open their drawer on Leads, clients and vendors
-open their directory record, and other contacts open their relationship node.
+If those labels still match, the switcher shows a stable position among records
+with that name, such as `Alex Example · 1 of 2 with this name`. Shared details
+remain searchable.
+Nodes for the same party appear once. When party identity is unavailable,
+nodes with the same kind and record ID also appear once. Leads open their drawer
+on Leads, clients and vendors open their directory record, and other contacts
+open their relationship node.
 The model excludes transport and destination authorization checks, which remain
 with the authenticated adapters and destination pages.
 

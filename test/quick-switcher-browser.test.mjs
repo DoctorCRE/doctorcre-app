@@ -248,6 +248,8 @@ test('quick switcher shows each party once and hides internal tasks', async t =>
       { id: 'party:sample-one', name: 'Sam Example', kind: 'contact', city: 'Springfield' },
       { id: 'party:sample-one', name: 'Sam Example', kind: 'contact', city: 'Springfield' },
       { id: 'party:sample-two', name: 'Sam Example', kind: 'contact', company_name: 'Sample Design' },
+      { id: 'party:sample-a', name: 'Alex Example', kind: 'contact', city: 'Capital City' },
+      { id: 'party:sample-b', name: 'Alex Example', kind: 'contact', city: 'Capital City' },
     ];
     openQuickSwitcher({
       opener: document.querySelector('.quick-switcher-toggle'),
@@ -272,6 +274,12 @@ test('quick switcher shows each party once and hides internal tasks', async t =>
   assert.deepEqual(await options.locator('span').allTextContents(), [
     'Sam Example · Springfield',
     'Sam Example · Sample Design',
+  ]);
+  await dialog.getByRole('combobox').fill('Capital City');
+  await dialog.getByRole('option', { name: /Alex Example/ }).first().waitFor();
+  assert.deepEqual(await options.locator('span').allTextContents(), [
+    'Alex Example · 1 of 2 with this name',
+    'Alex Example · 2 of 2 with this name',
   ]);
   await dialog.getByRole('button', { name: 'Tasks', exact: true }).click();
   await dialog.getByRole('combobox').clear();

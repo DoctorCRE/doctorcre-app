@@ -7,7 +7,7 @@ import { isTextEntry } from "./keyboard-input";
 import { clearRecents, recentIds, rememberDestination as remember } from "./switcher-history";
 
 type RecordKind = "Deal" | "Contact" | "Task" | "Page";
-type RecordDestination = { id: string; label: string; kind: RecordKind; href: string };
+type RecordDestination = { id: string; label: string; kind: RecordKind; href: string; searchLabel?: string };
 type ActionDestination = { id: string; label: string; kind: "Action"; run: () => void };
 type Destination = RecordDestination | ActionDestination;
 type Availability = "full" | "board" | "contacts" | "none";
@@ -96,7 +96,6 @@ type ContactRow = {
   company: string | undefined;
   href: string;
   priority: number;
-  keys: string[];
 };
 
 function pageName(href: string) {
@@ -108,7 +107,7 @@ function pageName(href: string) {
 
 function contactDestinations(network: unknown): RecordDestination[] {
   if (!record(network) || !Array.isArray(network.nodes)) throw Error("Invalid contacts");
-  const contacts: { id: string; rows: [ContactRow, ...ContactRow[]] }[] = [];
+  const contacts = new Map<string, { id: string; rows: [ContactRow, ...ContactRow[]] }>();
   for (const node of network.nodes) {
     if (
       !record(node) ||
@@ -120,56 +119,59 @@ function contactDestinations(network: unknown): RecordDestination[] {
     if (node.kind === "deal" || node.contact_state === "retired") continue;
     const kind = String(node.kind);
     const page = recordPages[kind];
+    const recordId = text(node.record_id) ? node.record_id : undefined;
+    const partyId = text(node.party_id) ? `party:${node.party_id}` : undefined;
+    const identity =
+      partyId ?? (node.id.startsWith("party:") ? node.id : recordId ? `record:${kind}:${recordId}` : `node:${node.id}`);
     const row: ContactRow = {
       name: node.name,
       kind,
       city: text(node.city) ? node.city : undefined,
       territory: node.city === undefined && text(node.territory) ? node.territory : undefined,
       company: text(node.company_name) ? node.company_name : undefined,
-      href: page && text(node.record_id) ? page(node.record_id) : `/relationships?node=${encodeURIComponent(node.id)}`,
+      href: page && recordId ? page(recordId) : `/relationships?node=${encodeURIComponent(node.id)}`,
       priority: contactKinds.indexOf(kind),
-      keys: [
-        node.id,
-        ...(text(node.record_id) ? [node.record_id] : []),
-        ...(text(node.party_id) ? [node.party_id] : []),
-      ],
     };
-    const matches = contacts.filter((group) =>
-      group.rows.some((existing) => existing.keys.some((key) => row.keys.includes(key))),
-    );
-    const first = matches[0];
-    if (first) {
-      first.rows.push(row);
-      for (const group of matches.slice(1)) {
-        first.rows.push(...group.rows);
-        contacts.splice(contacts.indexOf(group), 1);
-      }
-    } else contacts.push({ id: node.id, rows: [row] });
+    const group = contacts.get(identity);
+    if (group) group.rows.push(row);
+    else contacts.set(identity, { id: node.id, rows: [row] });
   }
-  const parties = contacts.map(({ id, rows }) => {
+
+  const results: RecordDestination[] = [];
+  const names = new Map<string, { identity: string; detail: string; result: RecordDestination }[]>();
+  for (const [identity, { id, rows }] of contacts) {
     rows.sort((a, b) => a.priority - b.priority);
     const [preferred] = rows;
     const city = rows.find((row) => row.city)?.city ?? rows.find((row) => row.territory)?.territory;
     const company = rows.find((row) => row.company)?.company;
-    return {
-      id,
-      name: preferred.name,
-      href: preferred.href,
-      detail: [company, city, preferred.kind === "contact" ? undefined : roleLabels[preferred.kind]]
-        .filter(text)
-        .join(", "),
-      place: pageName(preferred.href),
-    };
-  });
-  const named = new Map<string, number>();
-  for (const { name } of parties) named.set(nameKey(name), (named.get(nameKey(name)) ?? 0) + 1);
-  // Ruling 35(6): people who share a name say which one they are.
-  return parties.map(({ id, name, detail, href, place }) => ({
-    id,
-    href,
-    kind: "Contact",
-    label: (named.get(nameKey(name)) ?? 0) > 1 ? `${name} · ${detail || `in ${place}`}` : name,
-  }));
+    const detail = [company, city, preferred.kind === "contact" ? undefined : roleLabels[preferred.kind]]
+      .filter(text)
+      .join(", ");
+    const result: RecordDestination = { id, label: preferred.name, kind: "Contact", href: preferred.href };
+    results.push(result);
+    const name = nameKey(preferred.name);
+    const entry = { identity, detail: detail || `in ${pageName(preferred.href)}`, result };
+    const sameName = names.get(name);
+    if (sameName) sameName.push(entry);
+    else names.set(name, [entry]);
+  }
+
+  for (const sameName of names.values()) {
+    if (sameName.length === 1) continue;
+    const counts = new Map<string, number>();
+    for (const { detail } of sameName) {
+      const key = nameKey(detail);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    sameName.sort((a, b) => (a.identity < b.identity ? -1 : 1));
+    for (const [index, { detail, result }] of sameName.entries()) {
+      if ((counts.get(nameKey(detail)) ?? 0) > 1) {
+        result.searchLabel = `${result.label} · ${detail}`;
+        result.label += ` · ${index + 1} of ${sameName.length} with this name`;
+      } else result.label += ` · ${detail}`;
+    }
+  }
+  return results;
 }
 
 function admittedSection(parse: () => RecordDestination[]): RecordDestination[] | null {
@@ -386,7 +388,9 @@ function Switcher({ pages, read, close }: Omit<Options, "opener"> & { close: () 
   const recordResults = candidates.filter(
     (item) =>
       (kind === "All" || item.kind === kind) &&
-      (!normalized || `${item.label} ${item.kind}`.toLocaleLowerCase().includes(normalized)),
+      (!normalized ||
+        `${item.label} ${item.kind}`.toLocaleLowerCase().includes(normalized) ||
+        (item.searchLabel && `${item.searchLabel} ${item.kind}`.toLocaleLowerCase().includes(normalized))),
   );
   const actionResults =
     kind === "All"
