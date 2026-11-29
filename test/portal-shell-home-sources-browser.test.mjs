@@ -5,11 +5,14 @@ import { chromium } from './browser-harness.mjs';
 import { ownedServer as startFixtureServer } from "./fixture-probe.ts";
 const fixture = JSON.parse(await readFile(new URL('./fixtures/portal/example-health.market-study.json', import.meta.url)));
 
-async function open(t, width = 390, theme = 'light', mapAvailable = false, publication = fixture, moduleRoutes = []) {
+async function open(t, width = 390, theme = 'light', { mapAvailable = false, publication = fixture, moduleRoutes = [], holdMap } = {}) {
   const server = await startFixtureServer(); t.after(server.stop);
   const browser = await chromium.launch(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height: 900 } });
-  if (!mapAvailable) await page.route('**/tours/vendor/maplibre-gl-6.4.1/maplibre-gl.mjs', route => route.abort());
+  if (!mapAvailable) await page.route('**/tours/vendor/maplibre-gl-6.4.1/maplibre-gl.mjs', async route => {
+    await holdMap;
+    await route.abort();
+  });
   else await page.route('**/portal/files/*', route => route.fulfill({ json: { type: 'FeatureCollection', features: [] } }));
   for (const item of publication.developments) {
     await page.route(`**/portal/files/${item.image.asset.sha256}`, route => route.fulfill({
@@ -33,7 +36,7 @@ test('Home and Sources keep readable cards and touch navigation at both widths a
       publication.properties = Array.from({ length: 4 }, (_, index) => ({
         ...fixture.properties[0], id: `sample-${index}`, address: `Example address ${index + 1}`,
       }));
-      const page = await open(t, width, theme, false, publication);
+      const page = await open(t, width, theme, { publication });
       await page.locator('.portal-hero').waitFor();
       const previews = page.locator('.portal-directory article img');
       assert.equal(await previews.count(), fixture.developments.length);
@@ -63,13 +66,18 @@ test('Home and Sources keep readable cards and touch navigation at both widths a
 });
 
 test('scroll progress and sticky title track document and header geometry', async t => {
-  for (const width of [390, 1280]) for (const theme of ['light', 'dark']) {
+  for (const width of [390, 1440]) for (const theme of ['light', 'dark']) {
     await t.test(`${width} ${theme}`, async t => {
-      const page = await open(t, width, theme);
+      const mapResponse = Promise.withResolvers();
+      t.after(mapResponse.resolve);
+      const page = await open(t, width, theme, { holdMap: mapResponse.promise });
       await page.getByRole('heading', { name: fixture.market.home_title, exact: true }).waitFor();
       await page.locator('.scroll-progress').waitFor({ state: 'attached' });
       await page.evaluate(() => scrollTo(0, 0));
       await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--scroll-progress').trim() === '0');
+      mapResponse.resolve();
+      // The fallback adds height after Home first renders.
+      await page.getByRole('status').filter({ hasText: 'Map unavailable.' }).waitFor();
       await page.evaluate(() => scrollTo(0, (document.documentElement.scrollHeight - innerHeight) / 2));
       await page.waitForFunction(() => Math.abs(parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--scroll-progress')) - .5) < .02);
       await page.evaluate(() => { document.querySelector('header').style.paddingBottom = '100px'; });
@@ -91,8 +99,10 @@ test('scroll progress and sticky title track document and header geometry', asyn
       await page.evaluate(() => { window.portalPanel.dispose(); });
       assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--scroll-progress')), '');
       assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--site-header-height')), '');
-      await page.evaluate(() => dispatchEvent(new Event('resize')));
-      await page.waitForTimeout(50);
+      await page.evaluate(() => {
+        dispatchEvent(new Event('resize'));
+        return new Promise(resolve => requestAnimationFrame(() => resolve()));
+      });
       assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--site-header-height')), '');
     });
   }
@@ -106,7 +116,7 @@ test('colliding context labels have stems ending at visible centres after map re
   publication.client.current_practice.locator = locator;
   for (const width of [390, 1280]) {
     await t.test(String(width), async t => {
-      const page = await open(t, width, 'light', true, publication);
+      const page = await open(t, width, 'light', { mapAvailable: true, publication });
       await page.locator('.pin-stem').first().waitFor({ state: 'attached' });
       const validGeometry = () => {
         const map = document.querySelector('.portal-map > div').getBoundingClientRect();
@@ -176,7 +186,7 @@ test('synthetic shell supports keyboard, history, dialogs and expiry on phone an
 });
 
 test('self-hosted local-layer map opens the development with no navigation handoff', async t => {
-  const page = await open(t, 1280, 'light', true);
+  const page = await open(t, 1280, 'light', { mapAvailable: true });
   const marker = page.locator('.portal-map').getByRole('button', { name: '1. Example Town Center', exact: true });
   await marker.waitFor();
   await page.locator('.portal-map').getByRole('button', { name: 'Example Regional Hospital', exact: true }).waitFor();
@@ -203,7 +213,7 @@ test('citations, independent context and registered routes work at both widths a
         delete publication.demographics.competition;
       }
       const routes = ['documents', 'roadmap', 'local-context'];
-      const page = await open(t, width, theme, true, publication, routes);
+      const page = await open(t, width, theme, { mapAvailable: true, publication, moduleRoutes: routes });
       await page.locator('.portal-marker').first().waitFor();
       assert.equal(await page.locator('.portal-map').count(), 1);
       assert.equal(await page.locator('.portal-marker').count(), publication.developments.filter(d => d.locator).length + publication.context_anchors.length + 1);
