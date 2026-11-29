@@ -3,6 +3,14 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { codeRuleIssues } from "./client-lint-rules.mjs";
 
+function markerUnavailable(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    (error.code === "EACCES" || error.code === "EROFS" || error.code === "EPERM" || error.code === "ENOENT")
+  );
+}
+
 const rules =
   "Use unknown and narrow it. No any, suppression directives, non-null assertions, enum, namespace, or parameter properties. Validate external data. A needed cast gets an adjacent one-line why. Comments explain only a hidden why. Pin exact dependencies.";
 const args = process.argv.slice(2);
@@ -21,15 +29,19 @@ const files = args.filter((path) => /\.[cm]?tsx?$/.test(path));
 if (files.length) {
   const cache = resolve("node_modules/.cache");
   const state = resolve(cache, "typescript-hook-session");
-  mkdirSync(cache, { recursive: true });
-  let previous = "";
+  let previous: string | undefined;
   try {
     previous = readFileSync(state, "utf8");
   } catch (error) {
-    if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
+    if (!markerUnavailable(error)) throw error;
   }
   if (previous !== session) {
-    writeFileSync(state, session);
+    try {
+      mkdirSync(cache, { recursive: true });
+      writeFileSync(state, session);
+    } catch (error) {
+      if (!markerUnavailable(error)) throw error;
+    }
     process.stdout.write(`${rules}\n`);
   }
   for (const file of files) {
