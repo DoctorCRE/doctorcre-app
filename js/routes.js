@@ -63,6 +63,51 @@ export const navigationItems = [
   { label: "Updates", href: "/updates", secondary: true },
 ];
 
+const openingPages = navigationItems.filter(({ href }) => ["/", "/deals", "/calendar"].includes(href));
+
+export function applyOpeningPagePreference(root, partner) {
+  const win = root.defaultView;
+  const select = root.getElementById("openingPage");
+  const { href, origin } = win.location;
+  const navigation = win.performance.getEntriesByType("navigation")[0];
+  // Home links within the app share the launch URL.
+  const launch = href === origin + "/" && !root.referrer.startsWith(origin + "/")
+    && navigation?.type === "navigate" && navigation.redirectCount === 0;
+  if (!select && !launch) return false;
+
+  // A display preference survives sign-out, like the device's theme.
+  const key = `dealroom-open-on-${partner}`;
+  const read = () => {
+    try {
+      const saved = win.localStorage.getItem(key);
+      if (openingPages.some(page => page.href === saved)) return saved;
+    } catch {}
+    return "/";
+  };
+
+  if (select) {
+    const message = root.getElementById("openingPageMessage");
+    select.replaceChildren(...openingPages.map(({ label, href }) => new win.Option(label, href)));
+    select.value = read();
+    select.disabled = false;
+    select.addEventListener("change", () => {
+      try {
+        win.localStorage.setItem(key, select.value);
+        message.textContent = "";
+      } catch {
+        select.value = read();
+        message.textContent = "Couldn’t save on this device.";
+      }
+    });
+    return false;
+  }
+
+  const destination = read();
+  if (destination === "/") return false;
+  win.location.replace(destination);
+  return true;
+}
+
 export const toursDestination = { label: "Tours", href: "/tours" };
 
 export const switcherUtilityPages = [

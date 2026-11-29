@@ -8,6 +8,7 @@ import { mountPrefs } from "./shell.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountAutoRefresh } from "./auto-refresh.mjs";
 import { mountNavigation } from "./navigation.js";
+import { applyOpeningPagePreference } from "./routes.js";
 import { mountNewVersionNotice } from "./ui-new-version.generated.js";
 
 export function mountAppShell(root = document, pathname = globalThis.location?.pathname || "/") {
@@ -235,7 +236,7 @@ function mountAccount(root, host, pathname, reactWorkspaceRequested, ready) {
   const boundary = privateSession();
   const workspace = reactWorkspaceRequested ? mountFlaggedWorkspace(root, pathname, () => !boundary?.revoked) : null;
   if (workspace) root.defaultView.addEventListener("doctorcre-session-invalidated", () => workspace.dispose(), { once: true });
-  let lastVerified = null;
+  let lastVerified = null, openingPageApplied = false;
   const sessionStatus = root.createElement('p');
   sessionStatus.setAttribute('role','status'); sessionStatus.hidden = true;
   host.after(sessionStatus);
@@ -249,6 +250,10 @@ function mountAccount(root, host, pathname, reactWorkspaceRequested, ready) {
         panel.querySelector("#accountStatus").textContent = "";
       }
       const identity = partnerIdentity(session);
+      if (identity && !openingPageApplied) {
+        openingPageApplied = true;
+        if (applyOpeningPagePreference(root, identity.slug)) return;
+      }
       showPartner(identity);
       workspace?.setIdentity(identity);
       if (boot.mode === "live" && pathname === "/" && identity && help && !preferences.hasSeenWalkthrough(identity.slug)) {
