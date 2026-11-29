@@ -117,7 +117,10 @@ test("A fresh launch paints the saved page first even with a delayed session", a
   ] as const) {
     await t.test(`${width}px paints ${name} first`, async (t) => {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
-      t.after(() => page.close());
+      t.after(async () => {
+        await page.unrouteAll({ behavior: "wait" });
+        await page.close();
+      });
       const origin = "https://app.doctorcre.com";
       const seeded = await page.request.post(`${server.origin}/api/test/seed`, {
         data: { namespace: `settings-first-paint-${width}`, viewer: "joe", reset: true },
