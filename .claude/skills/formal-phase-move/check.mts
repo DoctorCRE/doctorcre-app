@@ -9,7 +9,9 @@ const changePath = `/api/engine/deals/${dealId}/changes`;
 const assets = await appAssetSnapshot();
 const dealVersion = 7;
 
-async function openBoard(t: TestContext) {
+type PhaseReceipt = { change_id: number } | { rebased: true; intervening_change_ids: number[] };
+
+async function openBoard(t: TestContext, moveReceipt: PhaseReceipt = { change_id: dealVersion }) {
   let phase = "negotiation";
   let holdNextReply = false;
   let holdBoard = false;
@@ -49,7 +51,7 @@ async function openBoard(t: TestContext) {
               return Response.json({ error: "version_conflict" }, { status: 409 });
             }
             phase = move.to;
-            const receipt = { deal_id: dealId, change_id: dealVersion };
+            const receipt = { deal_id: dealId, ...moveReceipt };
             if (holdNextReply) {
               moved.resolve();
               await reply.promise;
@@ -121,7 +123,7 @@ test("Cancel leaves the reviewed phase in place and sends no write", async (t) =
 
 for (const newer of [false, true]) {
   test(`Undo uses the version returned by the move with ${newer ? "a newer" : "no newer"} engine change`, async (t) => {
-    const board = await openBoard(t);
+    const board = await openBoard(t, { change_id: 9 });
     assert.equal(board.writes.length, 0);
     await board.confirm();
     const undo = board.page.locator(".toast").getByRole("button", { name: "Undo", exact: true });
@@ -139,13 +141,22 @@ for (const newer of [false, true]) {
       board.writes.map(({ seen_change_id, phase }) => [seen_change_id, phase]),
       [
         [7, { from: "negotiation", to: "legal" }],
-        [7, { from: "legal", to: "negotiation" }],
+        [9, { from: "legal", to: "negotiation" }],
       ],
     );
     assert.notEqual(board.writes[0]?.idempotency_key, board.writes[1]?.idempotency_key);
     await board.phaseCard(newer ? "closing" : "negotiation").waitFor();
   });
 }
+
+test("A rebased phase save offers no Undo without a returned version", async (t) => {
+  const board = await openBoard(t, { rebased: true, intervening_change_ids: [8] });
+  await board.confirm();
+  const toast = board.page.locator(".toast").filter({ hasText: "Example deal moved to Legal" });
+  await toast.waitFor();
+  assert.equal(await toast.getByRole("button", { name: "Undo", exact: true }).count(), 0);
+  await board.phaseCard("legal").waitFor();
+});
 
 test("An older move reply leaves a newer visible board phase in place", async (t) => {
   const board = await openBoard(t);
@@ -161,7 +172,7 @@ test("An older move reply leaves a newer visible board phase in place", async (t
   await board.phaseCard("closing").waitFor();
   board.finishMove();
   await board.dialog.waitFor({ state: "hidden" });
-  assert.equal(
+  assert.deepEqual(
     [await board.phaseCard("closing").count(), await board.phaseCard("legal").count()],
     [1, 0],
     "Closing is already visible when the earlier Legal acknowledgement returns",
