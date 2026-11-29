@@ -1,5 +1,7 @@
 {
   "entry": [
+    ".foreman/mutate.ts",
+    ".foreman/production-check.ts",
     "docs/verification/introduction-request/map.ts",
     "docs/statecharts/broker-cheat-sheet/BrokerSheet.map.mjs",
     "docs/portal-model/view.ts",
