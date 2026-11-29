@@ -93,7 +93,8 @@ const state = {
   closedDeals: null,
   lostDeals: null,
   parkedOpen: false,
-  collapsedColumns: new Set(),
+  boardFolds: new Set(),
+  listFolds: new Set(),
   /** Ids, never rows: a lifted card, a chosen column, an open panel, a move in hand. */
   lifted: null,
   target: null,
@@ -451,9 +452,9 @@ function dealListGroupHtml({ slug, label, deals }, expanded) {
 }
 
 function dealListHtml({ columns, parked, unplaced }) {
-  const phases = columns.map(column => dealListGroupHtml(column, !state.collapsedColumns.has(column.slug)));
+  const phases = columns.map(column => dealListGroupHtml(column, !state.listFolds.has(column.slug)));
   if (unplaced.length) phases.push(dealListGroupHtml(
-    { slug: 'unplaced', label: 'Deals that need a phase', deals: unplaced }, !state.collapsedColumns.has('unplaced'),
+    { slug: 'unplaced', label: 'Deals that need a phase', deals: unplaced }, !state.listFolds.has('unplaced'),
   ));
   phases.push(dealListGroupHtml({ slug: 'parked', label: 'Parked', deals: parked }, state.parkedOpen));
   return `<div class="deal-list"><div class="deal-list-head" aria-hidden="true"><span>Deal</span><span>Next step</span><span>Owner</span></div>${phases.join('')}</div>`;
@@ -558,15 +559,12 @@ function renderBoard() {
     const insert = list ? 'beforebegin' : 'afterend';
     (lane ?? board).insertAdjacentHTML(lane ? insert : 'afterbegin', list ? dealListHtml(grouped) : grouped.columns.map((column) => {
       const cards = urgencyOrder(column.deals);
-      const collapsed = state.collapsedColumns.has(column.slug);
-      const content = collapsed
-        ? `<p class="stage-preview">${cards.slice(0,2).map(d => `<span>${esc(dealTitle(d))}</span>`).join('')}${cards.length > 2 ? `<span>${cards.length - 2} more</span>` : ''}</p>`
-        : cards.map(cardHtml).join('');
+      const collapsed = state.boardFolds.has(column.slug);
       const chosen = state.lifted && state.target === column.slug;
       return `<section class="kanban-column" data-column="${esc(column.slug)}" ${!state.boardFromEngine && !cards.length && !state.showEmptyStages ? 'data-hide-empty="true" ' : ''}data-collapsed="${collapsed}"${chosen ? ' data-drop="true"' : ''}
         aria-label="${esc(column.label)}, ${cards.length} cards">
         <h3 title="${esc(PHASE_TRIGGERS[column.slug])}"><button type="button" data-collapse-stage="${esc(column.slug)}" aria-expanded="${!collapsed}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${esc(column.label)}"><span>${esc(column.label)}</span><small>${cards.length}</small></button></h3>
-        ${content}${collapsed ? '' : `<button class="column-add" type="button" data-add-to="${esc(column.value)}" aria-label="Add deal to ${esc(column.label)}">+ Add deal</button>`}
+        ${collapsed ? '' : `${cards.map(cardHtml).join('')}<button class="column-add" type="button" data-add-to="${esc(column.value)}" aria-label="Add deal to ${esc(column.label)}">+ Add deal</button>`}
       </section>`;
     }).join('') + (state.boardFromEngine ? '' : emptyStagesNote(grouped.columns.filter(c => !c.deals.length).length)) + `<details class="parked-lane"${state.parkedOpen ? ' open' : ''}><summary>Parked · ${grouped.parked.length}</summary><div class="parked-cards">${grouped.parked.map(cardHtml).join('')}</div></details>`);
   } });
@@ -662,9 +660,23 @@ function noteCellBase(cell, event) {
   state.fieldBase.set(cell, nextCellBase(state.fieldBase.get(cell) || null, seen));
 }
 
+// Device layout preferences survive sign-out, like dealroom-theme.
+const boardFoldKey = (actor, phase) => `dealroom-board-fold:${actor}:${phase}`;
+
+function readBoardFolds(actor) {
+  if (actor) {
+    try {
+      return new Set(OPEN_COLUMNS.map(({ slug }) => slug)
+        .filter(slug => localStorage.getItem(boardFoldKey(actor, slug)) === 'true'));
+    } catch {}
+  }
+  return new Set();
+}
+
 function applyBoardSnapshot(board) {
   const previousPanelRow = state.deals.get(state.panelDeal);
   const previousActor = state.selfActor;
+  const firstRead = !state.boardRead;
   state.boardRead = true;
   const saveSwitchChanged = Boolean(state.nextDealSaves) !== (board.next_deal_saves === true);
   state.selfActor = board.actor || state.client.selfActor || state.selfActor;
@@ -676,9 +688,11 @@ function applyBoardSnapshot(board) {
   syncProspects(board.engine_prospects === true);
   if (boardSourceChanged || saveSwitchChanged) renderReceipts();
   const actorChanged = previousActor && previousActor !== state.selfActor;
+  if (firstRead || previousActor !== state.selfActor) state.boardFolds = readBoardFolds(state.selfActor);
   bindDraftActor(state.selfActor);
   if (actorChanged || saveSwitchChanged) automaticPhase.clear();
   if (actorChanged) {
+    state.listFolds.clear();
     pageDocContext?.clear();
     const contextRead = pageDocContext?.begin('getBoard');
     pageDocContext?.finish(contextRead, board);
@@ -2774,8 +2788,18 @@ function wireBoard() {
     if (!toggle) return;
     const slug = toggle.dataset.collapseStage;
     if (slug === 'parked') { toggleParked(); return; }
-    if (state.collapsedColumns.has(slug)) state.collapsedColumns.delete(slug);
-    else state.collapsedColumns.add(slug);
+    const list = state.view === 'list';
+    const folds = list ? state.listFolds : state.boardFolds;
+    const folded = !folds.has(slug);
+    if (folded) folds.add(slug);
+    else folds.delete(slug);
+    if (!list && state.selfActor) {
+      try {
+        const key = boardFoldKey(state.selfActor, slug);
+        if (folded) localStorage.setItem(key, 'true');
+        else localStorage.removeItem(key);
+      } catch {}
+    }
     renderBoard();
   });
 

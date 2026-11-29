@@ -6,15 +6,14 @@ import worker from "../src/worker.js";
 import { chromium } from "./browser-harness.mjs";
 
 const dealId = "00000000-0000-4000-8000-00000000d170";
-const session = { actor: { slug: "joe" }, csrf_token: "synthetic-csrf" };
-
 async function openBoard(t: TestContext) {
   const writes: unknown[] = [];
+  let actor = "joe";
   const deal = () => ({
     id: dealId,
     name: "Example Aspen Dental Relocation",
     owner: "dell",
-    phase: "negotiation",
+    phase: writes.length ? "legal" : "negotiation",
     operating_state: "active",
     seen: 7 + writes.length,
     open_actions: [],
@@ -23,7 +22,7 @@ async function openBoard(t: TestContext) {
     GIT_SHA: "0".repeat(40),
     APP_ENV: "fixture",
     ENGINE_ROUTING: { get: async () => "on" },
-    CARR: { fetch: async () => Response.json(session) },
+    CARR: { fetch: async () => Response.json({ actor: { slug: actor }, csrf_token: "synthetic-csrf" }) },
     ENGINE: {
       fetch: async (request: Request) => {
         const path = new URL(request.url).pathname;
@@ -35,7 +34,7 @@ async function openBoard(t: TestContext) {
         if (path === "/api/engine/deals")
           return Response.json({
             schema_version: "local-deals-board.v2",
-            actor: "joe",
+            actor,
             deals: [deal()],
             closed_deals: [],
             lost_deals: [],
@@ -49,8 +48,14 @@ async function openBoard(t: TestContext) {
   const server = await startWorkerFixture({ assets: await appAssetSnapshot(), env });
   t.after(() => server.close());
   const browser = await chromium.launch();
-  t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  t.after(async () => {
+    try {
+      await page.unrouteAll({ behavior: "wait" });
+    } finally {
+      await browser.close();
+    }
+  });
   await page.route(/\/(mcp|api\/engine\/.*)$/, async (route) => {
     const request = route.request();
     const body = request.postData();
@@ -68,11 +73,28 @@ async function openBoard(t: TestContext) {
       body: Buffer.from(await reply.arrayBuffer()),
     });
   });
-  await page.goto(`${server.origin}/deals?mode=live`);
+  const boardUrl = `${server.origin}/deals?mode=live`;
+  await page.goto(boardUrl);
   const card = page.locator(`.kanban-card[data-id="${dealId}"]`);
   await card.waitFor();
   const question = page.getByRole("dialog", { name: "Move this deal to Legal?" });
-  return { page, card, question, writes };
+  return {
+    page,
+    card,
+    question,
+    writes,
+    async signInAs(partner: "joe" | "dell") {
+      await page.evaluate(async () => {
+        const sessionPath = "/js/private-session.js";
+        const { privateSession } = await import(sessionPath);
+        privateSession().revoke("signed-out");
+      });
+      await page.waitForURL("**/public-shell/session-ended.html");
+      actor = partner;
+      await page.goto(boardUrl);
+      await card.waitFor();
+    },
+  };
 }
 
 test("dragging a card asks one short question and moves only on Move to the phase", async (t) => {
@@ -111,4 +133,41 @@ test("the keyboard move asks the same question", async (t) => {
   await page.keyboard.press("Enter");
   await question.waitFor({ state: "hidden" });
   assert.deepEqual(writes, [{ seen_change_id: 7, phase: { from: "negotiation", to: "legal" } }]);
+});
+
+test("a folded Board phase stays folded for this partner and still accepts a confirmed drop", async (t) => {
+  const { page, card, question, writes, signInAs } = await openBoard(t);
+  const legal = page.locator('.kanban-column[data-column="legal"]');
+  const collapse = legal.getByRole("button", { name: "Collapse Legal" });
+  const expand = legal.getByRole("button", { name: "Expand Legal" });
+
+  await collapse.click();
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  const listLegal = page.locator('.deal-list-phase[data-column="legal"]').getByRole("button");
+  assert.equal(await listLegal.getAttribute("aria-expanded"), "true", "the Board fold leaves List expanded");
+  await page.getByRole("button", { name: "Board", exact: true }).click();
+
+  await page.reload();
+  await expand.waitFor();
+  await signInAs("dell");
+  await collapse.waitFor();
+  await signInAs("joe");
+  await expand.waitFor();
+
+  await card.dragTo(legal);
+  await question.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.deepEqual(writes, []);
+  assert.equal(await page.locator('.kanban-column[data-column="negotiation"]').locator(card).count(), 1);
+
+  await card.dragTo(legal);
+  await question.getByRole("button", { name: "Move to Legal" }).click();
+  await expand.getByText("1", { exact: true }).waitFor();
+  assert.match((await legal.textContent()).trim(), /^Legal\s*1$/);
+  assert.deepEqual(writes, [{ seen_change_id: 7, phase: { from: "negotiation", to: "legal" } }]);
+
+  await expand.click();
+  await legal.locator(card).waitFor();
+  await page.reload();
+  await collapse.waitFor();
+  await legal.locator(card).waitFor();
 });
