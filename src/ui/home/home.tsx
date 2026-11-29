@@ -207,10 +207,6 @@ export function inboxRefusal(code: unknown): string {
 }
 const message = (error: unknown) =>
   error instanceof Error ? error.message : "Result uncertain. Retry the same request.";
-export function markHomePainted(host: HTMLElement) {
-  host.dispatchEvent(new Event("doctorcre:home-painted"));
-}
-
 export function markHomeReady(host: HTMLElement) {
   if (host.dataset.homeReady) return;
   host.dataset.homeReady = "true";
@@ -240,8 +236,7 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
       navigator.onLine && document.visibilityState === "visible" && !saving.size ? 60_000 : false,
   });
   useLayoutEffect(() => {
-    const host = document.getElementById("homeRoot");
-    if (home && host) markHomePainted(host);
+    if (home) document.dispatchEvent(new Event("doctorcre:page-painted"));
   }, [home]);
   const meetings = useQuery({
     queryKey: ["home-meetings"],

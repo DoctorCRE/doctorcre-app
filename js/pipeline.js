@@ -35,7 +35,7 @@ import { createLiveClient, dealTypeLabel } from './live-client.js';
 import { emailSubject, emailPlaceholderText, loadEvidence, renderEvidence } from './correspondence.js';
 import { dealToursFromEngine, dealsSaveToEngine, deploymentIdentity, resolveDealroomBoot } from './boot-mode.js';
 import { ACTOR_LABEL, authorLabel } from './client.js';
-import { finishFirstPaint, mountNotificationBadge, mountPrefs, showFirstPaintFailure } from './shell.js';
+import { mountNotificationBadge, mountPrefs } from './shell.js';
 import { formatCalendarDate } from './visual-system.js';
 import { BUSINESS_TIME_ZONE, businessDay } from './business-date.js';
 import {
@@ -3509,12 +3509,7 @@ async function boot() {
 
   addDealRequested = takeAddDealRequest();
   window.addEventListener('doctorcre-session-invalidated', () => { addDealRequested = false; }, { once: true });
-  try {
-    state.client = resolved.mode === 'live' ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
-  } catch {
-    showFirstPaintFailure(document, 'The board is unavailable.');
-    return;
-  }
+  state.client = resolved.mode === 'live' ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
   mountDock();
   wire();
   renderChips();
@@ -3537,7 +3532,7 @@ async function boot() {
   $('listView').setAttribute('aria-pressed',String(state.view === 'list'));
   $('lostView').setAttribute('aria-pressed',String(state.view === 'lost'));
   $('closedView').setAttribute('aria-pressed',String(state.view === 'closed'));
-  finishFirstPaint(document);
+  document.dispatchEvent(new Event("doctorcre:page-painted"));
   const linkedDeal = incomingScope.get('deal');
   const opening = linkedDeal && openWorkspace(linkedDeal);
   const board = loadBoard();

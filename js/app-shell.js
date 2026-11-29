@@ -4,7 +4,7 @@ import { createMcpRequests } from './mcp-requests.mjs';
 import { privateSession } from './private-session.js';
 import { mountAppLayout } from "./app-layout.js";
 import { TOUCH_LAYOUT } from "./touch-layout.js";
-import { finishFirstPaint, mountPrefs, showFirstPaintFailure } from "./shell.js";
+import { mountPrefs } from "./shell.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountAutoRefresh } from "./auto-refresh.mjs";
 import { mountNavigation } from "./navigation.js";
@@ -136,12 +136,7 @@ async function mountHome(root) {
   }
   if (boundary?.revoked) return;
   mountAppShell(root, location.pathname, initialSession);
-  root.getElementById("homeRoot").addEventListener("doctorcre:home-painted", () => finishFirstPaint(root), { once: true });
-  try {
-    await import("./ui-inbox.generated.js");
-  } catch {
-    if (!boundary?.revoked) showFirstPaintFailure(root, "Inbox unavailable.");
-  }
+  await import("./ui-inbox.generated.js");
 }
 
 function mountFlaggedWorkspace(root, pathname, sessionIsValid) {

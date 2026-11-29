@@ -169,81 +169,78 @@ test("A fresh launch waits for the session before opening a page or asking for s
   }
 });
 
-test("Home inbox bundle startup", async (t) => {
-  const server = await (await createQaServer()).start();
-  t.after(() => server.close());
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const bundle = "**/js/ui-inbox.generated.js";
-  async function newPartnerPage(t: test.TestContext, namespace: string, width: number) {
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
-    t.after(async () => {
-      await page.unrouteAll({ behavior: "ignoreErrors" });
-      await page.close();
-    });
-    const seeded = await page.request.post(`${server.origin}/api/test/seed`, {
-      data: { namespace, viewer: "joe", reset: true },
-    });
-    assert.equal(seeded.ok(), true);
-    return page;
-  }
-
-  await t.test("keeps a visible loading state while the inbox bundle is held", async (t) => {
-    const page = await newPartnerPage(t, "settings-home-held", 1440);
-    const releaseBundle = Promise.withResolvers<void>();
-    await page.route(bundle, async (route) => {
-      await releaseBundle.promise;
-      await route.continue();
-    });
-
-    try {
-      await Promise.all([page.waitForRequest(bundle), page.goto(server.origin, { waitUntil: "domcontentloaded" })]);
-      const navigation = page.getByRole("navigation", { name: "Primary navigation" });
-      await navigation.getByRole("link", { name: "Home", exact: true }).waitFor();
-      const loading = page.getByRole("status").filter({ hasText: /^Loading…$/ });
-      assert.ok(await loading.isVisible(), "Home lost its visible loading status while the bundle was held");
-    } finally {
-      releaseBundle.resolve();
-    }
-
-    await page.locator("#homeRoot[data-home-ready]").waitFor({ state: "visible" });
-    assert.equal(await page.locator(".app-first-loading").count(), 0);
-  });
-
-  await t.test("offers a reload when the inbox bundle is aborted", async (t) => {
-    const page = await newPartnerPage(t, "settings-home-aborted", 390);
-    await page.route(bundle, (route) => route.abort());
-
-    await page.goto(server.origin);
-    const failure = page.getByRole("status").filter({ hasText: "Inbox unavailable" });
-    await failure.waitFor();
-    const reload = failure.getByRole("button", { name: "Reload page" });
-    assert.ok(await reload.evaluate((button) => button.getBoundingClientRect().height >= 44));
-    await page.unroute(bundle);
-    await reload.click();
-    await page.locator("#homeRoot[data-home-ready]").waitFor({ state: "visible" });
-    assert.equal(await failure.count(), 0);
-  });
-});
-
-test("The startup loading status leaves the DOM after the page mounts", async (t) => {
+test("Startup keeps Loading until paint and offers a reload after entry failure", async (t) => {
   const server = await (await createQaServer()).start();
   t.after(() => server.close());
   const browser = await chromium.launch();
   t.after(() => browser.close());
 
-  for (const path of ["/", "/deals", "/clients", "/vendors"]) {
-    await t.test(path, async (t) => {
-      const page = await browser.newPage();
-      t.after(() => page.close());
+  for (const [name, path, destination, script, message, painted, throws] of [
+    ["Home shell", "/", "/", "app-shell.js", "Inbox unavailable.", "#homeRoot[data-home-ready]"],
+    ["Home inbox", "/", "/", "ui-inbox.generated.js", "Inbox unavailable.", "#homeRoot[data-home-ready]"],
+    ["Deals shell", "/deals", "/deals", "app-shell.js", "The board is unavailable.", "#boardView"],
+    ["Deals", "/deals", "/deals", "pipeline.js", "The board is unavailable.", "#boardView"],
+    ["Saved Deals launch", "/", "/deals", "pipeline.js", "The board is unavailable.", "#boardView"],
+    ["Clients", "/clients", "/clients", "workspace-business.js", "Records unavailable.", "#searchInput"],
+    [
+      "Clients entry throws",
+      "/clients",
+      "/clients",
+      "workspace-business.js",
+      "Records unavailable.",
+      "#searchInput",
+      true,
+    ],
+    ["Vendors", "/vendors", "/vendors", "workspace-business.js", "Records unavailable.", "#searchInput"],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const phone = name === "Home inbox" || name === "Vendors";
+      const page = await browser.newPage({ viewport: { width: phone ? 390 : 1440, height: 900 } });
+      const releaseEntry = Promise.withResolvers<void>();
+      t.after(async () => {
+        releaseEntry.resolve();
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+        await page.close();
+      });
       const seeded = await page.request.post(`${server.origin}/api/test/seed`, {
-        data: { namespace: `first-paint-${path.slice(1) || "home"}`, viewer: "joe", reset: true },
+        data: { namespace: `startup-${name.replaceAll(" ", "-").toLowerCase()}`, viewer: "joe", reset: true },
       });
       assert.equal(seeded.ok(), true);
-      await page.goto(`${server.origin}${path}`);
-      if (path === "/") await page.locator("#homeRoot[data-home-ready]").waitFor({ state: "visible" });
-      else await page.getByRole("region", { name: "App controls" }).waitFor();
-      assert.equal(await page.locator(".app-first-loading").count(), 0, "startup status is still in the DOM");
+      if (path !== destination) {
+        await page.addInitScript(() => localStorage.setItem("dealroom-open-on-joe", "/deals"));
+      }
+
+      const entry = `**/js/${script}`;
+      const held = Promise.withResolvers<void>();
+      await page.route(entry, async (route) => {
+        held.resolve();
+        await releaseEntry.promise;
+        if (throws) {
+          return route.fulfill({ contentType: "text/javascript", body: 'throw new Error("Synthetic startup error");' });
+        }
+        await route.abort();
+      });
+
+      await page.goto(server.origin + path, { waitUntil: "commit" });
+      await held.promise;
+      assert.equal(new URL(page.url()).pathname, destination);
+      const loading = page.getByRole("status").filter({ hasText: /^Loading…$/ });
+      await loading.waitFor({ timeout: 5_000 });
+      assert.equal(await loading.count(), 1);
+      assert.equal(await page.locator(painted).isVisible(), false);
+
+      releaseEntry.resolve();
+      const failure = page.getByRole("status").filter({ hasText: message });
+      const reload = failure.getByRole("button", { name: "Reload page" });
+      await reload.waitFor({ timeout: 5_000 });
+      if (phone) assert.ok(await reload.evaluate((button) => button.getBoundingClientRect().height >= 44));
+      assert.equal(await loading.count(), 0);
+
+      await page.unroute(entry);
+      await reload.click();
+      await page.locator(painted).waitFor();
+      assert.equal(new URL(page.url()).pathname, destination);
+      assert.equal(await page.locator(".app-first-loading").count(), 0);
     });
   }
 });

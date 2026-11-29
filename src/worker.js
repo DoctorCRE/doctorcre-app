@@ -282,7 +282,6 @@ ${await response.text()}`;
     : null;
   const rewriter = new HTMLRewriter().on('html', {
     element(node) {
-      if (workPage) node.setAttribute('data-first-paint', '');
       if (homeToday) node.setAttribute('data-home-today-from-engine', '');
       if (partnerSignIn) {
         node.setAttribute('data-updates-from-engine', '');
