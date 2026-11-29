@@ -17,3 +17,11 @@ start:
 # The fixture preview starts with no secrets.
 secrets: []
 verify_skill: .claude/skills/verify-doctorcre-app/SKILL.md
+mutation:
+  command: node .foreman/mutate.ts
+  sample_cap: 10
+production_check:
+  # Production publication starts after the main-push CI run finishes.
+  command: node .foreman/production-check.ts "$1" 3000
+  not_deployed_exit: 3
+  timeout_seconds: 3005
