@@ -1,4 +1,4 @@
-import { test } from "./privacy";
+import { test } from "./privacy.ts";
 
 test("36 unit:calendar-open-deal", async () => {
   test.skip(

@@ -58,8 +58,10 @@ test('a linked Deals detail 503 or timeout leaves board refresh and change-feed 
   for (const failure of ['503', 'timeout']) await t.test(failure, async t => {
     const held = Promise.withResolvers();
     const cursor = 'demo-deals-cursor';
+    const deal = 'd14';
+    let detailRead;
     const { page } = await open(t, {
-      deal: 'd14',
+      deal,
       reducedMotion: 'reduce',
       async prepareLive(page, seed) {
         t.after(held.resolve);
@@ -73,13 +75,24 @@ test('a linked Deals detail 503 or timeout leaves board refresh and change-feed 
           const result = name === 'deal-room-board' ? { actor: 'joe', deals: seed.deals } : { ok: true };
           return route.fulfill({ json: { result: { content: [{ type: 'text', text: JSON.stringify(result) }] } } });
         });
+        detailRead = page.waitForRequest(request => {
+          if (!request.url().endsWith('/mcp')) return false;
+          const { name, arguments: args } = request.postDataJSON().params;
+          return name === 'get-deal-room' && args.deal === deal;
+        });
       },
     });
+    await detailRead;
     await waitForAsync(page, async expected =>
       (await import('/js/pipeline.js')).state.boardSync.status().cursor === expected, cursor);
     const elapsed = failure === 'timeout' ? 10_000 : 0;
-    if (elapsed) await page.clock.runFor(elapsed);
-    await page.locator('#panelBody').getByText('Updates temporarily unavailable', { exact: true }).waitFor();
+    const unavailable = page.locator('#panelBody').getByText('Updates temporarily unavailable', { exact: true });
+    if (elapsed) {
+      await page.clock.runFor(elapsed - 1);
+      assert.equal(await unavailable.isVisible(), false, 'the held detail is still pending before the deadline');
+      await page.clock.runFor(1);
+    }
+    await unavailable.waitFor();
     assert.equal(await page.getByRole('button', { name: 'Back to deals', exact: true }).isVisible(), true);
 
     const board = page.waitForResponse(response => {

@@ -699,7 +699,6 @@
     "tests/walks/29-unit-email-action-semantics.spec.ts": "0984558b708d3228352d60a476e9df37dd66686ec057662a8ee1eb9323fb692b",
     "tests/walks/30-unit-email-communicated-summary.spec.ts": "11804029fc0c27448700c9692e648c9e24869a2434605fb99d0ab8716e4d8871",
     "tests/walks/31-unit-email-file-defer-u1.spec.ts": "3b0168e1f7283d244bc27560058a291af8f84cd828869bfccbbead0e1c9ed026",
-    "tests/walks/36-unit-calendar-open-deal.spec.ts": "8d563902fddc9d1eb6a4992c738c2a15e8f3a1a8dbd4cb02b392d1012efd526e",
     "tests/walks/37-WR572-S11.spec.ts": "bd3b1031b1de0518d33eccb3960fa25c66ddb3f3d4d709495eb39e484650326f",
     "tests/walks/38-unit-call-review-labels.spec.ts": "368b2bb79efc72a462b6f3e068553e73bde0f7bf8dab66af56f77311c80c4a87",
     "tests/walks/39-unit-transcript-recovery-call-budget.spec.ts": "9ee54310f8b15e5ec406a18187874b365b421d2a51187cd060980c00e583355d",
