@@ -16,13 +16,14 @@ const phases = [
   ["legal", "Legal"],
   ["due_diligence", "Due Diligence"],
   ["closing", "Closing"],
-];
+] satisfies [string, string][];
 
-const deals = Array.from({ length: 20 }, (_, n) => ({
+const dealPhases = [...Array<string>(12).fill("pending"), ...phases.map(([phase]) => phase), "pending"];
+const deals = dealPhases.map((phase, n) => ({
   id: `00000000-0000-4000-8000-${String(n + 1).padStart(12, "0")}`,
   name: `Example Practice ${n + 1}`,
   owner: "joe",
-  phase: n < 12 ? "pending" : phases[(n - 12) % phases.length][0],
+  phase,
   operating_state: "active",
   attention: n === 0 ? { reason: "A next step is late." } : null,
   open_actions: [
@@ -46,6 +47,12 @@ const deals = Array.from({ length: 20 }, (_, n) => ({
     },
   }),
 }));
+
+const [plainDeal] = deals;
+const movedDeal = deals.find((deal) => deal.phase_change);
+assert.ok(plainDeal && movedDeal);
+const [plainStep] = plainDeal.open_actions;
+assert.ok(plainStep);
 
 const parked = {
   id: "00000000-0000-4000-8000-000000000021",
@@ -124,9 +131,9 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
       assert.equal(await list.locator(".deal-row").count(), deals.length);
       const plain = list
         .locator(".deal-row")
-        .filter({ has: page.getByRole("button", { name: deals[0].name, exact: true }) });
-      const next = plain.getByText(deals[0].open_actions[0].description, { exact: true });
-      assert.equal(await next.getAttribute("title"), deals[0].open_actions[0].description);
+        .filter({ has: page.getByRole("button", { name: plainDeal.name, exact: true }) });
+      const next = plain.getByText(plainStep.description, { exact: true });
+      assert.equal(await next.getAttribute("title"), plainStep.description);
       assert.equal(await next.evaluate((el) => getComputedStyle(el).textOverflow), "ellipsis");
       assert.equal(await plain.getByText("Due Nov 17", { exact: true }).getAttribute("data-tone"), "late");
       assert.equal(await plain.getByText("Needs attention", { exact: true }).isVisible(), true);
@@ -136,14 +143,14 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
 
       const moved = list
         .locator(".deal-row")
-        .filter({ has: page.getByRole("button", { name: deals[11].name, exact: true }) });
+        .filter({ has: page.getByRole("button", { name: movedDeal.name, exact: true }) });
       const receipt = moved.locator(".auto-move");
       assert.equal(await receipt.getByText("Moved automatically", { exact: true }).isVisible(), true);
       assert.equal(await receipt.getByText("Mon, Nov 16, 2026", { exact: true }).isVisible(), true);
       assert.equal(await receipt.getByText(/Call on/).isVisible(), true);
       assert.equal(await moved.getByRole("button", { name: "Undo" }).count(), 0);
       const [summaryBox, moveBox, plainBox] = await Promise.all([
-        moved.getByRole("button", { name: deals[11].name, exact: true }).boundingBox(),
+        moved.getByRole("button", { name: movedDeal.name, exact: true }).boundingBox(),
         receipt.boundingBox(),
         plain.boundingBox(),
       ]);
@@ -152,24 +159,19 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
       if (width >= 1024 && !hasTouch) assert.ok(moveBox.height < 26, "the receipt fits on the second line");
       if (!hasTouch) assert.ok(plainBox.height >= 34 && plainBox.height <= (width === 390 ? 64 : 40));
       const nextBox = await next.boundingBox();
-      const nameBox = await plain.getByRole("button", { name: deals[0].name, exact: true }).boundingBox();
+      const nameBox = await plain.getByRole("button", { name: plainDeal.name, exact: true }).boundingBox();
       assert.ok(nextBox && nameBox);
       if (width === 390) assert.ok(nextBox.y >= nameBox.y + nameBox.height);
       else assert.ok(Math.abs(nextBox.y + nextBox.height / 2 - nameBox.y - nameBox.height / 2) < 1);
       if (width === 1280 && height === 640 && !hasTouch) {
-        const density = await list.locator(".deal-row").evaluateAll((rows) => {
+        const visible = await list.locator(".deal-row").evaluateAll((rows) => {
           const area = rows[0]?.closest("#kanban")?.getBoundingClientRect();
-          const bounds = rows.map((row) => {
-            const { top, bottom, height } = row.getBoundingClientRect();
-            return { top, bottom, height, name: row.querySelector("h4")?.textContent };
-          });
-          return {
-            height: area?.height,
-            visible: bounds.filter((box) => area && box.top >= area.top && box.bottom <= area.bottom).length,
-            rows: bounds.slice(0, 12),
-          };
+          return rows.filter((row) => {
+            const box = row.getBoundingClientRect();
+            return area && box.top >= area.top && box.bottom <= area.bottom;
+          }).length;
         });
-        assert.ok(density.visible >= 11, JSON.stringify(density));
+        assert.ok(visible >= 11, `${visible} rows fit`);
       }
 
       const phase = headings.first().getByRole("button");
