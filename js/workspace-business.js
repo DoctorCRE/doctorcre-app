@@ -34,7 +34,7 @@ import {
   displayedFreshness, echoesQuery, emptyCopy, expireSession, filterChips, freshnessSignature, hasActiveFilters,
   isSessionExpiry, listPhase, listRequestUrl, ownerPresentation, pageSummary, panelTabTarget,
   parseViewState, partyKindText, recordRequestUrl, recordSections, recordedCode, recordedValue, refusalCopy,
-  ACCOUNTS_REQUEST_URL, CLIENT_STATUS_CHIPS, accountCountsUrl, accountsFrom, clientStatusWord, RELATIONSHIP_LEVELS, RELATIONSHIP_WORDS, clientPlace, defaultSort, placeCounts, holdsWholeList, relationshipCounts, rememberPayload, restoreSession, sameQuery, scrollIntent, searchBoxValue, showsTiles, sourceIsFresh,
+  ACCOUNTS_REQUEST_URL, CLIENT_STATUS_CHIPS, accountCountsUrl, accountsFrom, clientStatusWord, RELATIONSHIP_LEVELS, RELATIONSHIP_WORDS, clientPlace, defaultSort, placeCounts, holdsWholeList, relationshipCounts, rememberPayload, restoreSession, sameQuery, scrollIntent, searchBoxValue, searchPlaceholder, showsTiles, sourceIsFresh,
   tilesFrom, tilesRequestUrl, validListPayload, validRecordPayload, vendorRelationship, viewHref,
 } from "./workspace-business-model.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
@@ -437,7 +437,7 @@ function renderControls({ syncSearch = false } = {}) {
     : query.no_category ? "No category" : query.category && (facets.categories || []).find((option) => option.slug === query.category)?.label;
   // The account tiles hold no list of their own, so Find searches every client.
   if (dom.search) {
-    dom.search.placeholder = view.place && !query.accounts ? `Find in ${view.place}` : dataset === "clients" ? "Find a client" : "Find a vendor";
+    dom.search.placeholder = searchPlaceholder(query, view.place);
     dom.search.parentElement.style.setProperty("--hint-length", String(dom.search.placeholder.length));
   }
   dom.placeBack.hidden = !(view.place || query.category);

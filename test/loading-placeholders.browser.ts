@@ -201,11 +201,132 @@ test("Deals, a linked deal and Clients paint their rail, title and loading shape
         if (screen.title === "Deal") {
           assert.deepEqual(
             await page.getByRole("tablist", { name: "Deal workspace tabs" }).getByRole("tab").allTextContents(),
-            ["Overview", "Plan", "Activity", "Tours", "Documents", "Client portal"],
+            ["Overview", "Activity", "Tours", "Documents"],
           );
         }
       });
     }
+});
+
+test("Deals and Clients keep their loading layout and search wording when modules mount", async (t) => {
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(join(outDir, "site")),
+    env: {
+      APP_ENV: "production",
+      CARR: { fetch: async () => Response.json({ actor: { slug: "joe" } }) },
+      ENGINE_ROUTING: { get: async (key: string) => (key === "deals-from-engine" ? "on" : null) },
+    },
+  });
+  t.after(() => server.close());
+  for (const path of ["/deals", "/clients"]) {
+    await t.test(path, async (t) => {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      const modules = Promise.withResolvers<void>();
+      const reads = Promise.withResolvers<void>();
+      t.after(async () => {
+        modules.resolve();
+        reads.resolve();
+        await page.close();
+      });
+      await page.route(/\/js\/(app-shell|pipeline|workspace-business)\.js$/, async (route) => {
+        await modules.promise;
+        await route.continue();
+      });
+      await page.route("**/auth/session", (route) =>
+        route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic-placeholders" } }),
+      );
+      await page.route("**/mcp", async (route) => {
+        await reads.promise;
+        await reply(route, { ok: true, deals: [], items: [] });
+      });
+      const position = (selector: string) =>
+        page
+          .locator(selector)
+          .first()
+          .evaluate((node) => {
+            const { x, y } = node.getBoundingClientRect();
+            return { x, y };
+          });
+      const frame = () =>
+        path === "/deals"
+          ? Promise.all([position(".board-toolbar"), position(".board-placeholder-card")])
+          : page.locator("#searchInput").getAttribute("placeholder");
+      await page.goto(`${server.origin}${path}?mode=live`, { waitUntil: "commit" });
+      await page.waitForFunction(() => performance.getEntriesByName("first-contentful-paint").length > 0);
+      const first = await frame();
+      modules.resolve();
+      await page.waitForLoadState("domcontentloaded");
+      if (path === "/deals") await page.locator("#boardChips button").first().waitFor();
+      else await page.locator("#searchInput[placeholder='Find a client']").waitFor();
+      assert.deepEqual(await frame(), first);
+    });
+  }
+});
+
+test("A Plan deep link waits for the engine deal before showing optional tabs", async (t) => {
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(join(outDir, "site")),
+    env: {
+      CARR: { fetch: async () => new Response(null) },
+      ENGINE_ROUTING: { get: async (key: string) => (key === "deals-from-engine" ? "on" : null) },
+    },
+  });
+  t.after(() => server.close());
+  for (const [requested, hasPlan, selected] of [
+    ["plan", false, "Overview"],
+    ["plan", true, "Plan"],
+    ["activity", true, "Activity"],
+  ] as const) {
+    await t.test(`${requested}, ${hasPlan ? "with a plan" : "without a plan"}`, async (t) => {
+      const page = await browser.newPage();
+      const modules = Promise.withResolvers<void>();
+      const details = Promise.withResolvers<void>();
+      t.after(async () => {
+        modules.resolve();
+        details.resolve();
+        await page.close();
+      });
+      await page.route(/\/js\/(app-shell|pipeline)\.js$/, async (route) => {
+        await modules.promise;
+        await route.continue();
+      });
+      await page.route("**/auth/session", (route) =>
+        route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic-placeholders" } }),
+      );
+      await page.route("**/mcp", async (route) => {
+        const name = route.request().postDataJSON().params.name;
+        if (name !== "get-deal-room") return reply(route, name === "deal-room-board" ? board : { ok: true });
+        await details.promise;
+        const plan = hasPlan ? { today: "2026-11-25", rows: [], arrows: [] } : null;
+        await reply(route, { ...dealRoom, email_follow_ups: [], plan });
+      });
+      const tabs = page.getByRole("tablist", { name: "Deal workspace tabs" });
+      const tabLabels = () => tabs.getByRole("tab").allTextContents();
+      const selection = () => tabs.getByRole("tab", { selected: true }).allTextContents();
+      const always = ["Overview", "Activity", "Tours", "Documents"];
+      await page.goto(`${server.origin}/deals?mode=live&deal=${deal.id}&tab=${requested}`, { waitUntil: "commit" });
+      await page.locator(".deal-placeholder").waitFor();
+      assert.deepEqual(await tabLabels(), always);
+      assert.deepEqual(await selection(), [requested === "activity" ? "Activity" : "Overview"]);
+      const reading = page.waitForRequest(
+        (request) => request.url().endsWith("/mcp") && request.postDataJSON()?.params.name === "get-deal-room",
+      );
+      modules.resolve();
+      await reading;
+      assert.deepEqual(await tabLabels(), always);
+      assert.deepEqual(await selection(), [requested === "activity" ? "Activity" : "Overview"]);
+      details.resolve();
+      await tabs.getByRole("tab", { name: "Client portal" }).waitFor();
+      assert.deepEqual(
+        await tabLabels(),
+        hasPlan
+          ? ["Overview", "Plan", "Activity", "Tours", "Documents", "Client portal"]
+          : [...always, "Client portal"],
+      );
+      await page.getByRole("tabpanel", { name: selected }).waitFor();
+      assert.deepEqual(await selection(), [selected]);
+    });
+  }
 });
 
 type Answer = (route: Route, name: string) => Promise<void>;

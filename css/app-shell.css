@@ -156,11 +156,6 @@ body:is(.has-app-layout, [data-first-paint]) { margin: 0; padding: 0 0 var(--lay
 .app-shell-control, .app-shell-avatar { flex: none; }
 .doc-chat { bottom: calc(var(--layout-bottom) + 82px) !important; max-width: calc(100vw - 28px); }
 
-body[data-first-paint]:not(.has-app-layout) > .app-section-tabs {
-  min-height: var(--topbar-height);
-  padding-inline: var(--space-3);
-  border-bottom: var(--hairline-width) solid var(--hairline);
-}
 body[data-first-paint]:not(.has-app-layout) > :is(main, .shell) {
   max-width: none;
   width: 100%;
@@ -171,7 +166,7 @@ body[data-first-paint]:not(.has-app-layout) > :is(main, .shell) {
 body[data-first-paint]:not(.has-app-layout) > .footer,
 body[data-first-paint]:not(.has-app-layout) #appShell :is(.app-shell-search, [data-pref="theme"], #colorAssistButton) { display: none; }
 
-body[data-first-paint]:not(.has-app-layout) :is(#boardLive, #resultSummary) {
+body[data-first-paint]:not(.has-app-layout) #resultSummary {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -217,7 +212,7 @@ body[data-first-paint]:not(.has-app-layout) :is(#boardLive, #resultSummary) {
 /* The bars above and below the line cover anything drawn outside it, so its focus ring sits inside each button. */
 .app-new-version button:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: calc(var(--focus-width) * -1); }
 .app-layout-tabbar { position: sticky; top: 0; z-index: 80; display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-4); background: var(--ground); border-bottom: var(--hairline-width) solid var(--hairline); }
-:is(.app-layout-tabbar, .app-layout-tools):not(:has(a, button, input, select, textarea)), #appSidebarToggle[hidden] { display: none; }
+:is(.app-layout-tabbar, .app-layout-tools):not(:has(a, button, input, select, textarea)), html[data-home-today-from-engine] #appSidebarToggle { display: none; }
 .app-layout-topbar .app-shell-search { margin-inline-start: auto; }
 .app-layout-tabs { display: flex; align-items: center; margin-inline-end: auto; gap: var(--space-3); min-width: 0; overflow: auto; scrollbar-width: none; }
 .app-layout-tabs > [data-layout-slot=tabs] { display: flex; gap: var(--space-1); align-items: center; padding: 0; margin: 0; border: 0; background: transparent; flex: none; width: auto; max-width: 100%; box-shadow: none; }

@@ -35,8 +35,8 @@ export function requestedDealTab(params: URLSearchParams): WorkspaceTab {
   return tab === "plan" || tab === "activity" || tab === "client-portal" ? tab : "overview";
 }
 
-export function dealTabsHtml(selected: WorkspaceTab, engine: boolean) {
-  const isHidden = (id: WorkspaceTab) => !engine && (id === "plan" || id === "client-portal");
+export function dealTabsHtml(selected: WorkspaceTab) {
+  const isHidden = (id: WorkspaceTab) => id === "plan" || id === "client-portal";
   const active = isHidden(selected) ? "overview" : selected;
   return workspaceTabs
     .map(({ id, label }) => {

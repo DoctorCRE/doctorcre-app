@@ -3,7 +3,7 @@ import carrVersion from "../contracts/carr-interface.v1/version.json" with { typ
 import { routeContract, routeKey, actionLinkRoute, isRetiredPage } from "../js/routes.js";
 import { appShellMarkup, navigationItems } from '../js/navigation.js';
 import { boardPlaceholderHtml, dealPlaceholderHtml, dealTabsHtml, directoryTilePlaceholderHtml, requestedDealTab } from './ui/page-placeholders.ts';
-import { parseViewState, showsTiles } from '../js/workspace-business-model.js';
+import { clientPlace, parseViewState, searchPlaceholder, showsTiles } from '../js/workspace-business-model.js';
 import { isEngineDealDetail } from '../js/local-deals-model.js';
 
 const APP_ROUTES = new Map(Object.entries(routeContract.routes));
@@ -234,7 +234,7 @@ async function pageSwitches(env) {
   return { homeToday: homeOnEngine(env), dealsFromEngine, dealSavesFromEngine, clientsVendorsFromEngine, dealToursFromEngine };
 }
 
-function paintWorkPage(rewriter, pathname, search, partnerSignIn, dealsFromEngine) {
+function paintWorkPage(rewriter, pathname, search, partnerSignIn) {
   const items = partnerSignIn ? navigationItems.filter(item => !item.carrOnly) : navigationItems;
   const fill = (selector, content, html = false) =>
     rewriter.on(selector, { element: node => node.setInnerContent(content, { html }) });
@@ -242,14 +242,18 @@ function paintWorkPage(rewriter, pathname, search, partnerSignIn, dealsFromEngin
   const params = new URLSearchParams(search);
   const clients = pathname === '/clients';
   const deal = !clients && params.get('deal');
-  const tiles = clients && showsTiles(parseViewState(pathname, search).query);
+  const query = clients ? parseViewState(pathname, search).query : null;
+  const tiles = query && showsTiles(query);
   rewriter.on('body', { element(node) {
     node.setAttribute('data-first-paint', '');
     if (deal) node.setAttribute('class', `${node.getAttribute('class') || ''} workspace-open`);
     if (clients) node.setAttribute('data-directory', 'clients');
     if (tiles) node.setAttribute('data-tiles', '');
   } });
-  if (clients) {
+  if (query) {
+    rewriter.on('#searchInput', { element(node) {
+      node.setAttribute('placeholder', searchPlaceholder(query, clientPlace(query)));
+    } });
     fill('title', 'Clients · DoctorCRE');
     fill('#resultsTitle', 'Clients');
     if (tiles) {
@@ -263,7 +267,7 @@ function paintWorkPage(rewriter, pathname, search, partnerSignIn, dealsFromEngin
   } else if (deal) {
     fill('title', 'Deal · DoctorCRE');
     rewriter.on('#recordPanel', { element: node => node.removeAttribute('hidden') });
-    fill('#workspaceTabs', dealTabsHtml(requestedDealTab(params), dealsFromEngine), true);
+    fill('#workspaceTabs', dealTabsHtml(requestedDealTab(params)), true);
     fill('#panelBody', dealPlaceholderHtml, true);
   } else {
     const view = params.get('view');
@@ -326,7 +330,7 @@ ${await response.text()}`;
       if (dealSavesFromEngine) node.setAttribute('data-deals-saves-from-engine', /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '');
     },
   });
-  if (workPage) paintWorkPage(rewriter, pathname, search, partnerSignIn, dealsFromEngine);
+  if (workPage) paintWorkPage(rewriter, pathname, search, partnerSignIn);
   return rewriter.transform(asset);
 }
 

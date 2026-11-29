@@ -1548,7 +1548,7 @@ async function copyRequirementDraft() {
     form.elements.message.focus(); form.elements.message.select();
   }
 }
-let workspaceTab = 'overview';
+let workspaceTab = 'overview', pendingWorkspaceTab = null;
 let boardScroll = 0;
 let timelineType = '';
 let activityFilter = 'all';
@@ -1604,6 +1604,8 @@ function placeFreshness(id) {
   } else $('panelBody').prepend(line, status);
 }
 function selectWorkspaceTab(id) {
+  pendingWorkspaceTab = null;
+  if ($(`tab-${id}`).hidden) id = 'overview';
   workspaceTab = id;
   for (const tab of workspaceTabs) {
     const selected = tab.id === id;
@@ -2279,6 +2281,8 @@ async function readPanel(id) {
     pageDocContext?.finish(contextRead, detail);
     selectDocRecord('deal', id);
     updateDetailTimestamp();
+    $('tab-client-portal').hidden = !isEngineDealDetail(detail);
+    $('tab-plan').hidden = !detail.plan;
     if (!$('panelBody').querySelector('.deal-opening-snapshot') || wasEngineDetail !== isEngineDealDetail(detail) || savesChanged) paintPanel(detail);
     else {
       if ($('detailOwner') && document.activeElement !== $('detailOwner')) $('detailOwner').value = detail.deal.owner || '';
@@ -2292,8 +2296,6 @@ async function readPanel(id) {
         if (!current) continue;
         if (fresh.dataset.detailRead === 'checklist') { checklistPanel?.update(detail); continue; }
         if (fresh.dataset.detailRead === 'path' && current.querySelector('.deal-path-ask')) continue;
-        if (isEngineDealDetail(detail) && fresh.dataset.detailRead === 'client-portal'
-            && current.querySelector('form') && fresh.querySelector('form')) continue;
         if (['board-controls', 'add-critical-date'].includes(fresh.dataset.detailRead) && current.dataset.available === fresh.dataset.available) continue;
         if (fresh.dataset.detailRead === 'parking' && fresh.dataset.parked === 'false'
             && current.dataset.parked === 'false' && current.dataset.nextParking === fresh.dataset.nextParking
@@ -2349,7 +2351,8 @@ async function readPanel(id) {
         }
       }
       mountPanelClientCopy(detail);
-      renderPlan(detail);
+      if ($(`tab-${workspaceTab}`).hidden) selectWorkspaceTab('overview');
+      else renderPlan(detail);
       void dealToursPanel?.refresh();
       void dealDocumentsPanel?.refresh();
       loadSuggestionEmails(detail);
@@ -2540,10 +2543,7 @@ function paintPanel(detail) {
     confirmLeave() { return documentsMounted?.confirmLeave?.() ?? true; },
     dispose() { documentsDisposed = true; documentsMounted?.dispose(); },
   };
-  $('tab-client-portal').hidden = !fromEngine;
-  $('tab-plan').hidden = !detail.plan;
-  if (workspaceTab === 'plan' && !detail.plan) workspaceTab = 'overview';
-  selectWorkspaceTab(!fromEngine && workspaceTab === 'client-portal' ? 'overview' : workspaceTab);
+  selectWorkspaceTab(pendingWorkspaceTab ?? workspaceTab);
   mountPanelActivityAttribution();
   void mountPanelEmailFollowups(detail.deal.id);
 }
@@ -2566,8 +2566,6 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   const focusStep = scope.get('deal') === dealId && scope.get('focus') === 'next-step';
   state.panelStepId = focusStep ? scope.get('step') : null;
   const linkedTab = scope.get('deal') === dealId ? requestedDealTab(scope) : 'overview';
-  const engine = state.boardFromEngine || document.documentElement.hasAttribute('data-deals-from-engine');
-  workspaceTab = linkedTab;
   timelineType = '';
   activityFilter = 'all';
   activityNoteDraft = '';
@@ -2593,7 +2591,9 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   $('workspacePhaseMove').replaceChildren();
   delete $('workspacePhaseMove').dataset.receipt;
   $('workspaceSigning').replaceChildren();
-  $('workspaceTabs').innerHTML = dealTabsHtml(workspaceTab, engine);
+  $('workspaceTabs').innerHTML = dealTabsHtml(linkedTab);
+  workspaceTab = $('workspaceTabs').querySelector('[aria-selected="true"]').dataset.workspaceTab;
+  pendingWorkspaceTab = linkedTab;
   dealPlan?.dispose(); dealPlan = null;
   $('main').hidden = true; panel.hidden = false;
   document.body.classList.add('workspace-open');

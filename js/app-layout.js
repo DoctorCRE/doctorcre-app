@@ -12,13 +12,16 @@ function createAppLayout(root, title = '') {
   const layout = root.createElement('div');
   layout.id = 'appLayout';
   layout.className = 'app-layout';
+  const pageCenter = root.querySelector('body > .app-layout-center');
   layout.innerHTML = `<aside id="appSidebar" class="app-layout-sidebar"><div class="app-layout-sidebar-head"><h2></h2><button type="button" data-layout-close="sidebar" aria-label="Close workspace">‹</button></div></aside>
-    <div class="app-layout-center"><div id="appTopbar" class="app-layout-topbar" role="region" aria-label="App controls"><button type="button" id="appSidebarToggle" aria-label="Workspace sidebar" aria-controls="appSidebar" aria-expanded="false" title="Workspace sidebar">☷</button><span class="app-layout-title"></span><button type="button" id="appTodayToggle" aria-label="Today sidebar" aria-controls="appToday" aria-expanded="true" title="Today">◷</button></div><div class="app-layout-tabbar" role="navigation" aria-label="Page controls"><div id="appTabsSlot" class="app-layout-tabs" role="group"></div></div><div id="appToolsSlot" class="app-layout-tools"></div><div id="appMainSlot" class="app-layout-main"></div></div>
+    ${pageCenter ? '' : `<div class="app-layout-center"><div id="appTopbar" class="app-layout-topbar" role="region" aria-label="App controls"><button type="button" id="appSidebarToggle" aria-label="Workspace sidebar" aria-controls="appSidebar" aria-expanded="false" title="Workspace sidebar">☷</button><span class="app-layout-title"></span><button type="button" id="appTodayToggle" aria-label="Today sidebar" aria-controls="appToday" aria-expanded="true" title="Today">◷</button></div><div class="app-layout-tabbar" role="navigation" aria-label="Page controls"><div id="appTabsSlot" class="app-layout-tabs" role="group"></div></div><div id="appToolsSlot" class="app-layout-tools"></div><div id="appMainSlot" class="app-layout-main"></div></div>`}
     <aside id="appToday" class="app-layout-today" aria-labelledby="appTodayTitle"><div class="app-layout-sidebar-head"><h2 id="appTodayTitle">Today</h2><time id="appSyncTime" hidden></time><button type="button" data-layout-close="today" aria-label="Close Today">›</button></div><p id="appConnection" role="status" hidden></p>${todayContent}</aside>
     <button class="app-layout-scrim" id="appDrawerScrim" type="button" aria-label="Close sidebar" hidden></button>`;
+  if (pageCenter) layout.querySelector('#appToday').before(pageCenter);
   layout.querySelector('#appSidebar').setAttribute('aria-label', `${title} workspace`);
   layout.querySelector('#appTabsSlot').setAttribute('aria-label', `${title} views`);
-  layout.querySelector('#appSidebar h2').textContent = layout.querySelector('.app-layout-title').textContent = title;
+  layout.querySelector('#appSidebar h2').textContent = title;
+  if (!pageCenter) layout.querySelector('.app-layout-title').textContent = title;
   return layout;
 }
 
@@ -50,7 +53,7 @@ export function mountAppLayout(root, host, pathname) {
   for (const node of [...root.querySelectorAll('[data-layout-slot]')]) {
     const slot = node.dataset.layoutSlot;
     const target = slots[slot];
-    if (!target) continue;
+    if (!target || target === node || node.parentNode === target) continue;
     if (slot === 'title') { node.classList.add('app-layout-title'); target.replaceWith(node); slots.title = node; }
     else target.append(node);
   }
@@ -118,7 +121,6 @@ export function mountAppLayout(root, host, pathname) {
     if (savedToday !== null) today = savedToday !== 'closed';
   } catch {}
   const sidebarToggle = layout.querySelector('#appSidebarToggle'), todayToggle = layout.querySelector('#appTodayToggle');
-  sidebarToggle.hidden = engineToday;
   if (calendarPanel) {
     today = false;
     todayToggle.remove();
