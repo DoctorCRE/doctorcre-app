@@ -162,7 +162,7 @@ test("a folded Board phase stays folded for this partner and still accepts a con
   await card.dragTo(legal);
   await question.getByRole("button", { name: "Move to Legal" }).click();
   await expand.getByText("1", { exact: true }).waitFor();
-  assert.match((await legal.textContent()).trim(), /^Legal\s*1$/);
+  assert.match(((await legal.textContent()) ?? "").trim(), /^Legal\s*1$/);
   assert.deepEqual(writes, [{ seen_change_id: 7, phase: { from: "negotiation", to: "legal" } }]);
 
   await expand.click();
