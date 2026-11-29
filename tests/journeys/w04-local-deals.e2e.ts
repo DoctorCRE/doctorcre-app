@@ -28,7 +28,9 @@ test("W4 Local Deals board moves a deal and undoes only the move just made", asy
   await expect(browser.locator(".kanban-column")).toHaveCount(7);
   await expect(browser.locator('[data-column="negotiation"] [data-id="d14"] .auto-move')).toHaveCount(0);
   await browser.locator("#listView").tap();
-  await expect(browser.locator('.deal-row[data-id="d14"] .deal-stage')).toHaveText("Negotiating");
+  const negotiating = '.deal-list [data-column="negotiation"]';
+  await expect(browser.locator(`${negotiating} h3`)).toContainText("Negotiating");
+  await expect(browser.locator(`${negotiating} .deal-row[data-id="d14"]`)).toBeVisible();
   await expect(browser.locator('.deal-row[data-id="d14"] .auto-move')).toContainText("Moved automatically: LOI sent");
   await expect(browser.locator('.deal-row[data-id="d14"] [data-undo]')).toHaveCount(0);
   await browser.locator("#boardView").tap();

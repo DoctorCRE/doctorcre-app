@@ -7,6 +7,7 @@ import { dealPathHtml, pathQuestionHtml } from './ui-deal-path.generated.js';
 import { clientPortalHtml, copyClientLink } from './ui-deal-client-portal.generated.js';
 import { workCard } from './work-card.js';
 import { bindCardQuickMenu } from './ui-card-menu.generated.js';
+import { cardDueLabel } from './ui-card-due.generated.js';
 import {
   attentionLineHtml, autoHtml, automaticPhaseReceipt, dealDueDate, dealNextStep, dealTypeFacts, lossReasonLabel, renderDealFacts, renderDealItemButton,
   missingNextStep, renderDealItems, renderEndedDealList, renderInvoiceClose, renderOverdueFlag, renderPhaseReceipt, stepText,
@@ -187,9 +188,18 @@ function dealOwnerFirstSteps(deal, actions) {
   return ownerStep ? [ownerStep, ...steps.filter(step => step !== ownerStep)] : steps;
 }
 function listNextStepHtml(deal) {
-  const [step] = dealOwnerFirstSteps(deal, deal.open_actions);
-  if (!step) return '<p class="deal-list-next-step">No next step set</p>';
-  return `<p class="deal-list-next-step"><span>${esc(stepText(step))}</span> · ${dueDateHtml(calendarDay(step.due_on), businessDay())}</p>`;
+  const [step] = state.boardFromEngine ? dealOwnerFirstSteps(deal, deal.open_actions) : [];
+  const text = state.boardFromEngine ? (step ? stepText(step) : '') : noteText(deal.next_step).trim();
+  const day = calendarDay(state.boardFromEngine ? step?.due_on : text ? deal.next_date : null);
+  const today = businessDay();
+  const due = day && cardDueLabel(day, today);
+  const label = due ? `<time datetime="${day}" data-tone="${due.tone}">${esc(due.text)}</time>`
+    : text ? '<span>No due date</span>' : '';
+  const legacyToday = state.boardFromEngine ? null : todayIso();
+  const overdue = legacyToday && overdueLabel(overdueSince(deal, legacyToday), legacyToday);
+  const caption = overdue ? renderOverdueFlag(deal.id, dealTitle(deal), overdue, due?.text, label) : label;
+  const missing = state.boardFromEngine ? 'No next step set' : 'Next step missing';
+  return `<div class="deal-row-next"><p class="deal-list-next-step"${text ? ` title="${esc(text)}"` : ''}>${esc(text || missing)}</p>${caption}</div>`;
 }
 function dealAttentionHtml(deal) {
   return attentionReason(deal) ? '<span class="deal-attention-label">Needs attention</span>' : '';
@@ -215,24 +225,18 @@ function cardHtml(deal) {
     title: `<button class="card-open" type="button" data-open="${esc(deal.id)}" data-shortcut-open>${esc(dealTitle(deal))}</button>`,
     meta: `${badge}${ownerMarkHtml(actorName(deal.owner))}` });
 }
-function legacyRowStepHtml(deal) {
-  const nextStep = noteText(deal.next_step);
-  const today = todayIso();
-  const overdue = overdueLabel(overdueSince(deal, today), today);
-  return `<p class="next-line" title="${esc(nextStep)}">${nextStep.trim() ? esc(nextStep) : 'Next step missing'}</p>${renderOverdueFlag(deal.id, dealTitle(deal), overdue)}`;
-}
 function rowHtml(deal) {
   const parked = deal.operating_state === 'parked';
-  const summary = state.boardFromEngine ? listNextStepHtml(deal) : legacyRowStepHtml(deal);
   const attention = attentionReason(deal) !== null;
-  const parking = parked ? parkingSummaryHtml(deal) : '';
+  const parking = parked ? `<span class="deal-stage">${esc(columnLabel(deal.phase))}</span>${parkingSummaryHtml(deal)}` : '';
   const website = parked && state.nextDealSaves ? renderClientPortalLink(deal.client_portal_url, deal.id) : '';
   const revive = parked ? `<button class="btn btn-quiet" type="button" data-revive="${esc(deal.id)}">Revive</button>` : '';
   const move = automaticPhaseReceipt(deal, null, { showEngineMoves: state.boardFromEngine, canUndo: false });
   return workCard({ variant: 'row', className: `kanban-card deal-row${parked && !state.boardFromEngine ? ' parked-card' : ''}`, heading: 'h4', attributes: `data-id="${esc(deal.id)}" data-shortcut-card tabindex="0" data-attention="${attention}"`,
     title: `<button class="card-open" type="button" data-open="${esc(deal.id)}" data-shortcut-open>${esc(dealTitle(deal))}</button>`,
-    meta: `<span class="owner">${esc(actorName(deal.owner))}</span>${dealAttentionHtml(deal)}`,
-    body: `<span class="deal-stage">${esc(columnLabel(deal.phase))}</span><div class="deal-row-next">${summary}${parking}${renderDealVendors(deal.vendors)}${website}${renderPhaseReceipt(deal, move, autoHtml(deal))}${revive}</div>` });
+    meta: `${dealAttentionHtml(deal)}${ownerMarkHtml(actorName(deal.owner))}`,
+    body: listNextStepHtml(deal),
+    actions: `${parking}${renderDealVendors(deal.vendors)}${website}${renderPhaseReceipt(deal, move, autoHtml(deal))}${revive}` });
 }
 function parkingSummaryHtml(deal) {
   return state.nextDealSaves ? parkingDetailsHtml(deal)
@@ -425,14 +429,27 @@ function renderBoardMessage(status = state.boardSync?.status()) {
   say(typeof count === 'number' ? `${headline} · ${count} prospect${count === 1 ? '' : 's'}` : headline);
 }
 
-function dealListHtml(rows, parked) {
-  const fromEngine = state.boardFromEngine;
-  const phase = fromEngine ? 'Phase' : 'Stage';
-  const visible = !fromEngine && state.parkedOpen ? rows : rows.filter(deal => deal.operating_state !== 'parked');
-  const mainRows = urgencyOrder(visible).map(rowHtml).join('');
-  const parkedGroup = fromEngine && state.parkedOpen ? `<section class="deal-list-parked" aria-labelledby="parkedListHeading">
-    <h3 id="parkedListHeading">Parked · ${parked.length}</h3>${urgencyOrder(parked).map(rowHtml).join('')}</section>` : '';
-  return `<div class="deal-list"><div class="deal-list-head" aria-hidden="true"><span>Deal</span><span>${phase}</span><span>Next step</span><span>Owner</span></div>${mainRows}${parkedGroup}</div>`;
+function toggleParked() {
+  state.parkedOpen = !state.parkedOpen;
+  $('parkedToggle').setAttribute('aria-pressed', String(state.parkedOpen));
+  renderBoard();
+}
+
+function dealListGroupHtml({ slug, label, deals }, expanded) {
+  const headingId = `deal-list-${slug}`;
+  return `<section class="deal-list-phase" data-column="${slug}" aria-labelledby="${headingId}">
+    <h3 id="${headingId}"><button type="button" data-collapse-stage="${slug}" aria-expanded="${expanded}">${label} <small>${deals.length}</small></button></h3>
+    ${expanded ? urgencyOrder(deals).map(rowHtml).join('') : ''}
+  </section>`;
+}
+
+function dealListHtml({ columns, parked, unplaced }) {
+  const phases = columns.map(column => dealListGroupHtml(column, !state.collapsedColumns.has(column.slug)));
+  if (unplaced.length) phases.push(dealListGroupHtml(
+    { slug: 'unplaced', label: 'Deals that need a phase', deals: unplaced }, !state.collapsedColumns.has('unplaced'),
+  ));
+  phases.push(dealListGroupHtml({ slug: 'parked', label: 'Parked', deals: parked }, state.parkedOpen));
+  return `<div class="deal-list">${phases.join('')}</div>`;
 }
 
 const placeholderLines = '<span class="skeleton-line"></span><span class="skeleton-line short"></span>';
@@ -516,7 +533,7 @@ function renderBoard() {
   preserveBoardFocus({ board, document, announce, paint() {
     for (const child of [...board.children]) if (child !== lane) child.remove();
     const insert = list ? 'beforebegin' : 'afterend';
-    (lane ?? board).insertAdjacentHTML(lane ? insert : 'afterbegin', list ? dealListHtml(rows, grouped.parked) : grouped.columns.map((column) => {
+    (lane ?? board).insertAdjacentHTML(lane ? insert : 'afterbegin', list ? dealListHtml(grouped) : grouped.columns.map((column) => {
       const cards = urgencyOrder(column.deals);
       const collapsed = state.collapsedColumns.has(column.slug);
       const content = collapsed
@@ -2744,6 +2761,7 @@ function wireBoard() {
     const toggle = event.target.closest('[data-collapse-stage]');
     if (!toggle) return;
     const slug = toggle.dataset.collapseStage;
+    if (slug === 'parked') { toggleParked(); return; }
     if (state.collapsedColumns.has(slug)) state.collapsedColumns.delete(slug);
     else state.collapsedColumns.add(slug);
     renderBoard();
@@ -3153,7 +3171,7 @@ function wire() {
     changeView(view);
     $(`${view}View`)?.focus();
   });
-  $('parkedToggle').addEventListener('click', () => { state.parkedOpen = !state.parkedOpen; $('parkedToggle').setAttribute('aria-pressed',String(state.parkedOpen)); renderBoard(); });
+  $('parkedToggle').addEventListener('click', toggleParked);
   $('kanban').addEventListener('toggle', e => { if(e.target.classList.contains('parked-lane')) { state.parkedOpen=e.target.open; $('parkedToggle').setAttribute('aria-pressed',String(state.parkedOpen)); } },true);
   $('panelBody').addEventListener('toggle', event => {
     if (event.target.matches('.deal-path-more') && event.target.open) positionPathList(event.target);

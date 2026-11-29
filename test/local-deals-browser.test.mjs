@@ -306,7 +306,7 @@ for (const width of [1440, 390]) test(`keyboard move into a collapsed stage rest
 test('W4 list attention order, whole-row detail, timed scroll and draft preservation, failure recovery', async t => {
   const { page, errors } = await open(t, { many: true });
   await page.locator('#listView').click();
-  assert.equal(await page.locator('.deal-row').first().getAttribute('data-attention'), 'true');
+  assert.equal(await page.locator('.deal-list [data-column="negotiation"] .deal-row').first().getAttribute('data-attention'), 'true');
   assert.equal(await page.locator('.parked-card').count(), 0); await page.locator('#parkedToggle').click(); assert.equal(await page.locator('.parked-card').count(), 2);
   await page.locator('#parkedToggle').click();
   await page.locator('[data-id="demo-50"]').click(); await page.waitForSelector('#detailUpdateForm');

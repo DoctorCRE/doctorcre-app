@@ -60,9 +60,9 @@ for (const width of [1440, 390]) for (const theme of ['dark', 'light']) {
       const row = page.locator('.deal-row').filter({ hasNot: page.locator('.auto-move') }).first();
       const target = row.getByRole('button').first();
       expect((await target.boundingBox()).height).toBeGreaterThanOrEqual(controlFloor(width));
-      await expect(row.locator('.next-line')).toBeVisible();
+      await expect(row.locator('.deal-list-next-step')).toBeVisible();
       const bounds = await row.boundingBox();
-      for (const slot of await row.locator('.work-card-title, .work-card-meta, .deal-stage, .deal-row-next').all()) {
+      for (const slot of await row.locator('.work-card-title, .deal-row-next, .owner').all()) {
         const box = await slot.boundingBox();
         expect(box.y).toBeGreaterThanOrEqual(bounds.y);
         expect(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height);

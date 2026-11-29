@@ -21,8 +21,8 @@ const monthDay = value => {
   const day = String(value || '').slice(0, 10), date = new Date(`${day}T12:00:00Z`);
   return /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(date.getTime()) ? date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : '';
 };
-/** The one overdue treatment on board cards and list rows: a tappable age that opens the deal. */
-export const renderOverdueFlag = (id, name, label) => label ? `<button type="button" class="attention-flag" data-open="${esc(id)}" aria-label="${esc(label)}, open ${esc(name)}">${esc(label)}</button>` : '';
+export const renderOverdueFlag = (id, name, overdue, dueText, caption) =>
+  `<button type="button" class="attention-flag" data-open="${esc(id)}" aria-label="${esc([dueText, overdue, `open ${name}`].filter(Boolean).join(', '))}" title="${esc(overdue)}">${dueText ? caption : esc(overdue)}</button>`;
 export function renderDealAlert(deal, { today = '' } = {}) {
   return workCard({ className: 'home-flag deal-alert',
     title: `<a data-home-key="deal:${esc(deal.id)}" href="/deals?deal=${encodeURIComponent(deal.id)}">${esc(shortDealName(deal))}</a>`,

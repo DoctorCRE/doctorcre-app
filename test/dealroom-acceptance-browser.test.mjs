@@ -960,12 +960,12 @@ for (const width of [1440, 390]) {
         const flaggedCard = page.locator(`article[data-id="${flagged.id}"]`);
         assert.equal((await flaggedCard.innerText()).replace(/\s+/g, ' '), `${flagged.name} D Owner: Dell`, 'a stored flag is not attention');
       } else {
-        assert.match(visibleText, /Send the floor plan.*Due Wed, Nov 18.*1 day late/);
+        assert.match(visibleText, /Send the floor plan\s+Due Nov 18/);
         assert.doesNotMatch(visibleText, /Call the architect|\d+ days late|overdue|Still needed|Last:/);
         assert.equal(await card.locator('.auto-move time').innerText(), 'Mon, Nov 16, 2026');
         assert.equal(await card.getByRole('button', { name: 'Undo', exact: true }).count(), 0);
         assert.match(await empty.innerText(), /No next step set/);
-        assert.match(await onlyStep.innerText(), /Call the architect.*Due Sun, Nov 15/);
+        assert.match(await onlyStep.innerText(), /Call the architect\s+Due Nov 15/);
       }
       assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth));
       await card.screenshot({ path: join(evidence, `owner-next-step-${width}-${view.toLowerCase()}.png`) });
@@ -973,12 +973,11 @@ for (const width of [1440, 390]) {
       assert.equal(await parked.isVisible(), false);
       if (view === 'List') {
         await page.getByRole('button', { name: 'Parked', exact: true }).click();
-        const group = page.getByRole('region', { name: 'Parked · 1' });
+        const group = page.getByRole('region', { name: 'Parked 1' });
         assert.equal(await group.getByRole('button', { name: parkedDeal.name, exact: true }).isVisible(), true);
         assert.equal(await parked.getByRole('button', { name: 'Revive', exact: true }).isVisible(), true);
         assert.equal(await parked.count(), 1);
         assert.equal(await page.locator('#kanban .deal-row').last().getAttribute('data-id'), parkedDeal.id);
-        assert.equal(await page.locator('.deal-list-head').textContent(), 'DealPhaseNext stepOwner');
         await group.screenshot({ path: join(evidence, `parked-list-${width}.png`) });
         await page.getByRole('button', { name: 'Parked', exact: true }).click();
         assert.equal(await parked.isVisible(), false);
