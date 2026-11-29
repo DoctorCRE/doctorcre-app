@@ -166,6 +166,15 @@ async function filingReviewFixture(t: TestContext) {
   return { page, openReview, filing, askDoc, asks, writes, context, advice };
 }
 
+test("Home opens a new reply about the exact email under review", async (t) => {
+  const { page, filing, asks, writes, context } = await filingReviewFixture(t);
+  await filing.getByRole("link", { name: "Draft a reply with Doc" }).click({ timeout: 5000 });
+  await expect(page.getByLabel("Question for Doc")).toHaveValue("Draft a reply to this email.");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => asks).toEqual([{ ...context, workflow: "email_reply" }]);
+  assert.deepEqual(writes, []);
+});
+
 test("Ask Doc advises on the filing's originating email without deciding the review", async (t) => {
   const { page, openReview, filing, askDoc, asks, writes, context, advice } = await filingReviewFixture(t);
   await expect(page.getByRole("region", { name: "Email thread" }).locator("article")).toHaveCount(3);

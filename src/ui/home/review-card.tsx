@@ -14,14 +14,15 @@ import {
   type Suggestion,
 } from "./engine-review.ts";
 import { FilingControls, type FilingDestination } from "./filing-controls.tsx";
-import type {
-  LinkedReview,
-  CardReview as Review,
-  ReviewClient,
-  ReviewItem,
-  ReviewRequest,
-  Snapshot,
-  TaskReceipt,
+import {
+  type LinkedReview,
+  object,
+  type CardReview as Review,
+  type ReviewClient,
+  type ReviewItem,
+  type ReviewRequest,
+  type Snapshot,
+  type TaskReceipt,
 } from "./inbox";
 import { type Operation, reviewError } from "./review";
 import { sourceExcerptText } from "./source-excerpt.ts";
@@ -106,6 +107,27 @@ function recipientFields(form: HTMLFormElement) {
   return { to: [String(fields.get("to"))], cc: [String(fields.get("cc"))] };
 }
 const writesDraftText = (verb: Operation["verb"]) => verb === "edit-email-draft" || verb === "submit-email-draft";
+
+function replyEmail(item: ReviewItem, suggestion: string) {
+  const sources = "suggestions" in item ? item.suggestions : null;
+  if (!Array.isArray(sources)) return null;
+  const match: unknown = sources.find((source: unknown) => object(source) && source.id === suggestion);
+  return object(match) && match.activity_kind === "email" && typeof match.activity_id === "string"
+    ? match.activity_id
+    : null;
+}
+
+function DraftReplyWithDoc({ item, proposal }: { item: ReviewItem; proposal: string }) {
+  const email = replyEmail(item, proposal);
+  if (!email) return null;
+  const params = new URLSearchParams({ email, workflow: "email_reply" });
+  const prefill = new URLSearchParams({ question: "Draft a reply to this email." });
+  return (
+    <a className="btn btn-quiet" href={`/doc-chats?${params}#${prefill}`}>
+      Draft a reply with Doc
+    </a>
+  );
+}
 
 type Props<Item extends ReviewItem> = {
   item: Item;
@@ -561,6 +583,9 @@ export function ReviewCard<Item extends ReviewItem>({
               />
             )}
             <div className="inbox-actions">
+              {editable && docLinkRequest && review?.kind === "suggestions" && (
+                <DraftReplyWithDoc item={item} proposal={proposal.id} />
+              )}
               {suggestionDecisions(proposal).map((decision) => (
                 <button
                   key={decision}

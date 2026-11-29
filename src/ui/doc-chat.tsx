@@ -27,6 +27,7 @@ const recordRef = z.object({
   id: z.guid(),
 });
 const dealFollowUp = recordRef.extend({ kind: z.literal("deal"), workflow: z.literal("deal_follow_up") });
+const emailReply = recordRef.extend({ kind: z.literal("email"), workflow: z.literal("email_reply") });
 const knowledgeRef = recordRef.extend({ kind: z.enum(["knowledge", "knowledge_source"]) });
 const pickerRecord = z.object({
   ref: recordRef.extend({ kind: z.enum(["deal", "lead", "client"]) }),
@@ -106,7 +107,7 @@ const chatTurn = z
     created_at: z.iso.datetime({ offset: true }),
     question: z.string(),
     idempotency_key: z.guid(),
-    context: z.union([dealFollowUp, recordRef, draftContext]).nullable(),
+    context: z.union([dealFollowUp, emailReply, recordRef, draftContext]).nullable(),
     draft_review: draftReview.nullable(),
     state: z.enum(["queued", "working", "failed", "answered"]),
     answer: answer.nullable(),
@@ -143,7 +144,11 @@ type ProposalDraft = z.infer<typeof proposalDraft>;
 type DraftField = "doc-question" | "doc-proposal";
 type Ask = Pick<Turn, "question" | "idempotency_key"> & {
   conversation_id?: string;
-  context?: z.infer<typeof recordRef> | z.infer<typeof draftRequest> | z.infer<typeof dealFollowUp>;
+  context?:
+    | z.infer<typeof recordRef>
+    | z.infer<typeof draftRequest>
+    | z.infer<typeof dealFollowUp>
+    | z.infer<typeof emailReply>;
 };
 type Session = {
   verify(options: { fresh: boolean; waitForBudget?: boolean }): Promise<{ actor: { slug: string } }>;
@@ -184,16 +189,20 @@ const initialInvoice =
   (z.guid().safeParse(invoiceKey).success || invoiceKey === `awaiting:${invoiceDeal.id}`)
     ? { key: invoiceKey, deal: invoiceDeal }
     : undefined;
+const emailContext = { kind: "email", id: params.get("email"), workflow: params.get("workflow") };
 const initialEmail =
   !initialId && !initialDraft && !initialInvoice
-    ? recordRef.safeParse({ kind: "email", id: params.get("email") }).data
+    ? (emailReply.safeParse(emailContext).data ?? recordRef.safeParse(emailContext).data)
     : undefined;
 const initialDealFollowUp =
   !initialId && !initialDraft && !initialInvoice && !initialEmail
     ? dealFollowUp.safeParse({ kind: "deal", id: params.get("deal"), workflow: params.get("workflow") }).data
     : undefined;
 const initialContext = initialDraft ?? initialInvoice?.deal ?? initialEmail ?? initialDealFollowUp;
-const composerId = initialDraft?.id ?? initialInvoice?.key ?? initialEmail?.id ?? initialDealFollowUp?.id ?? null;
+const composerId =
+  initialContext && "workflow" in initialContext
+    ? `${initialContext.workflow}:${initialContext.id}`
+    : (initialDraft?.id ?? initialInvoice?.key ?? initialEmail?.id ?? null);
 const draftChangeText = {
   changed: "This draft has a newer revision.",
   gone: "This draft is no longer pending.",
@@ -235,6 +244,7 @@ function chatHref(id: string | null) {
   query.delete("invoice");
   query.delete("deal");
   query.delete("email");
+  query.delete("workflow");
   if (id) query.set("chat", id);
   else query.delete("chat");
   return "/doc-chats" + (query.size ? `?${query}` : "");
