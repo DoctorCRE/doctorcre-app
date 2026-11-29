@@ -44,8 +44,9 @@ export function renderDealVendors(vendors = [], { linkRecords = false } = {}) {
       const company = vendor.company?.name?.trim();
       const contact = vendor.contact?.name?.trim();
       const name = company || contact;
-      const href = linkRecords && name ? (vendor.party_id ? `/vendors?record=${encodeURIComponent(vendor.party_id)}`
-        : `/vendors?q=${encodeURIComponent(name)}`) : '';
+      const query = new URLSearchParams({ q: name });
+      if (vendor.party_id) query.set('record', vendor.party_id);
+      const href = linkRecords && name ? `/vendors?${query}` : '';
       const names = (company ? `<span class="deal-vendor-company">${esc(company)}</span>` : '')
         + (contact ? `<span class="deal-vendor-contact">${esc(contact)}</span>` : '');
       const identity = href ? `<a class="deal-vendor-record" href="${esc(href)}">${names}</a>` : names;

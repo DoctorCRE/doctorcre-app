@@ -282,8 +282,9 @@ test("Deals List shows copied moves and vendor links on the same row", async (t)
     await list.locator('[data-id="d06"]').getByRole("link", { name: vendor.company.name }).isVisible(),
     true,
   );
-  await page.route("**/vendors?record=*", (route) => route.fulfill({ body: "Example vendor" }));
+  await page.route("**/vendors?*", (route) => route.fulfill({ body: "Example vendor" }));
   await vendorLink.click();
   assert.equal(new URL(page.url()).pathname, "/vendors");
   assert.equal(new URL(page.url()).searchParams.get("record"), vendor.party_id);
+  assert.equal(new URL(page.url()).searchParams.get("q"), vendor.company.name);
 });
