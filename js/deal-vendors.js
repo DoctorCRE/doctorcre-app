@@ -6,7 +6,7 @@ function phoneParts(phone) {
   return { digits, extension: extension?.[1] || '' };
 }
 
-export function renderDealVendors(vendors = []) {
+export function renderDealVendors(vendors = [], { linkRecords = false } = {}) {
   if (!vendors.length) return '';
   const roles = new Map();
   const seen = new Map();
@@ -14,7 +14,10 @@ export function renderDealVendors(vendors = []) {
     const role = (vendor.role || '').trim();
     const company = (vendor.company?.name || '').trim();
     const contact = (vendor.contact?.name || '').trim();
-    const key = JSON.stringify([role.toLowerCase(), company.toLowerCase(), contact.toLowerCase()]);
+    const roleKey = role.toLowerCase();
+    const key = JSON.stringify(linkRecords && vendor.party_id
+      ? [roleKey, vendor.party_id]
+      : [roleKey, company.toLowerCase(), contact.toLowerCase()]);
     const matches = seen.get(key) || [];
     const existing = matches.find(row => ['email', 'phone'].every(field => {
       const a = row.contact?.[field]?.trim().toLowerCase();
@@ -34,7 +37,6 @@ export function renderDealVendors(vendors = []) {
     const row = { ...vendor, contact: vendor.contact && { ...vendor.contact } };
     matches.push(row);
     seen.set(key, matches);
-    const roleKey = role.toLowerCase();
     if (!roles.has(roleKey)) roles.set(roleKey, { role, rows: [] });
     roles.get(roleKey).rows.push(row);
   }
@@ -43,11 +45,20 @@ export function renderDealVendors(vendors = []) {
     return `<div class="deal-vendor-group"><dt class="deal-vendor-role">${esc(label.charAt(0).toUpperCase() + label.slice(1))}</dt><dd><ul>${rows.map(vendor => {
       const company = vendor.company?.name?.trim();
       const contact = vendor.contact?.name?.trim();
+      const name = company || contact;
+      const names = (company ? `<span class="deal-vendor-company">${esc(company)}</span>` : '')
+        + (contact ? `<span class="deal-vendor-contact">${esc(contact)}</span>` : '');
+      let identity = names;
+      if (linkRecords && name) {
+        const query = new URLSearchParams({ q: name });
+        if (vendor.party_id) query.set('record', vendor.party_id);
+        identity = `<a class="deal-vendor-record" href="/vendors?${esc(query.toString())}">${names}</a>`;
+      }
       const email = vendor.contact?.email?.trim();
       const phone = vendor.contact?.phone?.trim();
       const { digits, extension } = phoneParts(phone || '');
       const phoneHref = digits ? `${phone.startsWith('+') ? '+' : ''}${digits}${extension ? `;ext=${extension}` : ''}` : '';
-      return `<li>${company ? `<span class="deal-vendor-company">${esc(company)}</span>` : ''}${contact ? `<span class="deal-vendor-contact">${esc(contact)}</span>` : ''}${email || phone ? `<details class="deal-vendor-details"><summary>Contact details</summary>${email ? `<p>Email <a href="mailto:${esc(encodeURIComponent(email).replaceAll('%40', '@'))}">${esc(email).replaceAll('@', '<wbr>@').replaceAll('.', '<wbr>.')}</a></p>` : ''}${phone ? `<p>Phone ${phoneHref ? `<a href="tel:${esc(phoneHref)}">${esc(phone)}</a>` : esc(phone)}</p>` : ''}</details>` : ''}</li>`;
+      return `<li>${identity}${email || phone ? `<details class="deal-vendor-details"><summary>Contact details</summary>${email ? `<p>Email <a href="mailto:${esc(encodeURIComponent(email).replaceAll('%40', '@'))}">${esc(email).replaceAll('@', '<wbr>@').replaceAll('.', '<wbr>.')}</a></p>` : ''}${phone ? `<p>Phone ${phoneHref ? `<a href="tel:${esc(phoneHref)}">${esc(phone)}</a>` : esc(phone)}</p>` : ''}</details>` : ''}</li>`;
     }).join('')}</ul></dd></div>`;
   }).join('')}</dl>`;
 }

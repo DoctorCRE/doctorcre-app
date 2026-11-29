@@ -60,11 +60,12 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) test(`sh
     }
     if (surface === 'deals-list' && width === 1440) {
       const title = await card.locator('.work-card-title').boundingBox();
-      const stage = await card.locator('.deal-stage').boundingBox();
+      const phase = await card.locator('..').getByRole('heading', { level: 3 }).boundingBox();
       const next = await card.locator('.deal-row-next').boundingBox();
       const owner = await card.locator('.work-card-meta').boundingBox();
       assert.ok(owner.x + owner.width <= width, 'owner is inside the viewport');
-      assert.ok(title.x < stage.x && stage.x < next.x && next.x < owner.x, 'desktop has name, stage, next step and owner columns');
+      assert.ok(phase.y < title.y, 'the phase heading precedes its deals');
+      assert.ok(title.x < next.x && next.x < owner.x, 'desktop has name, next step and owner columns');
       assert.ok(Math.abs(title.y - owner.y) < 25, 'owner shares the title row');
       assert.ok((await card.boundingBox()).height <= 160, 'list rows stay compact');
     }
