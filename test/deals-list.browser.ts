@@ -140,19 +140,19 @@ async function openList(page: Page, origin: string, theme: string, mode = "live"
   return list;
 }
 
-async function listFixture(t: TestContext, boardDeals: object[]) {
+async function listFixture(t: TestContext, boardDeals: object[], actor = () => "joe") {
   const env = {
     GIT_SHA: "0".repeat(40),
     APP_ENV: "fixture",
     ENGINE_ROUTING: { get: async () => "on" },
-    CARR: { fetch: async () => Response.json(session) },
+    CARR: { fetch: async () => Response.json({ ...session, actor: { slug: actor() } }) },
     ENGINE: {
       fetch: async (request: Request) =>
         new URL(request.url).pathname.endsWith("/prospects")
           ? Response.json({ count: 0, prospects: [] })
           : Response.json({
               schema_version: "local-deals-board.v2",
-              actor: "joe",
+              actor: actor(),
               deals: boardDeals,
               closed_deals: [],
               lost_deals: [],
@@ -500,6 +500,78 @@ test("Deals List groups the same deals and remembers folds and columns", async (
       await page.getByRole("button", { name: "List options" }).click();
       await market.uncheck();
       assert.equal(await list.locator(".deal-row").getByText("Example Market", { exact: true }).count(), 0);
+    });
+  }
+});
+
+test("Deals List saves and restores named views per partner", async (t) => {
+  let actor = "joe";
+  const [joeDeal, dellDeal] = [deals[0], { ...deals[3], owner: "dell", market: "Example Market" }];
+  const { server, browser } = await listFixture(t, [joeDeal, dellDeal], () => actor);
+  for (const width of [390, 1440]) {
+    await t.test(`${width}px`, async (t) => {
+      actor = "joe";
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      t.after(async () => {
+        await page.unrouteAll({ behavior: "wait" });
+        await page.close();
+      });
+      await page.route("**/api/engine/deals*", (route) => route.continue());
+      const list = await openList(page, server.origin, "light");
+      const listURL = page.url();
+      const toolbar = page.locator(".board-toolbar");
+      const owner = toolbar.locator("#boardChips");
+      const views = toolbar.getByRole("button", { name: "Views", exact: true });
+      const dialog = page.getByRole("dialog", { name: "Views", exact: true });
+
+      async function save(name: string) {
+        await views.click({ timeout: 5000 });
+        await dialog.getByLabel("View name").fill(name);
+        await dialog.getByRole("button", { name: "Save current view" }).click();
+        await dialog.getByText("View saved on this device.").waitFor();
+        await dialog.getByRole("button", { name: "Close views" }).click();
+      }
+
+      await owner.getByRole("button", { name: "Joe" }).click();
+      await save("Joe by phase");
+      await owner.getByRole("button", { name: "Dell" }).click();
+      await toolbar.getByRole("button", { name: "List options" }).click();
+      await page.getByLabel("Group by").selectOption("market");
+      await page.keyboard.press("Escape");
+      await save("Dell by market");
+      await page.reload();
+
+      await views.click();
+      await dialog.getByRole("button", { name: "Joe by phase" }).click();
+      await list.getByRole("button", { name: joeDeal.name }).waitFor();
+      assert.equal(await list.getByRole("button", { name: dellDeal.name }).count(), 0);
+      assert.equal(await list.getByRole("button", { name: "Prospective Client 1" }).count(), 1);
+
+      await views.click();
+      await dialog.getByRole("button", { name: "Dell by market" }).click();
+      await list.getByRole("button", { name: dellDeal.name }).waitFor();
+      assert.equal(await list.getByRole("button", { name: joeDeal.name }).count(), 0);
+      assert.equal(await list.getByRole("button", { name: "Example Market 1" }).count(), 1);
+
+      await page.evaluate(() => {
+        const key = "doctorcre.list-views.v1:deals-list:joe";
+        const entries = JSON.parse(localStorage.getItem(key) ?? "[]");
+        entries.push({ name: "Old options", filters: "owner=former&filter=retired&group=retired" });
+        localStorage.setItem(key, JSON.stringify(entries));
+      });
+      await views.click();
+      await dialog.getByRole("button", { name: "Old options" }).click();
+      await page.getByRole("status").filter({ hasText: "Some saved filters are unavailable." }).waitFor();
+      assert.equal(await list.locator(".deal-row").count(), 2);
+
+      await page.evaluate(() => localStorage.removeItem("doctorcre-session-binding-v1"));
+      actor = "dell";
+      await page.goto(listURL);
+      await views.click();
+      await dialog.getByText("No saved views", { exact: true }).waitFor();
+      await dialog.getByRole("button", { name: "Close views" }).click();
+      await toolbar.getByRole("button", { name: "Board", exact: true }).click();
+      assert.equal(await views.isVisible(), false);
     });
   }
 });

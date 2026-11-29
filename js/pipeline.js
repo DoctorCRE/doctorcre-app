@@ -63,6 +63,7 @@ import {
 import { uuidv4 } from './uuid.js';
 import { linkRecordNames } from './ui-record-links.generated.js';
 import { mountVisibilityPoll } from './visibility-poll.mjs';
+import { mountSavedListViews } from './ui-saved-list-views.generated.js';
 import { pageScroller } from './touch-layout.js';
 
 
@@ -70,6 +71,7 @@ const $ = (id) => document.getElementById(id);
 const esc = escapeText;
 const actorName = (slug) => ACTOR_LABEL[slug] || slug || 'Unassigned';
 const incomingScope = new URLSearchParams(globalThis.location?.search);
+const scopeFilters = new Set(['all', 'flagged', 'no-next-step']);
 const listGrouping = new Set(['phase', 'owner', 'market', 'client']);
 const listColumns = {
   critical: 'Next critical date',
@@ -95,7 +97,7 @@ const state = {
   receiptSignature: null,
   filter: ['joe','dell'].includes(incomingScope.get('owner')) ? incomingScope.get('owner') : 'all',
   personalScope: incomingScope.get('owner') === 'me',
-  scopeFilter: ['flagged', 'no-next-step'].includes(incomingScope.get('filter')) ? incomingScope.get('filter') : 'all',
+  scopeFilter: scopeFilters.has(incomingScope.get('filter')) ? incomingScope.get('filter') : 'all',
   view: ['list','timeline','closed','lost'].includes(incomingScope.get('view')) ? incomingScope.get('view') : 'board',
   closedDeals: null,
   lostDeals: null,
@@ -117,7 +119,7 @@ const state = {
   unplaced: 0,
 };
 
-let prospects;
+let prospects, listViewsTrigger;
 /** The phase Home linked to, focused once on the first painted board. */
 let linkedColumn = incomingScope.get('column');
 
@@ -749,11 +751,60 @@ function saveDealListPreferences() {
 function syncDealListOptions() {
   const visible = state.view === 'list' && state.boardRead;
   $('dealListOptionsOpen').hidden = !visible;
+  listViewsTrigger.hidden = !visible;
   if (!visible && $('dealListOptions').matches(':popover-open')) $('dealListOptions').hidePopover();
   $('dealListGroup').value = state.list.groupBy;
   for (const input of $('dealListOptions').querySelectorAll('input[type="checkbox"]')) {
     input.checked = state.list.columns.has(input.value);
   }
+}
+
+function writeDealFilters() {
+  const url = new URL(location.href);
+  for (const [key, value] of [['owner', state.personalScope ? 'me' : state.filter], ['filter', state.scopeFilter]]) {
+    if (value === 'all') url.searchParams.delete(key);
+    else url.searchParams.set(key, value);
+  }
+  writeWorkspaceHistory({}, url);
+  renderChips();
+  renderBoard();
+}
+
+function mountDealListViews() {
+  listViewsTrigger = mountSavedListViews($('dealListOptionsOpen').parentElement, {
+    feedbackAfter: $('boardLive'),
+    list: () => 'deals-list',
+    actor: async () => {
+      const actor = state.selfActor;
+      if (state.view !== 'list' || !state.boardRead || !actor) return null;
+      const session = privateSession();
+      if (!session) return actor;
+      const verified = await session.verify();
+      return verified.actor.slug === state.selfActor && state.view === 'list' ? verified.actor.slug : null;
+    },
+    capture: () => new URLSearchParams({
+      owner: state.personalScope ? 'me' : state.filter,
+      filter: state.scopeFilter,
+      group: state.list.groupBy,
+    }).toString(),
+    apply: saved => {
+      const params = new URLSearchParams(saved);
+      const owner = params.get('owner') || 'all';
+      const filter = params.get('filter') || 'all';
+      const group = params.get('group') || 'phase';
+      const validOwner = owner === 'me' || OWNER_FILTERS.some(entry => entry.value === owner);
+      const validFilter = scopeFilters.has(filter);
+      const validGroup = listGrouping.has(group);
+      state.personalScope = owner === 'me';
+      state.filter = state.personalScope ? state.selfActor : validOwner ? owner : 'all';
+      state.scopeFilter = validFilter ? filter : 'all';
+      state.list.groupBy = validGroup ? group : 'phase';
+      saveDealListPreferences();
+      writeDealFilters();
+      return !(validOwner && validFilter && validGroup);
+    },
+  });
+  listViewsTrigger.hidden = true;
 }
 
 function applyBoardSnapshot(board) {
@@ -3132,11 +3183,7 @@ function wire() {
     const chip = event.target.closest('button[data-filter]');
     if (!chip) return;
     state.personalScope = false; state.filter = chip.dataset.filter;
-    const url = new URL(location.href);
-    if (state.filter === 'all') url.searchParams.delete('owner'); else url.searchParams.set('owner',state.filter);
-    writeWorkspaceHistory({},url);
-    renderChips();
-    renderBoard();
+    writeDealFilters();
   });
 
   document.addEventListener('click', async (event) => {
@@ -3685,6 +3732,7 @@ async function boot() {
     return;
   }
   mountDock();
+  mountDealListViews();
   wire();
   renderChips();
   mountNotificationBadge(state.client);
