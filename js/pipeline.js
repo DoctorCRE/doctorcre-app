@@ -1591,7 +1591,8 @@ function workspaceFacts(detail) {
     { label: 'Phase', value: `${phase}${parked ? ' · Parked' : ''}` },
     { label: 'Owner', value: actorName(d.owner) || 'Unassigned' },
     ...(fromEngine ? dealTypeFacts(d, dealTypeLabel) : []),
-    fromEngine && market ? { label: 'Market', value: market } : null,
+    fromEngine && market ? { label: 'Market', value: market,
+      href: d.market_id ? `/api/engine/markets/${encodeURIComponent(d.market_id)}/knowledge?deal_id=${encodeURIComponent(d.id)}` : '' } : null,
   ].filter(Boolean);
 }
 function renderWorkspaceFacts(detail) {
@@ -2414,8 +2415,11 @@ async function refreshEvidence(detail, id, seq) {
 
 function mountPanelClientCopy(detail) {
   const host = $('deal-client-copy');
-  if (host && !host.firstElementChild && detail.checklist?.workflow?.state === 'current') {
-    mountClientCopy(host, detail.deal.id, state.client);
+  const canPrepare = detail.checklist?.workflow?.state === 'current';
+  const snapshot = detail.client_copy?.latest_released?.snapshot_id;
+  const latestReleased = typeof snapshot === 'string' ? snapshot : null;
+  if (host && !host.firstElementChild && (canPrepare || latestReleased)) {
+    mountClientCopy(host, { deal: detail.deal.id, canPrepare, latestReleased }, state.client);
   }
 }
 

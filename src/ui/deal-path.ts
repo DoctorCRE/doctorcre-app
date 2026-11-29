@@ -75,14 +75,17 @@ const SHOWN = 2;
 
 function todoListHtml(todos: Todo[], view: PathView) {
   const items = (list: Todo[]) =>
-    `<ul>${list.map((todo) => todoHtml(todo, view.today, todo.id === view.focusedItem)).join("")}</ul>`;
-  const ordered = todos.some((todo) => todo.position != null)
-    ? todos
-    : [...todos].sort((a, b) => Number(FINISHED.has(a.status)) - Number(FINISHED.has(b.status)));
-  const rest = ordered.slice(SHOWN);
-  if (!rest.length) return items(ordered);
+    list.length
+      ? `<ul>${list.map((todo) => todoHtml(todo, view.today, todo.id === view.focusedItem)).join("")}</ul>`
+      : "";
+  const unfinished = todos.filter((todo) => !FINISHED.has(todo.status));
+  const workflow = todos.some((todo) => todo.position != null);
+  const ordered = workflow ? todos : [...unfinished, ...todos.filter((todo) => FINISHED.has(todo.status))];
+  const shown = (workflow ? unfinished : ordered).slice(0, SHOWN);
+  const rest = ordered.filter((todo) => !shown.includes(todo));
+  if (!rest.length) return items(shown);
   const open = rest.some((todo) => todo.id === view.focusedItem) ? " open" : "";
-  return `${items(ordered.slice(0, SHOWN))}<details class="deal-path-more"${open}><summary>${rest.length} more</summary><div class="deal-path-list-panel"><button type="button" data-path-less>Show less</button>${items(rest)}</div></details>`;
+  return `${items(shown)}<details class="deal-path-more"${open}><summary>${rest.length} more</summary><div class="deal-path-list-panel"><button type="button" data-path-less>Show less</button>${items(rest)}</div></details>`;
 }
 
 function tileHtml(phase: Phase, place: Place, todos: Todo[] | undefined, view: PathView) {

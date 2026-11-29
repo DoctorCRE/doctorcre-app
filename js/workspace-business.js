@@ -554,7 +554,9 @@ function loanProgramsHtml(record) {
           ${term.sources.length ? `<ul aria-label="Sources">${term.sources.map(source => {
             const url = URL.parse(source.locator ?? '');
             const label = escapeHtml(source.locator || (source.document_id ? 'Filed document' : 'Recorded activity'));
-            return `<li>${url?.protocol === 'https:' || url?.protocol === 'http:' ? `<a href="${escapeHtml(url.href)}">${label}</a>` : label}${source.observed_on ? ` · ${escapeHtml(date(source.observed_on))}` : ''}</li>`;
+            const sourceHref = source.document_id ? `/api/engine/documents/${encodeURIComponent(source.document_id)}`
+              : url?.protocol === 'https:' || url?.protocol === 'http:' ? url.href : null;
+            return `<li>${sourceHref ? `<a href="${escapeHtml(sourceHref)}">${label}</a>` : label}${source.observed_on ? ` · ${escapeHtml(date(source.observed_on))}` : ''}</li>`;
           }).join('')}</ul>` : ''}<a href="${href}&amp;edit=1">Propose term edit</a></li>`;
       }).join('')}</ul>` : '<p>No sourced terms yet.</p>'}
     </details>`).join('')}</div>`;

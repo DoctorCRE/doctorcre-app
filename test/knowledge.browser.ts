@@ -29,6 +29,8 @@ async function openApp(t: TestContext, colorScheme: "light" | "dark" = "light") 
   return { page, origin: server.url };
 }
 
+const filedTermPath = "/api/engine/documents/00000000-0000-4000-8000-00000000b005";
+
 for (const theme of ["light", "dark"] as const) {
   test(`review an exact lender term and reopen the vendor program at 390px in ${theme}`, async (t) => {
     const { page, origin } = await openApp(t, theme);
@@ -39,6 +41,11 @@ for (const theme of ["light", "dark"] as const) {
     const term = page.getByRole("button", { name: /Example equipment financing/ });
     await term.click();
     await page.getByText("Example program sheet", { exact: true }).waitFor();
+    const sources = page.getByRole("region", { name: "Sources", exact: true });
+    const document = sources.getByRole("link", { name: "Filed document", exact: true });
+    await document.waitFor({ timeout: 4000 });
+    assert.equal(await document.getAttribute("href"), filedTermPath);
+    assert.equal(await sources.getByRole("link").count(), 1);
     assert.ok(
       await page
         .getByRole("button", { name: "Approve", exact: true })
@@ -57,6 +64,15 @@ for (const theme of ["light", "dark"] as const) {
     await panel.getByText("3 deals chosen · 2 closed", { exact: true }).waitFor();
     await panel.getByText("Example Bridge Loan", { exact: true }).click();
     await panel.getByText("No sourced terms yet.", { exact: true }).waitFor();
+    const vendorSources = panel.getByRole("list", { name: "Sources", exact: true });
+    const vendorDocument = vendorSources.getByRole("link", { name: "Filed document", exact: true });
+    assert.equal(await vendorDocument.getAttribute("href"), filedTermPath);
+    assert.equal(await vendorSources.getByRole("link").count(), 1);
+    await page.route(`${origin}${filedTermPath}`, (route) =>
+      route.fulfill({ contentType: "text/plain", body: "Example filed lender evidence" }),
+    );
+    await vendorDocument.click();
+    await page.getByText("Example filed lender evidence", { exact: true }).waitFor();
   });
 }
 
@@ -66,6 +82,10 @@ const clientCard = (origin: string, sequence: number) => `${origin}/clients?all=
 const exampleWorkflowId = "00000000-0000-4000-8000-00000000b011";
 const exampleTownId = clientId(901);
 const revisionCardId = clientId(900);
+const observationId = clientId(904);
+const observationTitle = "Example metro vacancy";
+const observationPath = `/knowledge?item=${observationId}&version=1`;
+const observationReviewPath = `/api/engine/knowledge/${observationId}/1`;
 const checkedOn = "2026-11-19";
 const dueOn = "2026-11-24";
 const reviews = [
@@ -73,7 +93,7 @@ const reviews = [
     id: revisionCardId,
     title: "Recheck Example lease workflow",
     path: `/knowledge?item=${exampleWorkflowId}&version=1`,
-    reviewPath: `/knowledge/${exampleWorkflowId}/1`,
+    reviewPath: `/api/engine/knowledge/${exampleWorkflowId}/1`,
     heading: "Example lease workflow",
     detail: "Example workflow notes",
     reason: "Review due",
@@ -83,7 +103,7 @@ const reviews = [
     id: exampleTownId,
     title: "Recheck the town for Example office park",
     path: `/knowledge?confirmation=${exampleTownId}`,
-    reviewPath: `/home/cards/town_confirmation:${exampleTownId}`,
+    reviewPath: `/api/engine/home/cards/town_confirmation:${exampleTownId}`,
     heading: "Recheck the town for Example office park",
     detail: "Example town map",
     reason: "Property geography changed",
@@ -144,6 +164,8 @@ for (const theme of ["light", "dark"] as const) {
       waiting_version: 0,
       waiting_on: null,
     }));
+    const recheckCard = cards[0];
+    assert.ok(recheckCard);
     const townReads: string[] = [];
     await page.route(`**/api/engine/home/cards/town_confirmation:${exampleTownId}`, (route) => {
       townReads.push(new URL(route.request().url()).pathname);
@@ -269,6 +291,122 @@ for (const theme of ["light", "dark"] as const) {
         reason: "Checked against the sample source",
       });
     }
+
+    if (theme === "light") {
+      const card = {
+        ...recheckCard,
+        item_id: `knowledge_revision:${observationId}`,
+        card_id: `knowledge_revision:${observationId}`,
+        source_id: observationId,
+        title: `Recheck ${observationTitle}`,
+        open_url: observationPath,
+        review_path: observationReviewPath,
+        knowledge_review: {
+          kind: "knowledge_revision",
+          item_id: observationId,
+          version: 1,
+          last_checked_on: checkedOn,
+          due_on: dueOn,
+          stale_reasons: ["check_due"],
+        },
+      };
+      cards = [card];
+      const revision = {
+        item_id: observationId,
+        version: 1,
+        kind: "market_observation",
+        title: observationTitle,
+        status: "approved",
+        current: true,
+        private: false,
+        measure: "vacant_area",
+        amount: "2000",
+        denominator: "10000",
+        denominator_unit: "square_feet",
+        unit: "square_feet",
+        effective_on: checkedOn,
+        last_checked_on: checkedOn,
+        due_on: dueOn,
+        stale_reasons: ["check_due"],
+        topics: [{ topic: "market" }],
+        scopes: [{ id: clientId(905), market_id: clientId(906) }],
+        sources: [{ id: clientId(907), locator: "Example September survey", observed_on: checkedOn }],
+        steps: [],
+      };
+      let versionTwo: typeof revision | null = null;
+      await page.route(`**${observationReviewPath}`, (route) =>
+        route.fulfill({ json: { revision: { ...revision, current: versionTwo?.status !== "approved" } } }),
+      );
+      await page.route("**/api/engine/knowledge?kind=market_observation", (route) =>
+        route.fulfill({ json: { revisions: versionTwo ? [versionTwo, revision] : [revision] } }),
+      );
+      await page.route(`**/api/engine/knowledge/${observationId}/revisions`, (route) => {
+        const body = route.request().postDataJSON();
+        assert.equal(body.version, 1);
+        assert.equal(body.revision.amount, 1500);
+        assert.equal("steps" in body, false);
+        assert.deepEqual(body.sources, [{ locator: "Example November survey", observed_on: "2026-11-24" }]);
+        versionTwo = {
+          ...revision,
+          version: 2,
+          status: "draft",
+          current: false,
+          amount: "1500",
+          due_on: "",
+          stale_reasons: [],
+          sources: [{ id: clientId(908), ...body.sources[0] }],
+        };
+        return route.fulfill({ status: 201, json: { item_id: observationId, version: 2 } });
+      });
+      await page.route(`**/api/engine/knowledge/${observationId}/2`, (route) =>
+        route.fulfill({ json: { revision: versionTwo } }),
+      );
+      await page.route(`**/api/engine/knowledge/${observationId}/2/decision`, (route) => {
+        assert.ok(versionTwo);
+        const { decision } = route.request().postDataJSON();
+        if (versionTwo.status === "draft" && decision === "submit") versionTwo.status = "proposed";
+        else if (versionTwo.status === "proposed" && decision === "approve") {
+          versionTwo.status = "approved";
+          versionTwo.current = true;
+          cards = [];
+        } else assert.fail(`Unexpected decision ${decision}`);
+        return route.fulfill({ json: { item_id: observationId, version: 2, status: versionTwo.status } });
+      });
+      const liveObservation = `${observationPath}&mode=live`;
+      await page.route(`${origin}${observationPath}`, (route) =>
+        route.fulfill({ status: 307, headers: { location: liveObservation } }),
+      );
+      await page.goto(`${origin}/?mode=live`);
+      const recheck = inbox.getByRole("link", { name: card.title });
+      await recheck.waitFor();
+      await recheck.click();
+      await page.waitForURL(`${origin}${liveObservation}`);
+      await page.getByRole("heading", { name: observationTitle }).waitFor();
+      await page.getByRole("button", { name: "Start revision" }).click();
+      await page.getByLabel("Amount", { exact: true }).fill("1500");
+      await page.getByRole("group", { name: "Edit draft" }).getByText("Sources", { exact: true }).click();
+      await page.getByLabel("Source name or link").fill("Example November survey");
+      await page.getByLabel("Observed on").fill("2026-11-24");
+      await page.getByRole("button", { name: "Save draft" }).click();
+      await page.getByText("Version 2 · Draft").waitFor();
+      await page.getByRole("button", { name: "Submit for approval" }).click();
+      await page.getByText("Version 2 · Proposed").waitFor();
+      await page.goto(`${origin}${liveObservation}`);
+      await page.getByRole("button", { name: "Start revision" }).click();
+      await page.getByText("This revision changed. Reopen it before trying again.", { exact: true }).waitFor();
+      assert.equal(await page.getByRole("button", { name: "Save draft" }).count(), 0);
+
+      await page.goto(`${origin}/knowledge?item=${observationId}&version=2&mode=live`);
+      await page.getByRole("button", { name: "Approve", exact: true }).click();
+      await page.getByText("Version 2 · Current").waitFor();
+      const cleared = page.waitForResponse((response) => response.url().includes("contract=home-inbox.v6"));
+      await page.goto(`${origin}/?mode=live`);
+      assert.deepEqual((await (await cleared).json()).inbox.items, []);
+      assert.equal(await recheck.count(), 0);
+      await page.goto(`${origin}${liveObservation}`);
+      await page.getByText("Version 1 · Approved").waitFor();
+      assert.equal(await page.getByRole("button", { name: "Start revision" }).count(), 0);
+    }
   });
 
   test(`Plan shows to-do history in audit order at 390px in ${theme}`, async (t) => {
@@ -297,6 +435,14 @@ for (const theme of ["light", "dark"] as const) {
       "Dell reopened this to-do · November 20, 2026 at 9:30 PM",
       "Dell completed this to-do · November 19, 2026 at 9:30 PM",
     ]);
+    await dialog.getByRole("button", { name: "Reopen to-do" }).click();
+    await dialog.getByText("To-do reopened.", { exact: true }).waitFor();
+    assert.equal(await dialog.getByText(/Skip reason/).count(), 0);
+    assert.equal(await plan.getByRole("list", { name: "Plan items" }).getByText("Skipped", { exact: true }).count(), 0);
+    assert.equal(
+      await history.getByRole("listitem").first().textContent(),
+      "Joe reopened this to-do · November 24, 2026 at 8:30 PM",
+    );
     assert.ok(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth));
   });
 }
@@ -419,11 +565,12 @@ test("an unconfigured deal keeps all eleven fallback to-dos with the existing di
   assert.equal(await path.locator("button[data-workflow-todo]").count(), 0);
 });
 
-test("a live review pins the revision and surfaces version and private-row conflicts", async (t) => {
+test("a lender edit omits empty steps and preserves version and hidden-row conflicts", async (t) => {
   const { page, origin } = await openApp(t);
   const item = clientId(911);
   const api = `/api/engine/knowledge/${item}`;
   let status = "proposed";
+  let hidden = true;
   const saves: { body: unknown; csrf: string | undefined }[] = [];
   await page.route("**/auth/session", (route) =>
     route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic" } }),
@@ -448,6 +595,7 @@ test("a live review pins the revision and surfaces version and private-row confl
           approved_at: status === "approved" ? "2026-11-20T15:00:00Z" : null,
           vendor_party_id: clientId(1),
           loan_program: "Example Equipment Loan",
+          steps: [],
           scopes: [],
           topics: [],
           sources: [
@@ -469,9 +617,34 @@ test("a live review pins the revision and surfaces version and private-row confl
     return route.fulfill({ status: 409, json: { error: "version_conflict" } });
   });
   await page.route(`**${api}/revisions`, (route) => {
-    saves.push({ body: route.request().postDataJSON(), csrf: route.request().headers()["x-carr-csrf"] });
-    return route.fulfill({ status: 409, json: { error: "hidden_rows" } });
+    const body = route.request().postDataJSON();
+    saves.push({ body, csrf: route.request().headers()["x-carr-csrf"] });
+    if (hidden) return route.fulfill({ status: 409, json: { error: "hidden_rows" } });
+    if ("steps" in body)
+      return route.fulfill({ status: 400, json: { error: "invalid_field_value", fields: ["steps"] } });
+    return route.fulfill({ status: 201, json: { item_id: item, version: 2 } });
   });
+  await page.route(`**${api}/2`, (route) =>
+    route.fulfill({
+      json: {
+        revision: {
+          item_id: item,
+          version: 2,
+          title: "Example equipment amount",
+          kind: "lender_term",
+          status: "draft",
+          current: false,
+          private: false,
+          amount: "125000",
+          unit: "usd",
+          sources: [],
+          topics: [],
+          scopes: [],
+          steps: [],
+        },
+      },
+    }),
+  );
   const exact = `${origin}/knowledge?mode=live&item=${item}&version=1`;
   await page.goto(exact);
   await page.getByText(/Changed by Dell/).waitFor();
@@ -499,7 +672,11 @@ test("a live review pins the revision and surfaces version and private-row confl
   await page.getByLabel("Amount", { exact: true }).fill("125000");
   await page.getByRole("button", { name: "Save draft" }).click();
   await page.getByText("This item has private rows. Ask the other partner to review it.", { exact: true }).waitFor();
-  const second = saves[1];
+  hidden = false;
+  await page.getByRole("button", { name: "Save draft" }).click();
+  await page.getByText("Version 2 · Draft", { exact: true }).waitFor();
+  await page.getByText("Draft saved.", { exact: true }).waitFor();
+  const second = saves[2];
   assert.ok(second?.body && typeof second.body === "object" && "idempotency_key" in second.body);
   assert.deepEqual(second, {
     body: {
@@ -519,5 +696,39 @@ test("a live review pins the revision and surfaces version and private-row confl
     },
     csrf: "synthetic",
   });
-  assert.equal(await page.getByLabel("Amount", { exact: true }).inputValue(), "125000");
+});
+
+test("lesson drafts and workflow proposals offer only their valid decisions", async (t) => {
+  const { page, origin } = await openApp(t);
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic" } }),
+  );
+  for (const [kind, status, valid, invalid] of [
+    ["lesson", "draft", ["Keep as reference"], "Submit for approval"],
+    ["workflow", "proposed", ["Approve", "Decline"], "Retire"],
+  ] as const) {
+    const id = kind === "lesson" ? clientId(921) : clientId(922);
+    await page.route(`**/api/engine/knowledge/${id}/1`, (route) =>
+      route.fulfill({
+        json: {
+          revision: {
+            item_id: id,
+            version: 1,
+            title: `Example ${kind}`,
+            kind,
+            status,
+            current: false,
+            private: false,
+            sources: [],
+            scopes: [],
+            topics: [],
+            steps: [],
+          },
+        },
+      }),
+    );
+    await page.goto(`${origin}/knowledge?mode=live&item=${id}&version=1`);
+    for (const name of valid) await page.getByRole("button", { name, exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: invalid, exact: true }).count(), 0, kind);
+  }
 });

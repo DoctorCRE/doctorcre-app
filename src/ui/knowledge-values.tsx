@@ -78,7 +78,10 @@ export function KnowledgeSources({ sources }: { sources: KnowledgeSource[] }) {
                   <a href={`/deals?deal=${encodeURIComponent(source.deal_id)}`}>Open source deal</a>
                 </>
               )}
-              {!source.locator && !source.deal_id && (source.document_id ? "Filed document" : "Recorded activity")}
+              {source.document_id && (
+                <a href={`/api/engine/documents/${encodeURIComponent(source.document_id)}`}>Filed document</a>
+              )}
+              {!source.locator && !source.deal_id && !source.document_id && "Recorded activity"}
               {source.observed_on && (
                 <>
                   {" "}

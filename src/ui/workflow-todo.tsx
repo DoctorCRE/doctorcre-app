@@ -30,6 +30,7 @@ type Guidance = KnowledgeValue & {
   notes: string | null;
   sources: KnowledgeSource[];
   conditions: Scope[];
+  freshness?: { stale: boolean; due_on: string };
   override: Override | null;
   lender: { program: string; chosen_deals: number; completed_deals: number } | null;
 };
@@ -117,6 +118,7 @@ function GuidanceView({ guidance }: { guidance: Guidance }) {
   return (
     <>
       <h3>{guidance.title}</h3>
+      {guidance.freshness?.stale && <p>Stale · Review due {knowledgeDate(guidance.freshness.due_on)}</p>}
       {guidance.notes && <p>{guidance.notes}</p>}
       {value && (
         <p>

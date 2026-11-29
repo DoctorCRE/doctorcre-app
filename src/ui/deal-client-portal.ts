@@ -56,7 +56,13 @@ function previewChanged(error: unknown): boolean {
   );
 }
 
-export function mountClientCopy(host: HTMLElement, deal: string, client: ClientCopyClient) {
+type ClientCopyView = { deal: string; canPrepare: boolean; latestReleased: string | null };
+
+export function mountClientCopy(
+  host: HTMLElement,
+  { deal, canPrepare, latestReleased }: ClientCopyView,
+  client: ClientCopyClient,
+) {
   host.innerHTML = `<section aria-labelledby="deal-client-copy-title">
     <h2 id="deal-client-copy-title">Client copy</h2>
     <button class="btn" type="button" data-prepare>Prepare</button>
@@ -77,7 +83,9 @@ export function mountClientCopy(host: HTMLElement, deal: string, client: ClientC
   if (!prepare || !approve || !download || !status || !previewBox || !content) return;
 
   let preview: ClientCopyPreview | null = null;
-  let released: string | null = null;
+  let released = latestReleased;
+  prepare.hidden = !canPrepare;
+  download.hidden = released === null;
   const controls = [prepare, approve, download];
 
   const run = async (action: () => Promise<void>, fallback: string) => {

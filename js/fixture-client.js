@@ -25,9 +25,13 @@ const exampleRate = {
   effective_on: null, last_checked_on: null, expires_on: null, approved_by: null, approved_at: null,
   changed_by: 'dell', changed_by_job: null,
   changed_at: '2026-11-19T15:00:00Z', due_on: null, stale_reasons: [],
-  sources: [{ id: '00000000-0000-4000-8000-00000000b002', locator: 'Example program sheet', observed_on: '2026-11-19',
-    document_id: null, activity_id: null, deal_id: null }],
-  topics: [{ topic: 'deal_workflow' }],
+  sources: [
+    { id: '00000000-0000-4000-8000-00000000b002', locator: 'Example program sheet', observed_on: '2026-11-19',
+      document_id: null, activity_id: null, deal_id: null },
+    { id: '00000000-0000-4000-8000-00000000b004', locator: null, observed_on: '2026-11-19',
+      document_id: '00000000-0000-4000-8000-00000000b005', activity_id: null, deal_id: null },
+  ],
+  topics: [{ topic: 'deal_workflow' }], steps: [],
   scopes: [{ id: '00000000-0000-4000-8000-00000000b003', deal_kind: null, practice_type: 'dental', practice_stage: null,
     market_id: null, market_city: null, client_party_id: null, deal_id: null, workflow_id: null, todo_key: null }],
 };
@@ -91,7 +95,7 @@ function fixtureKnowledge(actor) {
   const overrides = stored?.overrides ?? [];
   const progress = stored?.progress ?? {};
   const todoHistory = stored?.todoHistory ?? { [exampleId(101)]: exampleTodoHistory };
-  const snapshots = new Map();
+  const snapshots = new Map(stored?.snapshots ?? []);
   const clientCopy = (deal) => {
     const detail = workflowDeal(deal);
     if (!detail?.checklist.workflow) return null;
@@ -106,7 +110,10 @@ function fixtureKnowledge(actor) {
     if (snapshot?.deal !== deal) throw new Error('Client copy unavailable');
     return snapshot;
   };
-  const save = () => globalThis.sessionStorage?.setItem(exampleKnowledgeKey, JSON.stringify({ revisions, overrides, progress, todoHistory }));
+  const save = () => globalThis.sessionStorage?.setItem(exampleKnowledgeKey, JSON.stringify({
+    revisions, overrides, progress, todoHistory,
+    snapshots: [...snapshots].filter(([, snapshot]) => snapshot.release),
+  }));
   const visible = (row) => !row.private || row.changed_by === actor;
   const exact = (id, version) => revisions.find((row) => row.item_id === id && row.version === version && visible(row));
   const latest = (id) => Math.max(...revisions.filter((row) => row.item_id === id).map((row) => row.version));
@@ -117,6 +124,8 @@ function fixtureKnowledge(actor) {
   function workflowDeal(dealId) {
     const deal = exampleDeals.find(({ id }) => id === dealId);
     if (!deal) return null;
+    const latest_released = [...snapshots.values()]
+      .findLast((snapshot) => snapshot.deal === dealId && snapshot.release)?.release ?? null;
     const fallback = dealId === exampleId(105);
     const workflow = revisions.find((row) => row.item_id === EXAMPLE_WORKFLOW && row.current);
     if (!workflow) return null;
@@ -149,6 +158,7 @@ function fixtureKnowledge(actor) {
     })));
     return { deal: { ...deal, client_name: 'Example client', phase: 'Research', owner: 'joe', kind: 'lease',
       type: 'Lease', market: 'Example market', operating_state: 'active', seen: 1 },
+      client_copy: { latest_released },
       next_deal_saves: true, email_follow_ups: [], next_actions: [], critical_dates: [], thread: [], history: [],
       activities: [], documents: [], participants: [], premises: [], negotiation_rounds: [],
       checklist: { schema_version: 'deal-checklist.v1', template_state: fallback ? 'deal_type_unknown' : 'current',
@@ -165,22 +175,26 @@ function fixtureKnowledge(actor) {
       const copy = clientCopy(deal);
       if (!copy) throw fixtureConflict();
       const snapshot_id = uuidv4();
-      snapshots.set(snapshot_id, { ...copy, deal, approved: false });
+      snapshots.set(snapshot_id, { ...copy, deal, release: null });
       return { snapshot_id, content: copy.content };
     },
     async approveClientCopy(deal, snapshot_id) {
       const snapshot = snapshotFor(deal, snapshot_id);
-      if (!snapshot.approved) {
+      if (!snapshot.release) {
         const current = clientCopy(deal);
         if (current?.version !== snapshot.version || current.content !== snapshot.content)
           throw Object.assign(fixtureConflict(), { payload: { error: 'preview_changed' } });
-        snapshot.approved = true;
+        snapshots.delete(snapshot_id);
+        snapshots.set(snapshot_id, {
+          ...snapshot, release: { snapshot_id, released_at: new Date().toISOString(), released_by: actor },
+        });
+        save();
       }
       return { snapshot_id };
     },
     async downloadClientCopy(deal, id) {
       const snapshot = snapshotFor(deal, id);
-      if (!snapshot.approved) throw new Error('Client copy unavailable');
+      if (!snapshot.release) throw new Error('Client copy unavailable');
       return new Blob([snapshot.content], { type: 'text/plain; charset=utf-8' });
     },
     async getFixtureClientDeals(client) {
@@ -191,11 +205,11 @@ function fixtureKnowledge(actor) {
     },
     async saveWorkflowTodo(deal, todo, action, args) {
       const key = `${deal}:${todo}`;
-      const wasComplete = Boolean(progress[key]?.finished_on);
+      const wasCompletedOrSkipped = Boolean(progress[key]?.finished_on || progress[key]?.skip_reason);
       if (action === 'reopen') delete progress[key];
       else if (action === 'skip') progress[key] = { ...progress[key], skip_reason: args.reason };
       else progress[key] = { ...progress[key], finished_on: businessDay() };
-      if (action !== 'reopen' || wasComplete) {
+      if (action !== 'reopen' || wasCompletedOrSkipped) {
         todoHistory[deal] = [{
           todo_key: todo, action: { complete: 'completed', reopen: 'reopened', skip: 'skipped' }[action],
           actor, changed_at: new Date().toISOString(), reason: action === 'skip' ? args.reason : null,
@@ -239,6 +253,9 @@ function fixtureKnowledge(actor) {
       const row = exact(item, version);
       const [from, to] = decisions[decision];
       if (!row || row.version !== latest(item) || row.status !== from) throw fixtureConflict();
+      if ((decision === 'submit' && row.kind === 'lesson') ||
+        (decision === 'reference' && row.kind !== 'lesson') ||
+        (decision === 'retire' && row.kind === 'workflow')) throw fixtureConflict();
       row.status = to;
       if (to === 'approved' || to === 'retired') {
         revisions.filter((candidate) => candidate.item_id === item).forEach((candidate) => { candidate.current = false; });
@@ -250,7 +267,9 @@ function fixtureKnowledge(actor) {
     },
     async saveKnowledgeDraft(item, { kind, version, revision, sources, scopes, topics, steps }) {
       const previous = item && exact(item, version);
-      if (item && (!previous || version !== latest(item))) throw fixtureConflict();
+      if (item && (!previous || version !== latest(item) || previous.status === 'proposed')) throw fixtureConflict();
+      if (item && (previous.kind === 'workflow') !== Array.isArray(steps))
+        throw Object.assign(new Error('Invalid steps'), { status: 400 });
       const next = { ...exampleRate, notes: null, measure: null, unit: null, age_band: null, vendor_party_id: null,
         loan_program: null, expires_on: null, kind: previous ? previous.kind : kind, ...revision,
         item_id: item || uuidv4(), version: previous ? version + 1 : 1,
@@ -264,7 +283,7 @@ function fixtureKnowledge(actor) {
         scopes: scopes.map((scope) => ({ id: uuidv4(), deal_kind: null, practice_type: null, practice_stage: null,
           market_id: null, market_city: null, client_party_id: null, deal_id: null, workflow_id: null, todo_key: null, ...scope })),
         topics: topics.map((topic) => ({ topic })),
-        ...(steps && { steps }),
+        steps: steps ?? [],
       };
       revisions = [...revisions, next];
       save();

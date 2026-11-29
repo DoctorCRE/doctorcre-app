@@ -139,14 +139,11 @@ type Read<T> = { state: "loading" | "failed" } | { state: "ready"; data: T };
 type Decision = "submit" | "reference" | "approve" | "decline" | "retire";
 const statusOf = (revision: Revision) => (revision.current ? "Current" : words(revision.status));
 const revisionLabel = (revision: Revision) => `Version ${revision.version} · ${statusOf(revision)}`;
-const actions = (status: string, kind: string): Decision[] =>
-  status === "draft"
-    ? kind === "lesson"
-      ? ["submit", "reference"]
-      : ["submit"]
-    : status === "proposed"
-      ? ["approve", "decline", "retire"]
-      : [];
+function actions(status: string, kind: string): Decision[] {
+  if (status === "draft") return kind === "lesson" ? ["reference"] : ["submit"];
+  if (status === "proposed") return kind === "workflow" ? ["approve", "decline"] : ["approve", "decline", "retire"];
+  return [];
+}
 const decisionLabels = {
   approve: "Approve",
   decline: "Decline",
@@ -254,7 +251,7 @@ function DraftEditor({
             .split(",")
             .map((topic) => topic.trim())
             .filter(Boolean),
-          ...(revision.steps && { steps: revision.steps }),
+          ...(revision.kind === "workflow" && { steps: revision.steps ?? [] }),
         });
       }}
     >
@@ -571,7 +568,23 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
   if (selected) {
     const revision = detail.state === "ready" ? detail.data : null;
     const buttons = revision ? actions(revision.status, revision.kind) : [];
-    const canEdit = revision?.status === "draft" || (revision?.current && revision.kind === "lender_term");
+    const canStartObservation = revision?.current && !revision.private && revision.kind === "market_observation";
+    const canEdit =
+      revision?.status === "draft" || (revision?.current && revision.kind === "lender_term") || canStartObservation;
+    function startEditing() {
+      if (!canStartObservation) {
+        setEditing(true);
+        return;
+      }
+      void submit(async () => {
+        const { revisions } = await client.listKnowledge({ kind: revision.kind });
+        if (revisions.some((row) => row.item_id === revision.item_id && row.version > revision.version)) {
+          setMessage("This revision changed. Reopen it before trying again.");
+          return;
+        }
+        setEditing(true);
+      });
+    }
     function decide(event: FormEvent<HTMLFormElement>) {
       event.preventDefault();
       const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null;
@@ -624,8 +637,12 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
             ) : (
               <>
                 {canEdit && (
-                  <button className="btn" type="button" disabled={busy} onClick={() => setEditing(true)}>
-                    {revision.status === "draft" ? "Edit draft" : "Propose term edit"}
+                  <button className="btn" type="button" disabled={busy} onClick={startEditing}>
+                    {revision.status === "draft"
+                      ? "Edit draft"
+                      : canStartObservation
+                        ? "Start revision"
+                        : "Propose term edit"}
                   </button>
                 )}
                 {buttons.length > 0 && (

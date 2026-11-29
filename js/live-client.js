@@ -375,7 +375,7 @@ export function createLiveClient(opts = {}) {
 
     async getDeal(dealId, { signal } = {}) {
       const page = await rpc('get-deal-room', { deal: dealId }, signal);
-      const { thread = [], critical_dates = [], events = [], imported_deal_history, correspondence, email_threads, properties, workflow_suggestions, deal_id, ...fields } = page;
+      const { thread = [], critical_dates = [], events = [], imported_deal_history, correspondence, email_threads, properties, workflow_suggestions, client_copy, deal_id, ...fields } = page;
       // Canonical action fields win over historical notes. The newest note
       // is only a fallback for older producers without an action field.
       // Older next_step rows remain archived; notes pass through.
@@ -423,6 +423,7 @@ export function createLiveClient(opts = {}) {
         ...(isEngineDealDetail(page) ? {
           email_follow_ups: page.email_follow_ups, next_deal_saves: page.next_deal_saves === true,
           imported_deal_history, correspondence, properties, workflow_suggestions, invoice: page.invoice ?? null,
+          ...(client_copy && { client_copy }),
         } : Object.hasOwn(page, 'email_threads') ? { email_threads } : {}),
         lease: page.lease ?? null,
         checklist: page.checklist ?? null,
@@ -523,10 +524,6 @@ export function createLiveClient(opts = {}) {
       if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'text/plain')
         throw new Error('Client copy unavailable');
       return response.blob();
-    },
-    async getMarketKnowledge(market, filters = {}) {
-      const query = new URLSearchParams(filters).toString();
-      return engineRead(`/api/engine/markets/${encodeURIComponent(market)}/knowledge${query ? `?${query}` : ''}`);
     },
 
     async readDealCallOutcomes(dealId) {
