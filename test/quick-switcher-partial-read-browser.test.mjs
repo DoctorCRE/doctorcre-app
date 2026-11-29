@@ -244,23 +244,22 @@ test('shell keeps pages and Retry when both sources fail, empty is successful', 
     const { reads } = await shell(page, modes);
     await status(page, messages.none);
     await page.getByRole('option', { name: 'Calendar Page', exact: true }).waitFor();
-    modes.board = 'empty';
-    const boardRequest = request => new URL(request.url()).pathname === '/mcp'
-      && request.postDataJSON()?.params?.name === 'deal-room-board';
+    modes.board = undefined;
     await page.route('**/mcp', async route => {
-      if (boardRequest(route.request())) await releaseBoard.promise;
+      if (route.request().postDataJSON()?.params?.name === 'deal-room-board') await releaseBoard.promise;
       return route.fallback();
     });
     const retry = page.getByRole('button', { name: 'Retry', exact: true });
     await retry.click();
     // The contacts failure can show this status while the board read is pending.
     await status(page, messages.board);
-    const boardResponse = page.waitForResponse(response => response.ok() && boardRequest(response.request()));
+    await page.getByRole('button', { name: 'Deals', exact: true }).click();
     releaseBoard.resolve();
-    await boardResponse;
+    await page.getByRole('option', { name: 'Transport Deal Deal', exact: true }).waitFor();
     assert.deepEqual(reads, { board: 2, contacts: 2 });
 
     // Let the empty board publish on its own so "0 results" confirms admission.
+    modes.board = 'empty';
     await page.route('**/api/v1/business/relationships?contract=relationship-network.v1', async route => {
       await releaseOtherSources.promise;
       return route.fallback();
@@ -270,7 +269,6 @@ test('shell keeps pages and Retry when both sources fail, empty is successful', 
       return route.fallback();
     });
     await retry.click();
-    await page.getByRole('button', { name: 'Deals', exact: true }).click();
     await status(page, /^0 results$/);
     releaseOtherSources.resolve();
     await status(page, messages.board);
