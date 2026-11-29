@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { codeRuleIssues } from "../scripts/client-lint-rules.mjs";
@@ -93,4 +93,24 @@ test("hook works with a read-only Git directory", (t) => {
   chmodSync(join(root, ".git"), 0o755);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Use unknown/);
+});
+
+test("hook keeps session state bounded per checkout", (t) => {
+  const root = temporaryDirectory("typescript-hook-bounded-", t);
+  mkdirSync(join(root, "node_modules"));
+  symlinkSync(new URL("../node_modules/.bin", import.meta.url).pathname, join(root, "node_modules/.bin"), "dir");
+  copyFileSync(new URL("../biome.json", import.meta.url), join(root, "biome.json"));
+  writeFileSync(join(root, "good.ts"), "export const value = 1;\n");
+  const script = new URL("../scripts/agent-typescript-hook.ts", import.meta.url).pathname;
+  for (let i = 0; i < 4; i++) {
+    const result = spawnSync(process.execPath, [script, `session-${i}`, "good.ts"], {
+      cwd: root,
+      env: { ...process.env, TMPDIR: root },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Use unknown/);
+  }
+  assert.equal(readdirSync(root).filter((name) => name.startsWith("typescript-hook-")).length, 0);
+  assert.equal(readdirSync(join(root, "node_modules/.cache")).length, 1);
 });

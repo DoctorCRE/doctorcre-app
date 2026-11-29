@@ -1,7 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { codeRuleIssues } from "./client-lint-rules.mjs";
 
@@ -21,13 +19,18 @@ const session = args.shift();
 if (!session || args.length === 0) throw Error("Usage: node scripts/agent-typescript-hook.ts SESSION FILE...");
 const files = args.filter((path) => /\.[cm]?tsx?$/.test(path));
 if (files.length) {
-  const digest = createHash("sha256").update(process.cwd()).update("\0").update(session).digest("hex");
-  const state = resolve(tmpdir(), `typescript-hook-${digest}`);
+  const cache = resolve("node_modules/.cache");
+  const state = resolve(cache, "typescript-hook-session");
+  mkdirSync(cache, { recursive: true });
+  let previous = "";
   try {
-    writeFileSync(state, "", { flag: "wx" });
-    process.stdout.write(`${rules}\n`);
+    previous = readFileSync(state, "utf8");
   } catch (error) {
-    if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
+    if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
+  }
+  if (previous !== session) {
+    writeFileSync(state, session);
+    process.stdout.write(`${rules}\n`);
   }
   for (const file of files) {
     for (const issue of codeRuleIssues(readFileSync(file, "utf8"))) {
