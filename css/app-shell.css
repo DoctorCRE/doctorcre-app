@@ -357,7 +357,7 @@ body.has-app-layout:has(.toast) .receipt-dock { display: none; }
   .app-layout-main { --tabbar-height: 0px; --scroll-edge: calc(0px - var(--pad)); position: relative; flex: 1; min-height: 0; overflow: auto; }
 }
 @media (max-width: 760px), (hover: none) and (pointer: coarse) and (max-width: 1023px) {
-  :root { --layout-rail: 0px; --layout-bottom: calc(56px + env(safe-area-inset-bottom)); }
+  :root { --layout-rail: 0px; --layout-bottom: calc(56px + env(safe-area-inset-bottom)); --mobile-topbar-height: 52px; }
   body.has-app-layout .toast { left: var(--space-3); right: var(--space-3); }
   body.has-app-layout:has(.app-layout[data-drawer=today]) :is(.toast, .receipt-dock) { display: none; }
   body.has-app-layout { padding: 0 0 var(--layout-bottom) !important; }
@@ -365,7 +365,7 @@ body.has-app-layout:has(.toast) .receipt-dock { display: none; }
   .app-layout-center { width: 100%; }
   .app-layout-main { padding: var(--space-3) var(--space-3) 100px; }
   .app-layout-topbar { padding-inline: var(--space-2); }
-  .app-layout-topbar { height: 52px; }
+  .app-layout-topbar { height: var(--mobile-topbar-height); }
   .app-layout-tabbar { padding: var(--space-1) var(--space-2); gap: var(--space-1); }
   .app-layout-tools { padding: var(--space-1) var(--space-2); }
   /* One row of tabs that scrolls sideways; wrapped rows cost the phone its first screen. */

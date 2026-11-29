@@ -577,10 +577,10 @@ function PlanScreen(props: Inputs) {
   const confirmation = reset ? "reset" : criticalEdit?.resolution;
   useLayoutEffect(() => {
     if (!statusHost?.checkVisibility() || (!status && !confirmation)) return;
-    const bounds = statusHost.getBoundingClientRect();
+    const header = statusHost.closest(".workspace-header") ?? statusHost;
+    const bounds = header.getBoundingClientRect();
     const top = document.getElementById("appTopbar")?.getBoundingClientRect().bottom ?? 0;
-    if (bounds.top < top || bounds.bottom > innerHeight)
-      statusHost.scrollIntoView({ block: "start", inline: "nearest" });
+    if (bounds.top < top || bounds.bottom > innerHeight) header.scrollIntoView({ block: "start", inline: "nearest" });
     if (confirmation) statusHost.querySelector<HTMLElement>("[data-plan-confirm]")?.focus({ preventScroll: true });
   }, [statusHost, status, confirmation]);
 

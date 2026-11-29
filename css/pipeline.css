@@ -447,7 +447,7 @@ button.client-portal-link:disabled { cursor: wait; }
 @media (max-width: 760px), (hover: none) and (pointer: coarse) and (max-width: 1023px) {
   .workspace-open .app-layout-topbar { position: sticky; top: 0; z-index: 71; }
   .workspace-open .app-layout-topbar .deal-crumb h1 { font-size: var(--font-size-1); white-space: normal; max-block-size: 48px; overflow: auto; scrollbar-width: none; }
-  .deal-detail > .workspace-header { top: 52px; }
+  .deal-detail > .workspace-header { top: var(--mobile-topbar-height); scroll-margin-block-start: var(--mobile-topbar-height); }
 }
 
 @media (min-width: 651px) {
