@@ -1585,14 +1585,15 @@ function workspaceFacts(detail) {
   const phase = fromEngine && d.outcome === 'lost' ? 'Lost' : columnByValue(d.phase)?.label || d.phase || 'Not recorded';
   const national = d.workspace_kind === 'national_account' || d.account_client_id;
   const market = fromEngine && national ? nationalMarketLabel(d.market) : d.market;
+  const marketId = d.closing_market_id ?? d.market_id;
   return [
     client && (fromEngine || client !== dealTitle(d))
       ? { label: 'Client', value: client, href: fromEngine && d.client_id ? `/clients?record=${encodeURIComponent(d.client_id)}` : '' } : null,
     { label: 'Phase', value: `${phase}${parked ? ' · Parked' : ''}` },
     { label: 'Owner', value: actorName(d.owner) || 'Unassigned' },
     ...(fromEngine ? dealTypeFacts(d, dealTypeLabel) : []),
-    fromEngine && market ? { label: 'Market', value: market,
-      href: d.market_id ? `/api/engine/markets/${encodeURIComponent(d.market_id)}/knowledge?deal_id=${encodeURIComponent(d.id)}` : '' } : null,
+    fromEngine && (market || marketId) ? { label: 'Market', value: market || 'Market knowledge',
+      href: marketId ? `/api/engine/markets/${encodeURIComponent(marketId)}/knowledge?deal_id=${encodeURIComponent(d.id)}` : '' } : null,
   ].filter(Boolean);
 }
 function renderWorkspaceFacts(detail) {

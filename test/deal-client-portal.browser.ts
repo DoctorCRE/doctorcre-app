@@ -14,6 +14,7 @@ const share = "https://share.example.test";
 const site = `${share}/example-cedar`;
 const grant = `${share}/example-cedar/?grant=00000000-0000-4000-8000-00000000d171`;
 const marketId = "00000000-0000-4000-8000-00000000d173";
+const closingMarketId = "00000000-0000-4000-8000-00000000d175";
 const session = { actor: { slug: "joe" }, csrf_token: "synthetic-csrf" };
 
 type PortalOptions = {
@@ -24,6 +25,7 @@ type PortalOptions = {
   clientCopy?: boolean;
   fixture?: boolean;
   closed?: boolean;
+  recordedMarket?: boolean;
 };
 
 const originalCopy = "Review <space needs>\n  Space per operatory: 100–120 sq ft per operatory\n";
@@ -40,6 +42,7 @@ async function openPortal(
     clientCopy = false,
     fixture = false,
     closed = false,
+    recordedMarket = true,
   }: PortalOptions = {},
 ) {
   const server = await startWorkerFixture({
@@ -88,8 +91,9 @@ async function openPortal(
     seen: 4,
     kind: "lease",
     reason: "relocation",
-    market: "Example City",
-    market_id: marketId,
+    market: recordedMarket ? "Example City" : null,
+    market_id: recordedMarket ? marketId : null,
+    closing_market_id: closed ? closingMarketId : null,
     client_portal_url: url,
     next_deal_saves: true,
     next_actions: [],
@@ -173,11 +177,11 @@ async function openPortal(
             ...(!workflowAvailable && { checklist: null }),
           });
         if (
-          path === `/api/engine/markets/${marketId}/knowledge` &&
+          path === `/api/engine/markets/${closed ? closingMarketId : marketId}/knowledge` &&
           new URL(request.url).searchParams.get("deal_id") === dealId
         )
           return Response.json({
-            market: { id: marketId, name: "Example City" },
+            market: { id: closed ? closingMarketId : marketId, name: closed ? "Example Closing City" : "Example City" },
             deal_id: dealId,
             town: { city: "Example sealed town", retired_on: null },
             observations: [],
@@ -424,12 +428,22 @@ test("the deal dialog labels stale attached guidance and references beside the d
   }
 });
 
-test("a closed deal's market link asks the authorized read for that exact deal", async (t) => {
-  const { page } = await openPortal(t, { closed: true });
-  const market = page.getByRole("link", { name: "Example City", exact: true });
-  await market.waitFor({ timeout: 4000 });
-  await market.click();
-  assert.equal(new URL(page.url()).pathname, `/api/engine/markets/${marketId}/knowledge`);
-  assert.equal(new URL(page.url()).searchParams.get("deal_id"), dealId);
-  await page.getByText(/Example sealed town/).waitFor();
-});
+for (const [name, closed, recordedMarket, expectedMarket] of [
+  ["a deal without a sealed closing", false, true, marketId],
+  ["a deal with a different sealed closing market", true, true, closingMarketId],
+  ["a closed deal with only a sealed market", true, false, closingMarketId],
+] as const) {
+  test(`the market link for ${name} asks for that exact deal`, async (t) => {
+    const { page } = await openPortal(t, { closed, recordedMarket });
+    const market = page.getByRole("link", { name: recordedMarket ? "Example City" : "Market knowledge", exact: true });
+    await market.waitFor({ timeout: 4000 });
+    const read = page.waitForResponse((response) => response.url().includes("/knowledge?deal_id="));
+    await market.click();
+    const response = await read;
+    const url = new URL(response.url());
+    assert.equal(url.pathname, `/api/engine/markets/${expectedMarket}/knowledge`);
+    assert.equal(url.searchParams.get("deal_id"), dealId);
+    assert.equal(response.status(), 200);
+    if (closed) await page.getByText(/Example sealed town/).waitFor();
+  });
+}

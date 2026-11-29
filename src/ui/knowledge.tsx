@@ -568,23 +568,10 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
   if (selected) {
     const revision = detail.state === "ready" ? detail.data : null;
     const buttons = revision ? actions(revision.status, revision.kind) : [];
-    const canStartObservation = revision?.current && !revision.private && revision.kind === "market_observation";
+    const canStartObservation =
+      revision?.status === "approved" && !revision.private && revision.kind === "market_observation";
     const canEdit =
       revision?.status === "draft" || (revision?.current && revision.kind === "lender_term") || canStartObservation;
-    function startEditing() {
-      if (!canStartObservation) {
-        setEditing(true);
-        return;
-      }
-      void submit(async () => {
-        const { revisions } = await client.listKnowledge({ kind: revision.kind });
-        if (revisions.some((row) => row.item_id === revision.item_id && row.version > revision.version)) {
-          setMessage("This revision changed. Reopen it before trying again.");
-          return;
-        }
-        setEditing(true);
-      });
-    }
     function decide(event: FormEvent<HTMLFormElement>) {
       event.preventDefault();
       const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null;
@@ -637,7 +624,7 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
             ) : (
               <>
                 {canEdit && (
-                  <button className="btn" type="button" disabled={busy} onClick={startEditing}>
+                  <button className="btn" type="button" disabled={busy} onClick={() => setEditing(true)}>
                     {revision.status === "draft"
                       ? "Edit draft"
                       : canStartObservation
