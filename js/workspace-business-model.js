@@ -279,11 +279,6 @@ export function clientPlace(query, accounts = null) {
   return query.practice_type || null;
 }
 
-export function searchPlaceholder(query, place) {
-  if (place && !query.accounts) return `Find in ${place}`;
-  return query.dataset === "clients" ? "Find a client" : "Find a vendor";
-}
-
 /** That tile's counts from the tiles answer, so the chips count what the tile counted. */
 export function placeCounts(tiles, query, accounts = null) {
   if (query.national_account && query.national_account !== "any")

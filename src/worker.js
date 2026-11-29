@@ -2,7 +2,6 @@ import carrSchema from "../contracts/carr-interface.v1/schema.json" with { type:
 import carrVersion from "../contracts/carr-interface.v1/version.json" with { type: "json" };
 import { routeContract, routeKey, actionLinkRoute, isRetiredPage } from "../js/routes.js";
 import { appShellMarkup, navigationItems } from '../js/navigation.js';
-import { clientPlace, parseViewState, searchPlaceholder } from '../js/workspace-business-model.js';
 import { isEngineDealDetail } from '../js/local-deals-model.js';
 
 const APP_ROUTES = new Map(Object.entries(routeContract.routes));
@@ -239,16 +238,9 @@ function paintWorkPage(rewriter, pathname, search, partnerSignIn) {
     rewriter.on(selector, { element: node => node.setInnerContent(content, { html }) });
   fill('#appShell', appShellMarkup(pathname, search, items), true);
   if (pathname === '/clients') {
-    const { query } = parseViewState(pathname, search);
-    rewriter.on('#searchInput', { element(node) {
-      node.setAttribute('placeholder', searchPlaceholder(query, clientPlace(query)));
-    } });
     fill('title', 'Clients · DoctorCRE');
   } else if (new URLSearchParams(search).get('deal')) {
     fill('title', 'Deal · DoctorCRE');
-    rewriter.on('body', { element(node) {
-      node.setAttribute('class', `${node.getAttribute('class') || ''} workspace-open`);
-    } });
   }
 }
 

@@ -57,9 +57,6 @@
 .business-body { display: block; margin: 0 0 var(--space-5); }
 .result-column { display: grid; gap: var(--space-3); min-width: 0; }
 .result-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-3); }
-html[data-first-paint] body:not(.has-app-layout) .business-shell { margin: 0; padding: var(--pad); box-sizing: border-box; }
-html[data-first-paint] body:not(.has-app-layout) .business-shell > :not(.search-dock),
-html[data-first-paint] body:not(.has-app-layout) .search-dock > :not(.field-search) { display: none; }
 .result-heading .result-title { margin: 0; font-size: var(--font-size-3); font-weight: var(--font-weight-strong); line-height: var(--line-height-heading); }
 /* Inside a tile the top bar reads "‹ Clients / Dental · 64 clients", and the first part goes back to the tiles. */
 .place-back { display: inline-flex; align-items: center; min-height: 28px; color: var(--fg-muted); font-size: var(--font-size-1); text-decoration: none; }

@@ -162,7 +162,7 @@ after(async () => {
   if (outDir) await rm(outDir, { recursive: true, force: true });
 });
 
-test("The first frame keeps the rail, header and title in place when the page mounts", async (t) => {
+test("Deals and Clients keep the rail steady and show controls only after the page mounts", async (t) => {
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(join(outDir, "site")),
     env: {
@@ -173,89 +173,118 @@ test("The first frame keeps the rail, header and title in place when the page mo
   });
   t.after(() => server.close());
   const pages = [
-    { path: "/deals?mode=live", title: "Deals", heading: "Local Deals", read: "deal-room-board" },
-    { path: "/deals?mode=live&deal=demo-deal", title: "Deal", heading: "Deal", read: "get-deal-room" },
-    { path: "/clients?mode=live", title: "Clients", heading: "Clients", read: null },
+    { name: "Deals", path: "/deals?mode=live", title: "Deals" },
+    { name: "Clients", path: "/clients?mode=live", title: "Clients" },
+    { name: "Direct deal", path: "/deals?mode=live&deal=demo-deal", title: "Deal", back: "Back to deals" },
+    {
+      name: "Deal from Monday review",
+      path: "/deals?mode=live&deal=demo-deal",
+      title: "Deal",
+      referrer: "/deals?view=review&mode=live",
+      back: "Back to Monday review",
+    },
   ];
   for (const screen of pages) {
-    for (const { width, today } of [
-      { width: 390, today: false },
-      { width: 1440, today: false },
-      { width: 1440, today: true },
-    ]) {
-      await t.test(`${screen.title} at ${width}px${today ? " with Today open" : ""}`, async (t) => {
-        const page = await browser.newPage({ viewport: { width, height: 900 } });
-        const modules = Promise.withResolvers<void>();
-        const reads = Promise.withResolvers<void>();
-        const reading = Promise.withResolvers<void>();
-        t.after(async () => {
-          modules.resolve();
-          reads.resolve();
-          await page.close();
-        });
-        await page.addInitScript(
-          ({ path, today }) => {
-            if (today) localStorage.setItem(`doctorcre:today:${path.split("?")[0]}`, "open");
-          },
-          { path: screen.path, today },
-        );
-        await page.route(/\/js\/(app-shell|pipeline|workspace-business)\.js$/, async (route) => {
-          await modules.promise;
-          await route.continue();
-        });
-        await page.route("**/auth/session", (route) =>
-          route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic-placeholders" } }),
-        );
-        await page.route("**/mcp", async (route) => {
-          if (route.request().postDataJSON().params.name === screen.read) reading.resolve();
-          await reads.promise;
-          await reply(route, { ok: true, deals: [], items: [] });
-        });
-        await page.route("**/api/v1/business/clients?*", async (route) => {
-          reading.resolve();
-          await reads.promise;
-          await route.fulfill({ json: { ok: true, items: [] } });
-        });
+    for (const width of [390, 1440]) {
+      for (const today of ["open", "closed"]) {
+        await t.test(`${screen.name} at ${width}px with Today saved as ${today}`, async (t) => {
+          const page = await browser.newPage({ viewport: { width, height: 900 } });
+          const shellModule = Promise.withResolvers<void>();
+          const pageModule = Promise.withResolvers<void>();
+          const reads = Promise.withResolvers<void>();
+          t.after(async () => {
+            shellModule.resolve();
+            pageModule.resolve();
+            reads.resolve();
+            await page.close();
+          });
+          await page.addInitScript((today) => {
+            localStorage.setItem(`doctorcre:today:${location.pathname}`, today);
+            localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ walkthroughSeen: { joe: true } }));
+          }, today);
+          await page.route("**/js/app-shell.js", async (route) => {
+            await shellModule.promise;
+            await route.continue();
+          });
+          await page.route(/\/js\/(pipeline|workspace-business)\.js$/, async (route) => {
+            await pageModule.promise;
+            await route.continue();
+          });
+          await page.route("**/auth/session", (route) =>
+            route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic-placeholders" } }),
+          );
+          await page.route("**/mcp", async (route) => {
+            await reads.promise;
+            await reply(route, { ok: true, deals: [], items: [] });
+          });
+          await page.route("**/api/v1/business/clients?*", async (route) => {
+            await reads.promise;
+            await route.fulfill({ json: { ok: true, items: [] } });
+          });
 
-        const frame = async () => {
           const rail = page.getByRole("navigation", { name: "Primary navigation" });
-          const header = page.locator(".app-layout-topbar:visible");
-          const title =
-            screen.title === "Deals"
-              ? header.getByRole("link", { name: screen.heading, exact: true })
-              : header.locator(".app-layout-title").getByText(screen.heading, { exact: true });
-          const [navigation, topbar, heading] = await Promise.all([
-            rail.boundingBox(),
-            header.boundingBox({ timeout: 2000 }),
-            title.boundingBox(),
-          ]);
-          assert.ok(navigation && topbar && heading, "The rail, header and title are visible");
-          assert.equal(await rail.evaluate((node) => getComputedStyle(node).display), "flex");
-          if (width === 390) assert.ok(navigation.y > topbar.y + topbar.height, "The rail sits below content");
-          else assert.ok(navigation.x + navigation.width <= topbar.x, "The rail sits beside content");
-          return { navigation, topbar, heading };
-        };
-        const search = page.getByPlaceholder("Find a client", { exact: true });
-        await page.goto(server.origin + screen.path, { waitUntil: "commit" });
-        await page.waitForFunction(() => performance.getEntriesByName("first-contentful-paint").length > 0);
-        assert.equal(await page.title(), `${screen.title} · DoctorCRE`);
-        const first = await frame();
-        const toolbar = page.getByRole("group", { name: "Deal view", exact: true });
-        assert.equal(await toolbar.isVisible(), false, "Deal view controls wait for the module");
-        assert.equal(
-          await page.locator("main .skeleton-line:visible").count(),
-          0,
-          "Records have no first-frame copies",
-        );
-        assert.equal(await page.getByRole("status").filter({ hasText: "Loading…" }).isVisible(), true);
-        assert.equal(await search.isVisible(), screen.title === "Clients");
+          const active =
+            screen.title === "Clients"
+              ? rail.getByRole("button", { name: "More", exact: true })
+              : rail.getByRole("link", { name: "Deals", exact: true });
+          const loading = page.getByRole("status").filter({ hasText: /^Loading…$/ });
+          const pageControls = page.locator(
+            "body :is(h1, h2, a, button, input, select, textarea, summary):visible:not(#appShell *)",
+          );
+          const expectLoadingFrame = async () => {
+            assert.equal(await page.title(), `${screen.title} · DoctorCRE`);
+            assert.ok(await loading.isVisible(), "The page shows a single loading status");
+            assert.deepEqual(
+              await pageControls.allTextContents(),
+              [],
+              "Page headings and controls wait for the page module",
+            );
+            assert.deepEqual(await page.locator("body > :visible:not(#appShell)").allTextContents(), ["Loading…"]);
+          };
 
-        modules.resolve();
-        await reading.promise;
-        if (screen.title === "Deals") await page.locator("#boardChips button").first().waitFor();
-        if (screen.title === "Clients") assert.equal(await search.isVisible(), true);
-        assert.deepEqual(await frame(), first);
-      });
+          await page.goto(server.origin + screen.path, {
+            waitUntil: "commit",
+            ...(screen.referrer && { referer: server.origin + screen.referrer }),
+          });
+          await page.waitForFunction(() => performance.getEntriesByName("first-contentful-paint").length > 0);
+          await expectLoadingFrame();
+          assert.equal(await rail.evaluate((node) => getComputedStyle(node).display), "flex");
+          const first = await Promise.all([rail.boundingBox(), active.boundingBox()]);
+          assert.ok(first[0] && first[1], "The styled rail and current destination are visible");
+
+          shellModule.resolve();
+          await page.locator("#appLayout").waitFor({ state: "attached" });
+          await expectLoadingFrame();
+
+          pageModule.resolve();
+          const topbar = page.getByRole("region", { name: "App controls" });
+          await topbar.waitFor();
+          if (screen.title === "Clients") {
+            const search = page.getByPlaceholder("Find a client", { exact: true });
+            await search.fill("Sample");
+            await page.waitForURL((url) => url.searchParams.get("q") === "Sample");
+            assert.equal(await search.inputValue(), "Sample");
+          } else if (screen.back) {
+            await topbar.getByRole("button", { name: screen.back, exact: true }).waitFor();
+          } else {
+            await topbar.getByRole("link", { name: "Local Deals", exact: true }).waitFor();
+          }
+          assert.equal(await loading.isVisible(), false);
+          assert.equal(await page.title(), `${screen.title} · DoctorCRE`);
+          const navigation = await rail.boundingBox();
+          const content = await topbar.boundingBox();
+          assert.ok(navigation && content);
+          if (width === 390) assert.ok(navigation.y > content.y + content.height, "The rail sits below content");
+          else {
+            assert.ok(navigation.x + navigation.width <= content.x, "The rail sits beside content");
+            assert.equal(
+              await page.getByRole("button", { name: "Today sidebar" }).getAttribute("aria-expanded"),
+              String(today === "open"),
+            );
+          }
+          assert.deepEqual([navigation, await active.boundingBox()], first);
+        });
+      }
     }
   }
 });
