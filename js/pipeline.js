@@ -116,6 +116,9 @@ let linkedColumn = incomingScope.get('column');
 let commandState = {};
 let dock = { record: () => {}, mount: () => {}, render: () => {}, forget: () => {} };
 const operations = new Map();
+/** @typedef {{ key: string, phaseChanged: boolean }} EnginePhaseWrite */
+/** @type {Map<string, EnginePhaseWrite>} */
+const pendingEnginePhases = new Map();
 
 function announce(text) {
   const live = $('dragLive');
@@ -696,7 +699,11 @@ function applyBoardSnapshot(board) {
   if (state.personalScope && ['joe','dell'].includes(state.selfActor)) state.filter = state.selfActor;
   state.lostDeals = Array.isArray(board.lost_deals) ? board.lost_deals : null;
   state.closedDeals = Array.isArray(board.closed_deals) ? board.closed_deals : null;
-  state.deals = new Map((board.deals || []).map((deal) => [deal.id, deal]));
+  const deals = new Map((board.deals || []).map((deal) => [deal.id, deal]));
+  for (const [id, pending] of pendingEnginePhases) {
+    if (state.deals.get(id)?.phase !== deals.get(id)?.phase) pending.phaseChanged = true;
+  }
+  state.deals = deals;
   for (const deal of state.deals.values()) {
     for (const [field, seen] of Object.entries(deal.field_base || {})) {
       noteCellBase(cellKey(deal.id, field), seen);
@@ -807,6 +814,8 @@ async function pollOnce(initial = false) {
 
 function confirmLocalWrite(dealId, patch) {
   const deal = state.deals.get(dealId) || null;
+  const pending = pendingEnginePhases.get(dealId);
+  if (pending && Object.hasOwn(patch, 'phase') && deal?.phase !== patch.phase) pending.phaseChanged = true;
   // The engine read supplies parking state and attribution together.
   if (!state.nextDealSaves || !Object.hasOwn(patch, 'operating_state')) {
     if (deal) Object.assign(deal, patch);
@@ -822,6 +831,9 @@ async function sendFieldWrite(dealId, field, value, extra = null) {
   const cell = cellKey(dealId, field);
   const snapshot = state.panelDeal === dealId ? state.panelDetail?.deal : state.deals.get(dealId);
   if (field !== 'phase' && Number.isSafeInteger(snapshot?.seen)) extra = { ...extra, seen_change_id: snapshot.seen };
+  const trackPhase = field === 'phase' && state.boardFromEngine;
+  /** @type {EnginePhaseWrite | undefined} */
+  let phaseWrite;
   const result = await performFieldWrite({
     deal: dealId,
     field,
@@ -832,12 +844,24 @@ async function sendFieldWrite(dealId, field, value, extra = null) {
     getState: () => state.fieldWrites,
     setState: (next) => { state.fieldWrites = next; },
     newKey: uuidv4,
-    patch: (request) => state.client.patchDealField(request),
+    patch: (request) => {
+      if (trackPhase) {
+        const tracked = pendingEnginePhases.get(dealId);
+        // Replays still answer the original move, not the phase at retry time.
+        phaseWrite = tracked?.key === request.idempotency_key
+          ? tracked : { key: request.idempotency_key, phaseChanged: false };
+        pendingEnginePhases.set(dealId, phaseWrite);
+      }
+      return state.client.patchDealField(request);
+    },
   });
+  if (phaseWrite && result.status !== 'ok' && result.status !== 'unknown' && pendingEnginePhases.get(dealId) === phaseWrite) {
+    pendingEnginePhases.delete(dealId);
+  }
   if (result.status === 'ok' && !result.superseded && result.event_id) {
     noteCellBase(cell, { id: result.event_id, recorded_at: result.event_recorded_at });
   }
-  return result;
+  return { ...result, phaseWrite };
 }
 
 const nextStepKey = deal => `next-step:${deal}`;
@@ -1024,6 +1048,7 @@ async function runMove(intent, form) {
   if (phaseStep.args.change_reason) phaseExtra.change_reason = phaseStep.args.change_reason;
 
   const result = await sendPhaseWrite(intent.deal, phaseStep.args.value, Object.keys(phaseExtra).length ? phaseExtra : null);
+  if (result.status === 'ok') applyPhaseReply(result, intent.deal, phaseStep.args.value);
   const reload = recordFieldReceipt(cell, moveSummary(intent), `${fieldLabel('phase')} on ${intent.name}`, result);
 
   if (result.status === 'conflict') {
@@ -1038,18 +1063,11 @@ async function runMove(intent, form) {
     if (message) { showToast(message, {error:true}); say(message); }
     return { ok: false, errors: [] };
   }
-  if (result.superseded) {
-    state.boardSync.requestRefresh('after-write');
-    renderBoard();
-    const message = fieldWriteMessage(result, `${fieldLabel('phase')} on ${intent.name}`);
-    if (message) showToast(message);
-  } else {
-    confirmLocalWrite(intent.deal, { phase: phaseStep.args.value });
-    renderBoard();
-    const back = state.nextDealSaves ? moveBack(intent, result.response?.change_id) : null;
-    // The toast is the move's only announcement; #dragLive keeps the drag steps.
-    showToast(`${intent.name} moved to ${intent.to_label}`, back ? { onUndo: () => void runMoveBack(back) } : { eventId: result.event_id });
-  }
+  const back = state.nextDealSaves ? moveBack(intent, result.response?.change_id) : null;
+  renderBoard();
+  // A later board value changes the acknowledgment, not which receipt Undo uses.
+  const message = fieldWriteMessage(result, `${fieldLabel('phase')} on ${intent.name}`) || `${intent.name} moved to ${intent.to_label}`;
+  showToast(message, back ? { onUndo: () => void runMoveBack(back) } : { eventId: result.superseded ? null : result.event_id });
 
   if (!result.superseded) await resumeMoveFollowUps(cell);
   return { ok: true, errors: [] };
@@ -1084,15 +1102,35 @@ async function retryFieldWrite(cell) {
   const row = state.deals.get(deal);
   const result = await sendFieldWrite(deal, field, value);
   const subject = `${fieldLabel(field)} on ${row?.name || 'this deal'}`;
+  if (field === 'phase' && result.status === 'ok') applyPhaseReply(result, deal, value);
   recordFieldReceipt(cell, `${row?.name || 'Deal'} · ${fieldLabel(field)}`, subject, result);
-  if (result.status === 'ok' && !result.superseded) {
-    confirmLocalWrite(deal, fieldPatch(field, value));
-    if (field === 'phase') await resumeMoveFollowUps(cell);
+  if (result.status === 'ok' && (field === 'phase' || !result.superseded)) {
+    if (field === 'phase') {
+      if (!result.superseded) await resumeMoveFollowUps(cell);
+    } else confirmLocalWrite(deal, fieldPatch(field, value));
     await refreshPanel();
   }
   renderBoard();
   const message = fieldWriteMessage(result, subject);
-  if (message) showToast(message, {error:result.status !== 'ok'});
+  const intent = operations.get(cell)?.intent;
+  const back = field === 'phase' && result.status === 'ok' && state.nextDealSaves && intent?.value === value
+    ? moveBack(intent, result.response?.change_id) : null;
+  if (back) showToast(message || `${intent.name} moved to ${intent.to_label}`, { onUndo: () => void runMoveBack(back) });
+  else if (message) showToast(message, {error:result.status !== 'ok'});
+}
+
+function applyPhaseReply(result, dealId, value) {
+  const visiblePhase = state.deals.get(dealId)?.phase;
+  if (result.phaseWrite) {
+    const tracked = pendingEnginePhases.get(dealId);
+    // Check at paint time: a snapshot can land after the transport settles.
+    if (tracked !== result.phaseWrite || (tracked.phaseChanged && visiblePhase !== value)) result.superseded = true;
+    if (tracked === result.phaseWrite) pendingEnginePhases.delete(dealId);
+  }
+  // Do not create a local hold for a phase the Engine board has already painted.
+  if (result.superseded || (result.phaseWrite && visiblePhase === value)) {
+    state.boardSync.requestRefresh('after-write');
+  } else confirmLocalWrite(dealId, { phase: value });
 }
 
 // Engine saves have no revert route; a move is undone by moving the deal back from the version it made.
@@ -1103,10 +1141,10 @@ function moveBack(intent, changeId) {
 
 async function runMoveBack(back) {
   const result = await sendPhaseWrite(back.deal, back.value, { seen_change_id: back.seen, phase_from: back.from });
-  if (result.status === 'ok' && !result.superseded) {
-    confirmLocalWrite(back.deal, { phase: back.value });
+  if (result.status === 'ok') {
+    applyPhaseReply(result, back.deal, back.value);
     renderBoard();
-    showToast(`${back.name} moved back to ${back.to_label}`);
+    showToast(fieldWriteMessage(result, 'Undo') || `${back.name} moved back to ${back.to_label}`);
     return;
   }
   state.boardSync.requestRefresh('after-undo');
