@@ -69,25 +69,6 @@ async function producerRoute(route,{url,fixture}) {
  }
  return false;
 }
-for(const failure of [null,503,401])test(`R1/R2 Home healthy/partial/expired context survives scope correctly (${failure})`,async t=>{
- const {page,goto}=await setup(t,{onRoute:async(route,env)=>{
-  if(env.url.pathname==='/mcp' && route.request().postDataJSON().params.name==='read-home-agenda' && failure){await route.fulfill({status:failure,body:'{}'});return true;}
-  return producerRoute(route,env);
- }});
- if(failure===401){
-  await page.goto('http://localhost/review-workflows?mode=live');await page.waitForURL('**/public-shell/session-ended.html');
-  assert.equal(await page.locator('#docPresence').count(),0);return;
- }
- await goto('/review-workflows?mode=live');await page.waitForFunction(()=>document.querySelector('#refreshHome').getAttribute('aria-busy')==='false');
- const before=await readContext(page);
- assert.equal(before.ready,failure===null,JSON.stringify(before));
- if(!failure) assert.ok(before.records.some(r=>r.kind==='deal'));
- assert.equal(before.records.some(r=>r.kind==='work'||r.kind==='incident'),false);
- await page.locator('[data-scope="mine"]').click();const after=await readContext(page);
- assert.equal(after.ready,failure===null);if(failure===401)assert.equal(after.records.length,0);
- if(!failure)assert.ok(after.records.some(r=>r.kind==='deal'));
- assert.equal(after.records.some(r=>r.kind==='work'||r.kind==='incident'),false);
-});
 test('versioned Leads details bind popup identity and native close clears it',async t=>{
  const {page,goto}=await setup(t,{onRoute:producerRoute});await goto('/leads?mode=live');
  await page.locator('.lead-card').first().click();

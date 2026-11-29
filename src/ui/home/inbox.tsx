@@ -865,6 +865,27 @@ export function createInboxClient(
         : value.requested_item_id !== key && !proposalIds(item).includes(id)
     )
       throw unavailable();
+    if (kind === "suggestion") {
+      const refs = Array.isArray(value.suggestions) ? value.suggestions : [];
+      const ref: unknown = refs.find((entry: unknown) => object(entry) && entry.id === id);
+      const filing = object(ref) && (ref.kind === "file_to_deal" || ref.kind === "possible_new_deal");
+      if (filing || (value.requested_item_id === key && !ref)) {
+        return {
+          state: "active",
+          item: parseEngineDashboardCard(
+            {
+              ...value,
+              item_id: key,
+              source_id: id,
+              reply_draft_id: null,
+              fallback_reply_draft: null,
+              suggestions: [ref ?? { id }],
+            },
+            { home_proposal_drop: true },
+          ),
+        };
+      }
+    }
     return { state: "active", item };
   }
   const checkFilingReason: ReviewClient<InboxItem>["checkFilingReason"] = (id, dealId, signal) =>

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { codeRuleIssues } from "../scripts/client-lint-rules.mjs";
@@ -74,3 +74,83 @@ test("shared hook injects rules once, reports Biome violations and rejects malfo
   assert.equal(javascript.status, 0);
   assert.equal(javascript.stdout, "");
 });
+
+test("hook works with a read-only Git directory", (t) => {
+  const root = temporaryDirectory("typescript-hook-readonly-", t);
+  execFileSync("git", ["init", "-q", root]);
+  mkdirSync(join(root, "node_modules"));
+  symlinkSync(new URL("../node_modules/.bin", import.meta.url).pathname, join(root, "node_modules/.bin"), "dir");
+  copyFileSync(new URL("../biome.json", import.meta.url), join(root, "biome.json"));
+  writeFileSync(join(root, "good.ts"), "export const value = 1;\n");
+  chmodSync(join(root, ".git"), 0o555);
+
+  const script = new URL("../scripts/agent-typescript-hook.ts", import.meta.url).pathname;
+  const result = spawnSync(process.execPath, [script, "readonly-session", "good.ts"], {
+    cwd: root,
+    env: { ...process.env, TMPDIR: root },
+    encoding: "utf8",
+  });
+  chmodSync(join(root, ".git"), 0o755);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Use unknown/);
+});
+
+test("hook keeps session state bounded per checkout", (t) => {
+  const root = temporaryDirectory("typescript-hook-bounded-", t);
+  mkdirSync(join(root, "node_modules"));
+  symlinkSync(new URL("../node_modules/.bin", import.meta.url).pathname, join(root, "node_modules/.bin"), "dir");
+  copyFileSync(new URL("../biome.json", import.meta.url), join(root, "biome.json"));
+  writeFileSync(join(root, "good.ts"), "export const value = 1;\n");
+  const script = new URL("../scripts/agent-typescript-hook.ts", import.meta.url).pathname;
+  for (let i = 0; i < 4; i++) {
+    const result = spawnSync(process.execPath, [script, `session-${i}`, "good.ts"], {
+      cwd: root,
+      env: { ...process.env, TMPDIR: root },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Use unknown/);
+  }
+  assert.equal(readdirSync(root).filter((name) => name.startsWith("typescript-hook-")).length, 0);
+  assert.equal(readdirSync(join(root, "node_modules/.cache")).length, 1);
+});
+
+for (const { scenario, cacheExists } of [
+  { scenario: "read-only cache and marker", cacheExists: true },
+  { scenario: "missing cache under read-only node_modules", cacheExists: false },
+]) {
+  test(`hook runs both lint checks with a ${scenario}`, (t) => {
+    const root = temporaryDirectory("typescript-hook-unwritable-", t);
+    const modules = join(root, "node_modules");
+    const cache = join(modules, ".cache");
+    mkdirSync(modules);
+    symlinkSync(new URL("../node_modules/.bin", import.meta.url).pathname, join(modules, ".bin"), "dir");
+    copyFileSync(new URL("../biome.json", import.meta.url), join(root, "biome.json"));
+    writeFileSync(join(root, "good.ts"), "export const value = 1;\n");
+    writeFileSync(join(root, "bad.ts"), "export const value: any=1;");
+
+    if (cacheExists) {
+      const marker = join(cache, "typescript-hook-session");
+      mkdirSync(cache);
+      writeFileSync(marker, "previous-session");
+      chmodSync(marker, 0o444);
+    }
+
+    const readOnlyDirectory = cacheExists ? cache : modules;
+    chmodSync(readOnlyDirectory, 0o555);
+    const script = new URL("../scripts/agent-typescript-hook.ts", import.meta.url).pathname;
+    const run = (file: string) =>
+      spawnSync(process.execPath, [script, "current-session", file], { cwd: root, encoding: "utf8" });
+    try {
+      const good = run("good.ts");
+      assert.equal(good.status, 0, good.stderr);
+      assert.match(good.stdout, /Use unknown/);
+      const bad = run("bad.ts");
+      assert.equal(bad.status, 1);
+      assert.match(bad.stderr, /TSAnyKeyword is forbidden/);
+      assert.match(bad.stderr + bad.stdout, /noExplicitAny/);
+    } finally {
+      chmodSync(readOnlyDirectory, 0o755);
+    }
+  });
+}

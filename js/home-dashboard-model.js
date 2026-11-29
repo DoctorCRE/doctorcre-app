@@ -6,7 +6,6 @@ import { criticalDateEntries, localToday, toDay } from './calendar-model.js';
 import { readWithDeadline } from './auto-refresh.mjs';
 import { readHomeCallFollowups } from './home-call-tasks.js';
 
-export const HOME_SCOPES = ['team', 'mine'];
 export function createHomeReadQueue() {
   let pending = null;
   return {

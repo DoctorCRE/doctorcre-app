@@ -1,5 +1,4 @@
 import { temporaryDirectory } from '../scripts/temp-directory.mjs';
-import { WAIT_MS } from './browser-harness.mjs';
 import { CHROMIUM_SAFETY_ARGS } from '../scripts/chromium-safety-args.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,7 +60,7 @@ test('the phone Deals performance scenario opens the tapped deal', async t => {
 
 test('phone task guard exercises useful outcomes against the built fixture', async t => {
   const scenarios = await import('../scripts/performance-scenarios.mjs');
-  const expected = ['task-agenda', 'task-leads', 'task-deal-link', 'task-deal-draft', 'task-tour-library', 'task-tour-offline'];
+  const expected = ['task-leads', 'task-deal-link', 'task-deal-draft', 'task-tour-library', 'task-tour-offline'];
   assert.deepEqual(scenarios.tasks?.map(task => task.id), expected);
   const outDir = await temporaryDirectory('doctorcre-task-artifact-');
   t.after(() => rm(outDir, { recursive: true, force: true }));
@@ -88,14 +87,6 @@ test('phone task guard exercises useful outcomes against the built fixture', asy
       assert.ok(Number.isInteger(result.requestCount) && result.requestCount > 0);
       assert.ok(result.criticalBytes > 0);
       assert.equal(result.reads.length, result.requestCount);
-      if (task.id === 'task-agenda') {
-        assert.equal(result.reads.filter(name => name === 'getDeal').length, 0);
-        assert.equal(result.reads.filter(name => name === 'getHomeAgenda').length, 1);
-        assert.ok(result.reads.includes('notificationFeed'), 'count the shared shell reads as well as agenda reads');
-        assert.ok(result.reads.includes('getLeadBoard'), 'count the lead board read assigned during home boot');
-        assert.equal(result.reads.includes('listPracticeOrigination'), false, 'contact reasons wait for the secondary Home grid');
-        assert.equal(result.reads.includes('readLeaseRadar'), false, 'Home skips retired lease radar reads');
-      }
       if (task.id === 'task-leads') {
         assert.equal(result.reads.filter(name => name === 'lead-board').length, 4);
         const budget = JSON.parse(await readFile(new URL('../contracts/performance-budget.v1.json', import.meta.url)));
@@ -108,61 +99,6 @@ test('phone task guard exercises useful outcomes against the built fixture', asy
   });
 });
 
-
-test('built Review workflows keeps its data paint compact and preserves overdue deal navigation', async t => {
-  const outDir = await temporaryDirectory('doctorcre-home-paint-');
-  t.after(() => rm(outDir, { recursive: true, force: true }));
-  await buildArtifact({ root: fileURLToPath(new URL('../', import.meta.url)), outDir });
-  const server = await startFixtureServer({ env: { DOCTORCRE_FIXTURE_ROOT: join(outDir, 'site') } });
-  t.after(() => server.stop());
-  const browser = await chromium.launch({ args: [...CHROMIUM_SAFETY_ARGS] });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: profile.viewport, isMobile: true, hasTouch: true });
-  await page.route('**/*', route => new URL(route.request().url()).origin === server.url ? route.continue() : route.abort());
-  const reads = [], errors = [], scriptUrls = [];
-  page.on('pageerror', error => errors.push(error.message));
-  page.on('response', response => {
-    if (response.request().resourceType() === 'script') reads.push((async () => {
-      scriptUrls.push(response.url());
-      assert.equal(response.ok(), true, response.url());
-      return (await response.body()).length;
-    })());
-  });
-  const home = { route: '/review-workflows', ready: '#dealFlags .home-flag', tap: '[data-scope="mine"]', complete: () => document.querySelectorAll('#dealFlags .home-flag').length === 2 };
-  await page.goto(server.url + home.route, { waitUntil: 'networkidle' });
-  await page.locator(home.ready).first().waitFor();
-  await page.locator(home.tap).tap();
-  await page.waitForFunction(home.complete);
-  const link = page.locator('#dealFlags h3 a').first();
-  assert.match(await link.getAttribute('href'), /^\/deals\?deal=/);
-  assert.ok((await link.innerText()).trim());
-  const bytes = (await Promise.all(reads)).reduce((total, size) => total + size, 0);
-  t.diagnostic(`Home transferred ${bytes} JavaScript bytes`);
-  await page.locator('.home-grid').scrollIntoViewIfNeeded();
-  await page.locator('#homeIntroductions button:not([disabled])').first().waitFor();
-  await page.locator('#homeContactReasons .work-card').first().waitFor();
-  assert.equal(await page.getByRole('region', { name: 'Past clients', includeHidden: true }).count(), 0);
-  assert.deepEqual(errors, []);
-});
-
-test('Home discovers its boot mode while the client bootstrap is downloading', async t => {
-  const outDir = await temporaryDirectory('doctorcre-home-boot-');
-  t.after(() => rm(outDir, { recursive: true, force: true }));
-  await buildArtifact({ root: fileURLToPath(new URL('../', import.meta.url)), outDir });
-  const server = await startFixtureServer({ env: { DOCTORCRE_FIXTURE_ROOT: join(outDir, 'site') } });
-  t.after(() => server.stop());
-  const browser = await chromium.launch({ args: [...CHROMIUM_SAFETY_ARGS] });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: profile.viewport, isMobile: true, hasTouch: true });
-  let release;
-  const bootstrap = new Promise(resolve => { release = resolve; });
-  await page.route(/\/js\/(?:home-boot|app-shell|workspace-command-center)\.js$/, async route => { await bootstrap; await route.continue(); });
-  const mode = page.waitForRequest('**/js/boot-mode.js', { timeout: WAIT_MS });
-  await page.goto(server.url + '/review-workflows', { waitUntil: 'commit' });
-  try { await mode; } finally { release(); }
-  await page.locator('#dealFlags .home-flag').first().waitFor();
-  assert.ok(await page.locator('#dealFlags .home-flag').count() > 0);
-});
 
 test('Home timing covers root Home', () => { assert.equal(screens.find(screen => screen.id === 'home').route, '/'); });
 test('Tours guidance keeps its phone width while the shared shell loads', async t => {

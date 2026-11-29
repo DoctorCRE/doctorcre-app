@@ -1,4 +1,4 @@
-import { readFile, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
 import { ownedServer as startFixtureServer } from '../../test/fixture-probe.ts';
@@ -44,18 +44,4 @@ test('Open actions link each inbox source type to a page that opens it, or not a
     if (href) await expect(link).toHaveAttribute('href', href);
     else await expect(link).toHaveCount(0);
   }
-});
-
-test('Home meeting confirmation offers only open, active deals', async ({ page }) => {
-  const seed = JSON.parse(await readFile(new URL('../../data/board-seed.json', import.meta.url), 'utf8'));
-  const base = seed.deals.find(deal => deal.id === 'd14');
-  seed.deals.push({ ...base, id: 'demo-closed', name: 'Demo closed purchase', phase: 'Closed', outcome: 'won', closed_on: '2026-09-01' },
-    { ...base, id: 'demo-paused', name: 'Demo paused lease', operating_state: 'paused' });
-  seed.calendar = { state: 'partial', items: [], notes: [], follow_up_reviews: [{ key: 'cccccccccccccccc', state: 'needs_review', title: 'Demo picker meeting', start: '2026-10-01T13:00:00Z', end: '2026-10-01T14:00:00Z' }] };
-  await page.route('**/data/board-seed.json', route => route.fulfill({ json: seed }));
-  await page.goto(`${server.url}/review-workflows`);
-  const picker = page.locator('#homeMeetingReviews select');
-  await expect(picker.locator('option', { hasText: base.name })).toHaveCount(1);
-  await expect(picker.locator('option', { hasText: 'Demo closed purchase' })).toHaveCount(0);
-  await expect(picker.locator('option', { hasText: 'Demo paused lease' })).toHaveCount(0);
 });

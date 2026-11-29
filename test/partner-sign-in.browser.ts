@@ -953,6 +953,24 @@ test("Closing anniversaries on CARR keeps its bounded Lease Radar snapshot", asy
   assert.equal(partnerReads.size, 0);
 });
 
+for (const width of [1440, 390]) {
+  test(`Review workflows guides partners back to Home at ${width}px`, async (t) => {
+    const { server, context } = await app(t, { width, signIn: "carr", touch: width === 390 });
+    const page = await context.newPage();
+    const response = await page.goto(server.origin + "/review-workflows?email=example#homeEmailFollowups");
+    assert.equal(response?.status(), 200);
+    const main = page.getByRole("main");
+    await expect(main.getByRole("heading", { name: "Review workflows", exact: true })).toBeVisible({
+      timeout: WAIT_MS,
+    });
+    await expect(main.getByRole("link", { name: "Deals", exact: true })).toHaveAttribute("href", "/deals");
+    await expect(main.getByRole("link", { name: "Calendar", exact: true })).toHaveAttribute("href", "/calendar");
+    await main.getByRole("link", { name: "Home", exact: true }).click();
+    await expect(page).toHaveURL(server.origin + "/");
+    await expect(page.locator("#homeRoot[data-home-ready]")).toBeVisible({ timeout: WAIT_MS });
+  });
+}
+
 test("Home and the old Updates link load on the engine session and handle expiry", async (t) => {
   const { server, context, partnerReads, carrChecks, expireOn } = await app(t);
   await context.addCookies([

@@ -1,8 +1,6 @@
 import { BUSINESS_TIME_ZONE, meetingTime } from './business-date.js';
 import { addDays, toDay } from './calendar-model.js';
 
-export const meetingDate = value => new Date(`${value.slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
-
 export function homeWeek({ agenda, calendar, today, timeZone = BUSINESS_TIME_ZONE }) {
   const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const days = Array.from({ length: 7 }, (_, index) => ({ day: addDays(today, index), dated: [], allDay: [], timed: [] }));

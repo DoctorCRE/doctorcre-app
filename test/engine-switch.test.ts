@@ -2635,10 +2635,7 @@ test("workspace HTML selects engine switches independently", async (t) => {
         assert.ok(!kv.some((args) => Array.isArray(args) && args[0] === "home-from-engine"));
         const chosen = ASSETS.fetch.mock.calls[0]?.arguments[0];
         if (path === "/review-workflows")
-          assert.equal(
-            new URL(chosen?.url ?? "").pathname,
-            home ? "/review-workflows-moved.html" : "/review-workflows.html",
-          );
+          assert.equal(new URL(chosen?.url ?? "").pathname, "/review-workflows-moved.html");
         if (path === "/leases") assert.equal(new URL(chosen?.url ?? "").pathname, "/lease-anniversaries.html");
         if (path === "/client-portal")
           assert.equal(
