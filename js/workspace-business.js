@@ -777,7 +777,7 @@ function renderTableFilters(payload) {
   if (!dom.tableFilters.hidden) dom.tableFilters.innerHTML = clients ? clientFiltersHtml(counts) : vendorFiltersHtml(payload);
 }
 
-/** The opening tiles' counts for this owner, read once when a tile's list was opened from a link. */
+/** Reuse the opening tile counts until the list refreshes. */
 function directoryTileCounts() {
   const key = `${view.dataset}:${view.query.owner}`;
   if (view.tiles.key === key && view.tiles.payload) return view.tiles.payload;
@@ -1460,8 +1460,9 @@ async function loadList(reason = "initial") {
   if (accounts || (account && account !== "any")) void loadAccounts();
   if (showsTiles(view.query)) return loadTiles();
   const query = { ...view.query, page: 1, ...(showsVendorTerritories(view.query) && { markets: true }) };
-  if (query.markets && reason === "background" && view.tiles.status !== "loading") {
-    void loadPlaceCounts(`vendors:${query.owner}`);
+  const refreshClientCounts = query.dataset === "clients" && clientPlace(query) && (!account || account === "any");
+  if (reason === "background" && (refreshClientCounts || (query.markets && view.tiles.status !== "loading"))) {
+    void loadPlaceCounts(`${query.dataset}:${query.owner}`);
   }
   const targetPages = reason === 'background' ? Math.max(1, view.loadedPageCount || 1, view.failedPage || 1) : 1;
   view.loadingMore = null;

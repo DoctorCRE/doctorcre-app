@@ -73,7 +73,8 @@ export function dealPeople(deal: PeopleDeal, parties: readonly Party[]): Person[
       role: roleLabel(party.role),
       href: partyHref(place, party.party_id),
     };
-    const key = `${person.name}|${person.role}`.toLowerCase();
+    const identity = party.party_id ? `id:${party.party_id}` : `name:${person.name.toLowerCase()}`;
+    const key = `${identity}|${party.role}`;
     if (seen.has(key)) continue;
     seen.add(key);
     people.push(person);

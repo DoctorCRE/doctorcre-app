@@ -166,6 +166,7 @@ for (const width of [1440, 390]) {
       await caption(fact(card(row), 'Deal kind'), expectedType).waitFor({ timeout: 5000 });
       if (row === lost) {
         await caption(fact(card(lostNoReason), 'Deal reason'), 'Not recorded').waitFor({ timeout: 5000 });
+        assert.equal(await fact(card(lostNoReason), 'Reason for loss').locator('dd').textContent({ timeout: 5000 }), 'Not recorded before this system');
         await caption(fact(card(lostUnknown), 'Deal kind'), 'Not recorded').waitFor({ timeout: 5000 });
         await caption(card(lostUnknown), 'Lease not recorded').waitFor();
         assert.equal(await fact(card(lostUnknown), 'Reason for loss').locator('dd').innerText(), 'Not recorded before this system');
