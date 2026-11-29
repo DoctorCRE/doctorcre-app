@@ -292,6 +292,8 @@ test("Tab through the vendor table scrolls only the list", async (t) => {
   await rows.first().focus();
   for (let index = 1; index < count; index++) {
     await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: "Quick actions" }).nth(index - 1)).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(rows.nth(index)).toBeFocused();
   }
   assert.equal(
@@ -303,6 +305,8 @@ test("Tab through the vendor table scrolls only the list", async (t) => {
   assert.ok(await page.locator("#listRegion").evaluate((list) => list.scrollTop > 0));
   assert.equal((await tiles.boundingBox())?.y, tilesTop);
   assert.equal((await headings.boundingBox())?.y, headingsTop);
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("button", { name: "Quick actions" }).nth(count - 2)).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(rows.nth(count - 2)).toBeFocused();
   await expectVendorScreen(page, expected);
@@ -331,4 +335,32 @@ test("a phone vendor card removes the territory and table controls from keyboard
   await quiet.focus();
   await expect(quiet).toBeFocused();
   await expectVendorScreen(page, expected);
+});
+
+test("Vendor views replace the same name and keep the current directory sort", async (t) => {
+  const { page } = await openVendors(t, roster, { view: banking, width: 390, touch: true });
+  const origin = new URL(page.url()).origin;
+  const views = page.getByRole("button", { name: "Views", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Views" });
+  for (const { path, name } of [
+    { path: `${banking}&sort=name`, name: "Banking work" },
+    { path: "/vendors?all=true&owner=dell", name: "Dell's vendors" },
+    { path: `${banking}&sort=territory`, name: "Banking work" },
+  ]) {
+    await page.goto(`${origin}${path}`);
+    await views.tap();
+    await dialog.getByRole("textbox", { name: "View name" }).fill(name);
+    await dialog.getByRole("button", { name: "Save current view" }).click();
+    await expect(dialog.getByRole("button", { name, exact: true })).toHaveCount(1);
+    await dialog.getByRole("button", { name: "Close views" }).click();
+  }
+  await page.goto(`${origin}/vendors`);
+  await views.tap();
+  await dialog.getByRole("button", { name: "Banking work", exact: true }).click();
+  await page.waitForURL((url) => url.searchParams.get("sort") === "territory");
+  assert.equal(new URL(page.url()).searchParams.get("category"), "banker");
+  await views.tap();
+  await dialog.getByRole("button", { name: "Dell's vendors", exact: true }).click();
+  await page.waitForURL((url) => url.searchParams.get("owner") === "dell");
+  assert.equal(new URL(page.url()).searchParams.get("all"), "true");
 });

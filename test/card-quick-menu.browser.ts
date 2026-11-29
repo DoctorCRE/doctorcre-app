@@ -713,4 +713,13 @@ test("the lead quick menu uses the existing stage review and exact link", async 
   assert.equal(await stage.inputValue(), "new");
   await stage.selectOption("qualified");
   await page.locator("#stageDialog").waitFor();
+  await page.getByRole("button", { name: "Cancel stage change" }).click();
+
+  const name = card.locator(".lead-open span");
+  await name.click({ button: "right" });
+  assert.equal(await menu.count(), 0, "a press on the linked name stays out of Quick actions");
+  const meta = await card.locator(".work-card-meta").boundingBox();
+  assert.ok(meta);
+  await page.mouse.click(meta.x + meta.width / 2, meta.y + meta.height / 2);
+  await page.locator("#leadDetail").waitFor();
 });

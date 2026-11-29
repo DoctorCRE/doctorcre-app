@@ -331,3 +331,36 @@ test("Deals List date command follows both Deals switches and forwards the exact
     }
   }
 });
+
+test("document text proxy preserves the exact extraction request and engine refusal", async () => {
+  const deal = "00000000-0000-4000-8000-000000000091";
+  const document = "00000000-0000-4000-8000-000000000092";
+  const extraction = "00000000-0000-4000-8000-000000000093";
+  const unknown = "00000000-0000-4000-8000-000000000094";
+  const path = `/api/engine/deals/${deal}/documents/${document}/text`;
+  const pages = ["Example lease text."];
+  const latest = { document_id: document, content_hash: "a".repeat(64), extraction_id: extraction, pages };
+
+  for (const [query, expectedStatus, expectedBody] of [
+    ["", 200, { pages }],
+    ["?include_extraction=true", 200, latest],
+    [`?extraction_id=${extraction}`, 200, latest],
+    [`?extraction_id=${unknown}`, 404, { error: "not_found" }],
+  ]) {
+    const target = path + query;
+    let forwarded = 0;
+    const response = await handleDoctorcreRequest(request(target), {
+      ...environment(),
+      PARTNER_SIGN_IN: "engine",
+      PARTNER_APP: { fetch: async (req) => {
+        forwarded++;
+        const url = new URL(req.url);
+        assert.equal(url.pathname + url.search, target);
+        return Response.json(expectedBody, { status: expectedStatus });
+      } },
+    });
+    assert.equal(forwarded, 1);
+    assert.equal(response.status, expectedStatus);
+    assert.deepEqual(await response.json(), expectedBody);
+  }
+});

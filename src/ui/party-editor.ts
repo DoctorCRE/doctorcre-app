@@ -1,3 +1,4 @@
+import { bindNoteBullets } from "./note-bullets.ts";
 // Add, edit and link clients and vendors through the engine's party doors.
 
 import { showToast } from "../../js/toast.js";
@@ -612,6 +613,8 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
       if (!answer.ok) return refuse(form, answer);
       done(partyId);
     });
+    const note = form.querySelector<HTMLTextAreaElement>('textarea[name="note"]');
+    if (note) bindNoteBullets(note);
     const results = form.querySelector<HTMLElement>("[data-results]");
     form.querySelector('[name="query"]')?.addEventListener("input", () => {
       other = null;

@@ -1,3 +1,4 @@
+import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
 import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
 import { partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
 import { scrollAtEdge } from './touch-layout.js';
@@ -826,6 +827,36 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       paintCommandFeedback();
     } finally { state.writing = false; paintCommandFeedback(); }
   }
+  mountSavedListViews($("appTabsSlot") || $("refreshBoard").closest(".freshness"), {
+    feedbackAfter: $("leadBoardError"),
+    list: () => "leads",
+    actor: () => state.identityReady && state.board ? state.actor : null,
+    capture: () => new URLSearchParams(state.filters).toString(),
+    apply: (saved) => {
+      const params = new URLSearchParams(saved);
+      const leads = state.board.leads.filter(eligibleLead);
+      const allowed = {
+        reachability: [...new Set(leads.map(leadReachability).filter(Boolean))],
+        owner: ["unclaimed", ...leads.map(lead => lead.owner)],
+        stage: FILTER_STAGES.map(([key]) => key),
+        market: leads.map(marketKey),
+        specialty: leads.map(specialtyKey),
+      };
+      let omitted = false;
+      for (const [key, values] of Object.entries(allowed)) {
+        const value = params.get(key) || "";
+        const available = !value || values.includes(value);
+        state.filters[key] = available ? value : "";
+        omitted ||= !available;
+      }
+      const quiet = params.get("quiet") === "true";
+      state.filters.quiet = quiet && Boolean(state.quiet?.rows);
+      state.filters.search = params.get("search") || "";
+      $("leadSearch").value = state.filters.search;
+      render();
+      return omitted || (quiet && !state.filters.quiet);
+    },
+  });
   $("reachabilityFilter")?.addEventListener("change", event => { state.filters.reachability = event.target.value; render(); });
   quietFilter.addEventListener("click", () => { state.filters.quiet = !state.filters.quiet; render(); });
   // Markets past the strip's one line fold into a "+N" chip; folded chips leave the tab order.
@@ -912,7 +943,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   quickMenuStatus.setAttribute("role", "status");
   quickMenuStatus.hidden = true;
   board.before(quickMenuStatus);
-  bindCardQuickMenu(board, {
+  const unbindQuickMenu = bindCardQuickMenu(board, {
     card: ".lead-card",
     exclude: "[data-lead-name]",
     trigger: "[data-quick-menu]",
@@ -1043,6 +1074,6 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   // eslint-disable-next-line no-restricted-syntax -- Hidden-state events only clear lead identity, document context, and drag state; they perform no HTTP reads.
   doc.addEventListener("visibilitychange", resume);
   auto.refresh();
-  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; suspendPrivateView(); reasons?.dispose(); boardResize?.disconnect(); auto.dispose(); win.removeEventListener("doctorcre-session-invalidated", suspendPrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
+  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; suspendPrivateView(); unbindQuickMenu(); reasons?.dispose(); boardResize?.disconnect(); auto.dispose(); win.removeEventListener("doctorcre-session-invalidated", suspendPrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
 }
 if (typeof document !== "undefined" && document.getElementById("leadBoard")) mountLeadsWorkspace();

@@ -1,3 +1,5 @@
+import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
+import { privateSession } from "./private-session.js";
 import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
 import { directoryTilePlaceholderHtml } from "./ui-page-placeholders.generated.js";
 import { BUSINESS_TIME_ZONE } from './business-date.js';
@@ -98,8 +100,10 @@ phoneWidth.addEventListener("change", event => {
 });
 
 const directoryViews = [...document.querySelectorAll("[data-directory-view]")];
+let savedViewsTrigger;
 function showDirectoryView(name) {
   document.body.dataset.directoryView = name;
+  if (savedViewsTrigger) savedViewsTrigger.hidden = name !== "list";
   if (name === "meetings") renderVendorTerritories();
   for (const button of directoryViews) button.setAttribute("aria-pressed", String(button.dataset.directoryView === name));
 }
@@ -389,8 +393,11 @@ function rememberScroll() {
  * restored after any focus move. Changing the list itself — a filter, a sort, a
  * page, the other dataset — is a new list and starts at the top.
  */
-function navigate(href, { replace = false } = {}) {
-  if (href === currentHref()) return;
+function navigate(href, { replace = false, relationshipRuling = null } = {}) {
+  if (href === currentHref()) {
+    if (relationshipRuling && view.recordId) void loadRecord(view.recordId, { relationshipRuling });
+    return;
+  }
   const scrollY = Math.round(pageScroller().scrollTop);
   const nextScroll = scrollIntent(view.query, href) === "keep" ? scrollY : 0;
   if (replace) window.history.replaceState({ ...(window.history.state || {}), scrollY: nextScroll }, "", href);
@@ -398,7 +405,7 @@ function navigate(href, { replace = false } = {}) {
     rememberScroll();
     window.history.pushState({ scrollY: nextScroll }, "", href);
   }
-  applyLocation({ reason: "navigate", restoreScroll: nextScroll });
+  applyLocation({ reason: "navigate", restoreScroll: nextScroll, relationshipRuling });
 }
 
 /** Focus that never scrolls; the scroll position is restored deliberately, once. */
@@ -1263,7 +1270,7 @@ async function chooseRelationship(choice) {
   setPanelStatus(view.saveNotice.text);
 }
 
-async function loadRole(id) {
+async function loadRole(id, ruling = null) {
   if (!partyEditor || view.dataset !== "vendors" || view.record.status !== "ready") return;
   const sequence = view.record.sequence;
   if (view.role.id === id && !view.role.value) {
@@ -1274,6 +1281,10 @@ async function loadRole(id) {
   if (view.recordId !== id || !acceptsResponse(view.record.sequence, sequence)) return;
   view.role = { id, value };
   renderRecordPanel();
+  if (ruling && value && value.disposition !== ruling) {
+    dom.panelRelationship.querySelector(".rel-button")?.click();
+    showRulingQuestion(ruling);
+  }
 }
 
 function renderRecordPanel() {
@@ -1554,7 +1565,7 @@ function settleList({ status, payload = null, code = null }, sequence) {
   renderList();
 }
 
-async function loadRecord(id, { focusOnOpen = false } = {}) {
+async function loadRecord(id, { focusOnOpen = false, relationshipRuling = null } = {}) {
   if (view.signedOut || view.recordId !== id) return;
   const sequence = ++view.record.sequence;
   view.role = { id: null, value: null };
@@ -1595,7 +1606,7 @@ async function loadRecord(id, { focusOnOpen = false } = {}) {
     settle("ready", null, payload);
     if (acceptsResponse(view.record.sequence, sequence) && view.recordId === id) {
       loadActivity(id, payload.record);
-      void loadRole(id);
+      void loadRole(id, relationshipRuling);
     }
   } catch {
     settle("error", "DEPENDENCY_UNAVAILABLE");
@@ -1604,7 +1615,7 @@ async function loadRecord(id, { focusOnOpen = false } = {}) {
 
 // ------------------------------------------------------------ orchestration
 
-function applyLocation({ reason = "initial", restoreScroll = null } = {}) {
+function applyLocation({ reason = "initial", restoreScroll = null, relationshipRuling = null } = {}) {
   if (view.signedOut) return;
   const parsed = parseViewState(window.location.pathname, window.location.search);
   if (!parsed) return;
@@ -1656,7 +1667,7 @@ function applyLocation({ reason = "initial", restoreScroll = null } = {}) {
 
   if (recordChanged) {
     if (parsed.recordId) {
-      loadRecord(parsed.recordId, { focusOnOpen: !hadRecord });
+      loadRecord(parsed.recordId, { focusOnOpen: !hadRecord, relationshipRuling });
     } else {
       view.record = { id: null, status: "idle", payload: null, code: null, sequence: view.record.sequence + 1 };
       renderRecordPanel();
@@ -1778,8 +1789,9 @@ function wireControls() {
       focusTarget: row => row.querySelector("[data-quick-menu]"),
       actions: row => {
         const control = row.querySelector("[data-quick-menu]");
-        const id = row.querySelector(".record-row").dataset.recordId;
-        return [{ label: "Copy link", control, run: async () => {
+        const record = row.querySelector(".record-row");
+        const id = record.dataset.recordId;
+        const actions = [{ label: "Copy link", control, run: async () => {
           status.hidden = false;
           status.textContent = "";
           try {
@@ -1789,6 +1801,14 @@ function wireControls() {
             status.textContent = "Could not copy link.";
           }
         } }];
+        const relationship = row.querySelector(".row-name").dataset.relationship;
+        if (partyEditor && view.dataset === "vendors" && relationship !== "parked") {
+          actions.push({ label: "Park", control, run: () => {
+            view.returnFocusId = control.id;
+            navigate(record.getAttribute("href"), { relationshipRuling: "parked" });
+          } });
+        }
+        return actions;
       },
     });
   }
@@ -1933,6 +1953,37 @@ function start() {
   });
   wireControls();
   const searchDock = document.querySelector('.search-dock');
+  savedViewsTrigger = mountSavedListViews(document.getElementById("appTabsSlot") || searchDock, {
+    feedbackAfter: dom.notices,
+    list: () => view.dataset,
+    actor: async () => {
+      if (view.signedOut) return null;
+      if (initialBootMode.mode === "fixture") return initialBootMode.options.selfActor || "joe";
+      return (await privateSession().verify()).actor.slug;
+    },
+    capture: () => viewHref({ ...view.query, q: (dom.search?.value || "").trim().slice(0, MAX_QUERY_LENGTH), page: 1 }),
+    apply: saved => {
+      const search = saved.split("?")[1] || "";
+      const { query } = parseViewState(DATASET_ROUTE[view.dataset], search);
+      let omitted = viewHref(query) !== saved;
+      if (query.category && view.facets.categories && !view.facets.categories.some(option => option.slug === query.category)) {
+        query.category = "";
+        omitted = true;
+      }
+      const practiceTypes = view.tiles.key === `${view.dataset}:${query.owner}` && view.tiles.payload?.practice_types;
+      if (query.practice_type && practiceTypes && !practiceTypes.some(tile => tile.practice_type === query.practice_type)) {
+        query.practice_type = "";
+        omitted = true;
+      }
+      if (query.status && view.dataset === "clients" && !CLIENT_STATUS_CHIPS.some(chip => chip.status === query.status)) {
+        query.status = "";
+        omitted = true;
+      }
+      navigate(viewHref(query, view.recordId));
+      return omitted;
+    },
+  });
+
   if (document.documentElement.hasAttribute("data-vendor-territory-tiles")) {
     const wide = matchMedia("(min-width: 1024px) and (pointer: fine)");
     const field = dom.search.closest(".field-search");
