@@ -22,6 +22,14 @@
     if (saved.theme === "light" || saved.theme === "dark") theme = saved.theme;
     else if (localStorage.getItem("dealroom-theme") === "light") theme = "light";
     assist = localStorage.getItem("dealroom-color-assist") === "on";
+    if (root.hasAttribute("data-first-paint")) {
+      const page = location.pathname;
+      if (!root.hasAttribute("data-home-today-from-engine") && localStorage.getItem(`doctorcre:sidebar:${page}`) === "open") {
+        root.dataset.firstSidebar = "open";
+      }
+      const today = localStorage.getItem(`doctorcre:today:${page}`);
+      if (today !== null && today !== "closed") root.dataset.firstToday = "open";
+    }
   } catch {
     // Private browsing can deny storage; the dark first paint is still usable.
   }

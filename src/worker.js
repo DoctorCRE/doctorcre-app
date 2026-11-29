@@ -2,8 +2,7 @@ import carrSchema from "../contracts/carr-interface.v1/schema.json" with { type:
 import carrVersion from "../contracts/carr-interface.v1/version.json" with { type: "json" };
 import { routeContract, routeKey, actionLinkRoute, isRetiredPage } from "../js/routes.js";
 import { appShellMarkup, navigationItems } from '../js/navigation.js';
-import { boardPlaceholderHtml, dealPlaceholderHtml, dealTabsHtml, directoryTilePlaceholderHtml, requestedDealTab } from './ui/page-placeholders.ts';
-import { clientPlace, parseViewState, searchPlaceholder, showsTiles } from '../js/workspace-business-model.js';
+import { clientPlace, parseViewState, searchPlaceholder } from '../js/workspace-business-model.js';
 import { isEngineDealDetail } from '../js/local-deals-model.js';
 
 const APP_ROUTES = new Map(Object.entries(routeContract.routes));
@@ -239,44 +238,17 @@ function paintWorkPage(rewriter, pathname, search, partnerSignIn) {
   const fill = (selector, content, html = false) =>
     rewriter.on(selector, { element: node => node.setInnerContent(content, { html }) });
   fill('#appShell', appShellMarkup(pathname, search, items), true);
-  const params = new URLSearchParams(search);
-  const clients = pathname === '/clients';
-  const deal = !clients && params.get('deal');
-  const query = clients ? parseViewState(pathname, search).query : null;
-  const tiles = query && showsTiles(query);
-  rewriter.on('body', { element(node) {
-    node.setAttribute('data-first-paint', '');
-    if (deal) node.setAttribute('class', `${node.getAttribute('class') || ''} workspace-open`);
-    if (clients) node.setAttribute('data-directory', 'clients');
-    if (tiles) node.setAttribute('data-tiles', '');
-  } });
-  if (query) {
+  if (pathname === '/clients') {
+    const { query } = parseViewState(pathname, search);
     rewriter.on('#searchInput', { element(node) {
       node.setAttribute('placeholder', searchPlaceholder(query, clientPlace(query)));
     } });
     fill('title', 'Clients · DoctorCRE');
-    fill('#resultsTitle', 'Clients');
-    if (tiles) {
-      rewriter.on('#listRegion', { element: node => node.setAttribute('hidden', '') });
-      rewriter.on('#directoryTiles', { element(node) {
-        node.removeAttribute('hidden');
-        node.setAttribute('aria-busy', 'true');
-        node.setInnerContent(directoryTilePlaceholderHtml(8), { html: true });
-      } });
-    }
-  } else if (deal) {
+  } else if (new URLSearchParams(search).get('deal')) {
     fill('title', 'Deal · DoctorCRE');
-    rewriter.on('#recordPanel', { element: node => node.removeAttribute('hidden') });
-    fill('#workspaceTabs', dealTabsHtml(requestedDealTab(params)), true);
-    fill('#panelBody', dealPlaceholderHtml, true);
-  } else {
-    const view = params.get('view');
-    if (!['timeline', 'closed', 'lost'].includes(view)) {
-      rewriter.on('#kanban', { element(node) {
-        node.setAttribute('aria-busy', 'true');
-        node.setInnerContent(boardPlaceholderHtml(view), { html: true });
-      } });
-    }
+    rewriter.on('body', { element(node) {
+      node.setAttribute('class', `${node.getAttribute('class') || ''} workspace-open`);
+    } });
   }
 }
 
@@ -318,6 +290,7 @@ ${await response.text()}`;
     : null;
   const rewriter = new HTMLRewriter().on('html', {
     element(node) {
+      if (workPage) node.setAttribute('data-first-paint', '');
       if (homeToday) node.setAttribute('data-home-today-from-engine', '');
       if (partnerSignIn) {
         node.setAttribute('data-updates-from-engine', '');

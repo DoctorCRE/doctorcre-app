@@ -2588,6 +2588,7 @@ test("workspace HTML selects engine switches independently", async (t) => {
     "/leases",
     "/client-portal",
     "/vendors",
+    "/clients",
   ]) {
     for (const home of [false, true]) {
       for (const [deals, saves] of [
@@ -2652,6 +2653,7 @@ test("workspace HTML selects engine switches independently", async (t) => {
             : []),
           ...(deals ? ["data-deals-from-engine"] : []),
           ...(saves ? ["data-deals-saves-from-engine"] : []),
+          ...(["/deals", "/clients"].includes(path) ? ["data-first-paint"] : []),
           ...(home ? ["data-home-today-from-engine"] : []),
           ...(path === "/vendors" && deals ? ["data-vendor-territory-tiles"] : []),
         ];
@@ -2659,7 +2661,7 @@ test("workspace HTML selects engine switches independently", async (t) => {
         const date = setAttribute.mock.calls.find(({ arguments: args }) => args[0] === "data-deals-saves-from-engine");
         if (saves)
           assert.equal(date?.arguments[1], ["/", "/inbox", "/deals", "/leases"].includes(path) ? "2025-06-12" : "");
-        assert.equal(transform.mock.callCount(), Number(expected.length > 0 || path === "/deals"));
+        assert.equal(transform.mock.callCount(), Number(expected.length > 0));
         if (!expected.length) {
           assert.equal(await response.text(), html);
         }

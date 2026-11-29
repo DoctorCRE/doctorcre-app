@@ -40,82 +40,71 @@
   </aside>
   <p id="prefsLive" class="sr-only" aria-live="polite"></p>
 
-  <div class="app-layout-center">
-    <div id="appTopbar" class="app-layout-topbar" role="region" aria-label="App controls">
-      <button type="button" id="appSidebarToggle" aria-label="Workspace sidebar" aria-controls="appSidebar" aria-expanded="false" title="Workspace sidebar">☷</button>
-      <div class="app-section-tabs app-layout-title" data-layout-slot="title"><nav aria-label="Deals pages"><a href="/deals" aria-current="page">Local Deals</a><a href="/deals?view=national" aria-label="National Accounts"><span>National<span class="wide-only"> Accounts</span></span></a></nav><h1 id="pageTitle" class="sr-only" tabindex="-1">Local Deals</h1><div class="deal-crumb"><button id="panelClose" type="button" aria-label="Back to deals">Deals</button><h1 id="panelTitle" tabindex="-1">Deal</h1></div></div>
-      <div id="appTabsSlot" class="app-layout-tabs" role="group" aria-label="Local Deals views">
-        <div data-layout-slot="tabs" class="board-toolbar">
-            <div class="chip-bar" id="boardChips" aria-label="Deal owner"></div>
-            <div class="chip-bar" role="group" aria-label="Deal view">
-              <button class="chip" id="boardView" type="button" aria-pressed="true">Board</button>
-              <button class="chip" id="listView" type="button" aria-pressed="false">List</button>
-              <button class="chip" id="timelineView" type="button" aria-pressed="false" aria-controls="boardTimeline" hidden>Timeline</button>
-              <button class="chip" id="closedView" type="button" aria-pressed="false" aria-controls="closedDealsView">Closed deals</button>
-              <button class="chip" id="lostView" type="button" aria-pressed="false" aria-controls="closedDealsView">Lost deals</button>
-              <button class="chip" id="parkedToggle" type="button" aria-pressed="false">Parked</button>
-            </div>
-            <select id="compactDealView" aria-label="Deal view">
-              <option value="board">Board</option>
-              <option value="list">List</option>
-              <option value="timeline">Timeline</option>
-              <option value="closed">Closed deals</option>
-              <option value="lost">Lost deals</option>
-            </select>
-            <div id="boardTimelineTools" hidden></div>
-        </div>
-      </div>
-      <button type="button" id="appTodayToggle" aria-label="Today sidebar" aria-controls="appToday" aria-expanded="false" title="Today">◷</button>
-    </div>
-    <div class="app-layout-tabbar" role="navigation" aria-label="Page controls"></div>
-    <div id="appToolsSlot" class="app-layout-tools"></div>
-    <div id="appMainSlot" class="app-layout-main">
-      <main id="main" class="shell">
-        <div class="board-header">
-          <div id="boardHeading" class="dealroom-heading">
-            <div class="deal-heading-actions"><button class="btn" type="button" id="receiptsOpen" aria-controls="appToday">Recent changes <span id="receiptsCount">0</span></button><a class="btn" id="mondayReviewLink" href="/deals?view=review" hidden>Monday review</a></div>
-            <div data-layout-slot="status" class="hero-meta">
-              <span id="deploymentBadge" class="small"></span>
-              <span id="syncStatus"><span class="as-of" id="boardAsOf"></span></span>
-              <span id="captureStatus" hidden></span>
-              <span class="status" data-state="unknown" id="boardStatus" hidden><span class="orb" data-state="unknown" aria-hidden="true"></span> <span id="boardStatusLabel">Updating…</span></span>
-              <button class="btn icon-btn" type="button" data-layout-refresh id="retryRead" aria-label="Refresh" title="Refresh">↻</button>
-            </div>
-            <button class="btn btn-primary" type="button" id="addDealOpen" aria-haspopup="dialog">Add deal</button>
-          </div>
-
-          <div id="boardSummary">
-            <p id="boardLive" aria-live="polite" role="status">Updating…</p>
-            <button class="btn" id="openDealsDefinitionOpen" type="button" aria-haspopup="dialog" aria-controls="openDealsDefinition" hidden>What counts?</button>
-          </div>
-        </div>
-        <p class="sr-only" id="dragLive" aria-live="assertive"></p>
-
-        <div class="pending-bar" id="pendingWrites" role="alert" hidden></div>
-
-        <p class="drag-hint sr-only">Drag a card between columns, or focus a card and press Enter to lift it. Arrows choose a column, Enter drops, Escape cancels.</p>
-        <p class="drag-hint" id="boardNote" hidden></p>
-
-        <div class="pipeline-layout">
-          <div class="kanban" id="kanban" aria-label="Deals by phase" tabindex="-1"></div>
-          <div id="boardTimeline" hidden></div>
-          <section id="closedDealsView" hidden aria-labelledby="closedDealsTitle">
-            <h2 id="closedDealsTitle">Closed deals</h2>
-            <div class="field"><label for="closedSearch">Search closed deals</label><input id="closedSearch" type="search" placeholder="Deal, client, kind, or close date"></div>
-            <p id="closedCount" role="status"></p>
-            <p id="closedReadStatus" role="status"></p>
-            <button class="btn" type="button" id="retryHistory" hidden>Retry</button>
-            <div id="closedDealsList" class="closed-deals-list"></div>
-          </section>
-
-        </div>
-      </main>
-      <main id="recordPanel" class="deal-workspace deal-detail" aria-label="Deal Workspace" hidden>
-        <header class="workspace-header"><nav id="workspaceTabs" role="tablist" aria-label="Deal workspace tabs"></nav><div id="workspaceFacts"></div><div id="workspaceStatus" aria-label="Deal status"><div id="workspacePhaseMove" aria-live="polite"></div><div id="workspaceSigning"></div><div id="workspacePlanStatus"></div></div></header>
-        <div id="panelBody"></div>
-      </main>
-    </div>
+  <div class="app-first-header app-layout-topbar">
+    <div class="app-section-tabs app-layout-title" data-layout-slot="title"><nav aria-label="Deals pages"><a href="/deals" aria-current="page">Local Deals</a><a href="/deals?view=national" aria-label="National Accounts"><span>National<span class="wide-only"> Accounts</span></span></a></nav><h1 id="pageTitle" class="sr-only" tabindex="-1">Local Deals</h1><div class="deal-crumb"><button id="panelClose" type="button" aria-label="Back to deals">Deals</button><h1 id="panelTitle" tabindex="-1">Deal</h1></div></div>
   </div>
+  <p class="app-first-loading" role="status">Loading…</p>
+
+  <main id="main" class="shell">
+    <div data-layout-slot="tabs" class="board-toolbar">
+        <div class="chip-bar" id="boardChips" aria-label="Deal owner"></div>
+        <div class="chip-bar" role="group" aria-label="Deal view">
+          <button class="chip" id="boardView" type="button" aria-pressed="true">Board</button>
+          <button class="chip" id="listView" type="button" aria-pressed="false">List</button>
+          <button class="chip" id="timelineView" type="button" aria-pressed="false" aria-controls="boardTimeline" hidden>Timeline</button>
+          <button class="chip" id="closedView" type="button" aria-pressed="false" aria-controls="closedDealsView">Closed deals</button>
+          <button class="chip" id="lostView" type="button" aria-pressed="false" aria-controls="closedDealsView">Lost deals</button>
+          <button class="chip" id="parkedToggle" type="button" aria-pressed="false">Parked</button>
+        </div>
+        <select id="compactDealView" aria-label="Deal view">
+          <option value="board">Board</option>
+          <option value="list">List</option>
+          <option value="timeline">Timeline</option>
+          <option value="closed">Closed deals</option>
+          <option value="lost">Lost deals</option>
+        </select>
+        <div id="boardTimelineTools" hidden></div>
+    </div>
+
+    <div class="board-header">
+      <div id="boardHeading" class="dealroom-heading">
+        <div class="deal-heading-actions"><button class="btn" type="button" id="receiptsOpen" aria-controls="appToday">Recent changes <span id="receiptsCount">0</span></button><a class="btn" id="mondayReviewLink" href="/deals?view=review" hidden>Monday review</a></div>
+        <div data-layout-slot="status" class="hero-meta">
+          <span id="deploymentBadge" class="small"></span>
+          <span id="syncStatus"><span class="as-of" id="boardAsOf"></span></span>
+          <span id="captureStatus" hidden></span>
+          <span class="status" data-state="unknown" id="boardStatus" hidden><span class="orb" data-state="unknown" aria-hidden="true"></span> <span id="boardStatusLabel">Updating…</span></span>
+          <button class="btn icon-btn" type="button" data-layout-refresh id="retryRead" aria-label="Refresh" title="Refresh">↻</button>
+        </div>
+        <button class="btn btn-primary" type="button" id="addDealOpen" aria-haspopup="dialog">Add deal</button>
+      </div>
+
+      <div id="boardSummary">
+        <p id="boardLive" aria-live="polite" role="status">Updating…</p>
+        <button class="btn" id="openDealsDefinitionOpen" type="button" aria-haspopup="dialog" aria-controls="openDealsDefinition" hidden>What counts?</button>
+      </div>
+    </div>
+    <p class="sr-only" id="dragLive" aria-live="assertive"></p>
+
+    <div class="pending-bar" id="pendingWrites" role="alert" hidden></div>
+
+    <p class="drag-hint sr-only">Drag a card between columns, or focus a card and press Enter to lift it. Arrows choose a column, Enter drops, Escape cancels.</p>
+    <p class="drag-hint" id="boardNote" hidden></p>
+
+    <div class="pipeline-layout">
+      <div class="kanban" id="kanban" aria-label="Deals by phase" tabindex="-1"></div>
+      <div id="boardTimeline" hidden></div>
+      <section id="closedDealsView" hidden aria-labelledby="closedDealsTitle">
+        <h2 id="closedDealsTitle">Closed deals</h2>
+        <div class="field"><label for="closedSearch">Search closed deals</label><input id="closedSearch" type="search" placeholder="Deal, client, kind, or close date"></div>
+        <p id="closedCount" role="status"></p>
+        <p id="closedReadStatus" role="status"></p>
+        <button class="btn" type="button" id="retryHistory" hidden>Retry</button>
+        <div id="closedDealsList" class="closed-deals-list"></div>
+      </section>
+
+    </div>
+  </main>
 
   <dialog id="openDealsDefinition" class="dialog" aria-labelledby="openDealsDefinitionTitle">
     <form method="dialog">
@@ -154,6 +143,11 @@
       <footer><button class="btn" type="button" id="addDealCancel">Cancel</button><button class="btn btn-primary" id="addDealSubmit" type="submit">Create deal</button></footer>
     </form>
   </dialog>
+
+  <main id="recordPanel" class="deal-workspace deal-detail" aria-label="Deal Workspace" hidden>
+    <header class="workspace-header"><nav id="workspaceTabs" role="tablist" aria-label="Deal workspace tabs"></nav><div id="workspaceFacts"></div><div id="workspaceStatus" aria-label="Deal status"><div id="workspacePhaseMove" aria-live="polite"></div><div id="workspaceSigning"></div><div id="workspacePlanStatus"></div></div></header>
+    <div id="panelBody"></div>
+  </main>
 
   <dialog id="completionDialog" class="dialog" aria-labelledby="completionTitle">
     <form id="completionForm">

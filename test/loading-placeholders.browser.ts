@@ -162,104 +162,101 @@ after(async () => {
   if (outDir) await rm(outDir, { recursive: true, force: true });
 });
 
-test("Deals, a linked deal and Clients paint their rail, title and loading shape before modules arrive", async (t) => {
+test("The first frame keeps the rail, header and title in place when the page mounts", async (t) => {
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(join(outDir, "site")),
     env: {
+      APP_ENV: "production",
       CARR: { fetch: async () => new Response(null) },
       ENGINE_ROUTING: { get: async (key: string) => (key === "deals-from-engine" ? "on" : null) },
     },
   });
   t.after(() => server.close());
-  const screens = [
-    { path: "/deals", title: "Deals", heading: "Local Deals", shape: ".board-placeholder-card" },
-    { path: "/clients", title: "Clients", heading: "Clients", shape: ".directory-tile-grid .skeleton-line" },
-    { path: "/deals?deal=demo-deal", title: "Deal", heading: "Deal", shape: ".deal-placeholder .skeleton-line" },
+  const pages = [
+    { path: "/deals?mode=live", title: "Deals", heading: "Local Deals", read: "deal-room-board" },
+    { path: "/deals?mode=live&deal=demo-deal", title: "Deal", heading: "Deal", read: "get-deal-room" },
+    { path: "/clients?mode=live", title: "Clients", heading: "Clients", read: null },
   ];
-  for (const screen of screens)
-    for (const width of [1440, 390]) {
-      await t.test(`${screen.path} at ${width}px`, async (t) => {
+  for (const screen of pages) {
+    for (const { width, today } of [
+      { width: 390, today: false },
+      { width: 1440, today: false },
+      { width: 1440, today: true },
+    ]) {
+      await t.test(`${screen.title} at ${width}px${today ? " with Today open" : ""}`, async (t) => {
         const page = await browser.newPage({ viewport: { width, height: 900 } });
-        t.after(() => page.close());
-        await page.route(/\/js\/(app-shell|pipeline|workspace-business)\.js$/, (route) => route.abort());
-        await page.goto(server.origin + screen.path);
+        const modules = Promise.withResolvers<void>();
+        const reads = Promise.withResolvers<void>();
+        const reading = Promise.withResolvers<void>();
+        t.after(async () => {
+          modules.resolve();
+          reads.resolve();
+          await page.close();
+        });
+        await page.addInitScript(
+          ({ path, today }) => {
+            if (today) localStorage.setItem(`doctorcre:today:${path.split("?")[0]}`, "open");
+          },
+          { path: screen.path, today },
+        );
+        await page.route(/\/js\/(app-shell|pipeline|workspace-business)\.js$/, async (route) => {
+          await modules.promise;
+          await route.continue();
+        });
+        await page.route("**/auth/session", (route) =>
+          route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic-placeholders" } }),
+        );
+        await page.route("**/mcp", async (route) => {
+          if (route.request().postDataJSON().params.name === screen.read) reading.resolve();
+          await reads.promise;
+          await reply(route, { ok: true, deals: [], items: [] });
+        });
+        await page.route("**/api/v1/business/clients?*", async (route) => {
+          reading.resolve();
+          await reads.promise;
+          await route.fulfill({ json: { ok: true, items: [] } });
+        });
+
+        const frame = async () => {
+          const rail = page.getByRole("navigation", { name: "Primary navigation" });
+          const header = page.locator(".app-layout-topbar:visible");
+          const title =
+            screen.title === "Deals"
+              ? header.getByRole("link", { name: screen.heading, exact: true })
+              : header.locator(".app-layout-title").getByText(screen.heading, { exact: true });
+          const [navigation, topbar, heading] = await Promise.all([
+            rail.boundingBox(),
+            header.boundingBox({ timeout: 2000 }),
+            title.boundingBox(),
+          ]);
+          assert.ok(navigation && topbar && heading, "The rail, header and title are visible");
+          assert.equal(await rail.evaluate((node) => getComputedStyle(node).display), "flex");
+          if (width === 390) assert.ok(navigation.y > topbar.y + topbar.height, "The rail sits below content");
+          else assert.ok(navigation.x + navigation.width <= topbar.x, "The rail sits beside content");
+          return { navigation, topbar, heading };
+        };
+        const search = page.getByPlaceholder("Find a client", { exact: true });
+        await page.goto(server.origin + screen.path, { waitUntil: "commit" });
         await page.waitForFunction(() => performance.getEntriesByName("first-contentful-paint").length > 0);
         assert.equal(await page.title(), `${screen.title} · DoctorCRE`);
-        const rail = page.getByRole("navigation", { name: "Primary navigation" });
-        assert.equal(await rail.getByRole("link", { name: "Deals" }).isVisible(), true);
-        const railBox = await rail.boundingBox();
-        const shape = await page.locator(screen.shape).first().boundingBox();
-        assert.ok(railBox && shape);
-        if (width === 1440) assert.ok(shape.x >= railBox.x + railBox.width, "the rail leaves room for the page");
-        else assert.ok(shape.y + shape.height <= railBox.y, "the bottom rail leaves room for the page");
-        const title =
-          screen.title === "Deals"
-            ? page.getByRole("link", { name: screen.heading, exact: true })
-            : page.getByRole("heading", { name: screen.heading, exact: true });
-        assert.equal(await title.isVisible(), true);
-        assert.equal(await page.getByText("DoctorCRE · Records", { exact: true }).isVisible(), false);
-        if (screen.title === "Deal") {
-          assert.deepEqual(
-            await page.getByRole("tablist", { name: "Deal workspace tabs" }).getByRole("tab").allTextContents(),
-            ["Overview", "Activity", "Tours", "Documents"],
-          );
-        }
+        const first = await frame();
+        const toolbar = page.getByRole("group", { name: "Deal view", exact: true });
+        assert.equal(await toolbar.isVisible(), false, "Deal view controls wait for the module");
+        assert.equal(
+          await page.locator("main .skeleton-line:visible").count(),
+          0,
+          "Records have no first-frame copies",
+        );
+        assert.equal(await page.getByRole("status").filter({ hasText: "Loading…" }).isVisible(), true);
+        assert.equal(await search.isVisible(), screen.title === "Clients");
+
+        modules.resolve();
+        await reading.promise;
+        if (screen.title === "Deals") await page.locator("#boardChips button").first().waitFor();
+        if (screen.title === "Clients") assert.equal(await search.isVisible(), true);
+        assert.deepEqual(await frame(), first);
       });
     }
-});
-
-test("Deals and Clients keep their loading layout and search wording when modules mount", async (t) => {
-  const server = await startWorkerFixture({
-    assets: await appAssetSnapshot(join(outDir, "site")),
-    env: {
-      APP_ENV: "production",
-      CARR: { fetch: async () => Response.json({ actor: { slug: "joe" } }) },
-      ENGINE_ROUTING: { get: async (key: string) => (key === "deals-from-engine" ? "on" : null) },
-    },
-  });
-  t.after(() => server.close());
-  for (const path of ["/deals", "/clients"]) {
-    await t.test(path, async (t) => {
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-      const modules = Promise.withResolvers<void>();
-      const reads = Promise.withResolvers<void>();
-      t.after(async () => {
-        modules.resolve();
-        reads.resolve();
-        await page.close();
-      });
-      await page.route(/\/js\/(app-shell|pipeline|workspace-business)\.js$/, async (route) => {
-        await modules.promise;
-        await route.continue();
-      });
-      await page.route("**/auth/session", (route) =>
-        route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic-placeholders" } }),
-      );
-      await page.route("**/mcp", async (route) => {
-        await reads.promise;
-        await reply(route, { ok: true, deals: [], items: [] });
-      });
-      const position = (selector: string) =>
-        page
-          .locator(selector)
-          .first()
-          .evaluate((node) => {
-            const { x, y } = node.getBoundingClientRect();
-            return { x, y };
-          });
-      const frame = () =>
-        path === "/deals"
-          ? Promise.all([position(".board-toolbar"), position(".board-placeholder-card")])
-          : page.locator("#searchInput").getAttribute("placeholder");
-      await page.goto(`${server.origin}${path}?mode=live`, { waitUntil: "commit" });
-      await page.waitForFunction(() => performance.getEntriesByName("first-contentful-paint").length > 0);
-      const first = await frame();
-      modules.resolve();
-      await page.waitForLoadState("domcontentloaded");
-      if (path === "/deals") await page.locator("#boardChips button").first().waitFor();
-      else await page.locator("#searchInput[placeholder='Find a client']").waitFor();
-      assert.deepEqual(await frame(), first);
-    });
   }
 });
 
@@ -305,9 +302,8 @@ test("A Plan deep link waits for the engine deal before showing optional tabs", 
       const selection = () => tabs.getByRole("tab", { selected: true }).allTextContents();
       const always = ["Overview", "Activity", "Tours", "Documents"];
       await page.goto(`${server.origin}/deals?mode=live&deal=${deal.id}&tab=${requested}`, { waitUntil: "commit" });
-      await page.locator(".deal-placeholder").waitFor();
-      assert.deepEqual(await tabLabels(), always);
-      assert.deepEqual(await selection(), [requested === "activity" ? "Activity" : "Overview"]);
+      await page.waitForFunction(() => performance.getEntriesByName("first-contentful-paint").length > 0);
+      assert.deepEqual(await tabLabels(), []);
       const reading = page.waitForRequest(
         (request) => request.url().endsWith("/mcp") && request.postDataJSON()?.params.name === "get-deal-room",
       );

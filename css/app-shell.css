@@ -128,9 +128,9 @@ body .shell, body .workspace-shell, body .system-shell { max-width: none; width:
 .as-of, .observed, .source, .event-source { font-size: var(--font-size-1); }
 
 /* Page controls fill slots without changing owners. */
-:root { --layout-rail: 64px; --layout-bottom: 0px; --topbar-height: 48px; }
+:root { --layout-rail: 64px; --layout-bottom: 0px; --topbar-height: 48px; --sidebar-width: 236px; --today-width: 260px; }
 html, .app-layout-main { scroll-padding-bottom: 150px; }
-body:is(.has-app-layout, [data-first-paint]) { margin: 0; padding: 0 0 var(--layout-bottom) var(--layout-rail) !important; overflow-x: clip; background: var(--ground); color: var(--fg); font-family: var(--font-text); }
+body.has-app-layout, html[data-first-paint] body { margin: 0; padding: 0 0 var(--layout-bottom) var(--layout-rail) !important; overflow-x: clip; background: var(--ground); color: var(--fg); font-family: var(--font-text); }
 #appShell { position: fixed !important; inset: 8px auto calc(var(--layout-bottom) + 8px) 6px; width: calc(var(--layout-rail) - 12px); min-height: 0; background: transparent; z-index: 1100; }
 #appShell::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: var(--radius-3); background: color-mix(in srgb, var(--surface-2) 84%, transparent); }
 .app-shell-header { height: 100%; min-height: 0; padding: var(--space-2) 0 !important; display: flex; flex-direction: column; align-items: center; flex-wrap: nowrap; gap: var(--space-2) !important; border: 0; background: transparent; }
@@ -156,24 +156,14 @@ body:is(.has-app-layout, [data-first-paint]) { margin: 0; padding: 0 0 var(--lay
 .app-shell-control, .app-shell-avatar { flex: none; }
 .doc-chat { bottom: calc(var(--layout-bottom) + 82px) !important; max-width: calc(100vw - 28px); }
 
-body[data-first-paint]:not(.has-app-layout) > :is(main, .shell) {
-  max-width: none;
-  width: 100%;
-  margin: 0;
-  padding: var(--pad);
-  box-sizing: border-box;
-}
-body[data-first-paint]:not(.has-app-layout) > .footer,
-body[data-first-paint]:not(.has-app-layout) #appShell :is(.app-shell-search, [data-pref="theme"], #colorAssistButton) { display: none; }
+.app-layout-topbar.app-first-header, .app-first-loading { display: none; }
+html[data-first-paint] body:not(.has-app-layout) > .app-first-header { display: flex; }
+html[data-first-paint] body:not(.has-app-layout) > .app-first-loading { display: block; margin: 0; padding: var(--pad); color: var(--fg-muted); }
+html[data-first-paint] body:not(.has-app-layout) > :not(#appShell, .app-first-header, .app-first-loading, .business-shell),
+html[data-first-paint] body:not(.has-app-layout) #appShell :is(.app-shell-search, [data-pref="theme"], #colorAssistButton) { display: none; }
+html:not([data-home-today-from-engine]) .app-first-header::before { content: ""; flex: 0 0 var(--touch); }
 
-body[data-first-paint]:not(.has-app-layout) #resultSummary {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-.app-layout { --layout-left: 236px; --layout-right: 260px; display: grid; grid-template-columns: var(--layout-left) minmax(0, 1fr) var(--layout-right); min-height: calc(100dvh - var(--layout-bottom)); isolation: isolate; }
+.app-layout { --layout-left: var(--sidebar-width); --layout-right: var(--today-width); display: grid; grid-template-columns: var(--layout-left) minmax(0, 1fr) var(--layout-right); min-height: calc(100dvh - var(--layout-bottom)); isolation: isolate; }
 .app-layout[data-sidebar=closed] { --layout-left: 0px; }
 .app-layout[data-today=closed] { --layout-right: 0px; }
 /* Page stylesheets still set V1 ink names on their own :root; the shared regions
@@ -212,7 +202,7 @@ body[data-first-paint]:not(.has-app-layout) #resultSummary {
 /* The bars above and below the line cover anything drawn outside it, so its focus ring sits inside each button. */
 .app-new-version button:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: calc(var(--focus-width) * -1); }
 .app-layout-tabbar { position: sticky; top: 0; z-index: 80; display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-4); background: var(--ground); border-bottom: var(--hairline-width) solid var(--hairline); }
-:is(.app-layout-tabbar, .app-layout-tools):not(:has(a, button, input, select, textarea)), html[data-home-today-from-engine] #appSidebarToggle { display: none; }
+:is(.app-layout-tabbar, .app-layout-tools):not(:has(a, button, input, select, textarea)), #appSidebarToggle[hidden] { display: none; }
 .app-layout-topbar .app-shell-search { margin-inline-start: auto; }
 .app-layout-tabs { display: flex; align-items: center; margin-inline-end: auto; gap: var(--space-3); min-width: 0; overflow: auto; scrollbar-width: none; }
 .app-layout-tabs > [data-layout-slot=tabs] { display: flex; gap: var(--space-1); align-items: center; padding: 0; margin: 0; border: 0; background: transparent; flex: none; width: auto; max-width: 100%; box-shadow: none; }
@@ -359,13 +349,15 @@ body.has-app-layout .toast { right: var(--toast-right); bottom: calc(var(--layou
 }
 
 @media (max-width: 1100px) and (min-width: 761px) and (not ((hover: none) and (pointer: coarse) and (max-width: 1023px))) {
-  .app-layout { --layout-left: 210px; --layout-right: 220px; }
+  :root { --sidebar-width: 210px; --today-width: 220px; }
   body.has-app-layout:not(:has(.app-layout[data-today=closed])) { --toast-right: calc(220px + var(--space-4)); }
   .app-layout-tabbar { padding: 0 var(--space-3); gap: var(--space-1); }
 }
 body.has-app-layout:has(.toast) .receipt-dock { display: none; }
 /* Desktop never scrolls the page: the main region scrolls inside a full-height grid. */
 @media (min-width: 761px) and (not ((hover: none) and (pointer: coarse) and (max-width: 1023px))) {
+  html[data-first-sidebar=open] body:not(.has-app-layout) { padding-inline-start: calc(var(--layout-rail) + var(--sidebar-width)) !important; }
+  html[data-first-today=open] body:not(.has-app-layout) { padding-inline-end: var(--today-width) !important; }
   .app-layout { height: 100dvh; min-height: 0; }
   .app-layout-center { display: flex; flex-direction: column; height: 100dvh; }
   .app-layout-topbar, .app-layout-tabbar, .app-layout-tools { flex: none; }
@@ -467,7 +459,7 @@ body.has-app-layout:has(.toast) .receipt-dock { display: none; }
 #callModeAvailability { padding: var(--space-2) var(--space-3) 0; }
 #callModeRetry { min-height: var(--touch); }
 @media (max-width: 760px), (hover: none) and (pointer: coarse) and (max-width: 1023px) {
-  .has-app-layout :is(button, a, input, select, textarea, summary, [role="button"]) { min-width: var(--touch); min-height: var(--touch); box-sizing: border-box; touch-action: manipulation; }
+  :is(.has-app-layout, .app-first-header) :is(button, a, input, select, textarea, summary, [role="button"]) { min-width: var(--touch); min-height: var(--touch); box-sizing: border-box; touch-action: manipulation; }
   .app-shell-account-menu a { min-height: var(--touch); box-sizing: border-box; }
   .app-layout-tabs > [data-layout-slot=tabs] { flex-wrap: nowrap; max-width: none; }
   .has-app-layout .skip:focus, .has-app-layout .invoice-skip:focus { min-height: var(--touch); display: flex; align-items: center; }

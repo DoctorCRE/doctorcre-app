@@ -82,7 +82,7 @@ export function mountNavigation(root = document, pathname = root.defaultView?.lo
     if (root.readyState === "complete") activate();
     else root.defaultView.addEventListener("load", activate, { once: true });
   }
-  if (!root.body?.hasAttribute("data-first-paint") || !host.firstElementChild) {
+  if (!root.documentElement.hasAttribute("data-first-paint") || !host.firstElementChild) {
     const engineSignIn = root.documentElement.dataset.partnerSignIn === "engine";
     const items = engineSignIn ? navigationItems.filter(item => !item.carrOnly) : navigationItems;
     host.innerHTML = appShellMarkup(pathname, location?.search || "", items);
