@@ -237,6 +237,7 @@ for (const first of ['board', 'contacts']) test(`shell full source reads run in 
 test('shell keeps pages and Retry when both sources fail, empty is successful', async () => {
   const browser = await chromium.launch();
   const releaseBoard = Promise.withResolvers();
+  const releaseOtherSources = Promise.withResolvers();
   try {
     const page = await browser.newPage();
     const modes = { board: 'http', contacts: 'network' };
@@ -250,15 +251,34 @@ test('shell keeps pages and Retry when both sources fail, empty is successful', 
       if (boardRequest(route.request())) await releaseBoard.promise;
       return route.fallback();
     });
-    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    const retry = page.getByRole('button', { name: 'Retry', exact: true });
+    await retry.click();
     // The contacts failure can show this status while the board read is pending.
     await status(page, messages.board);
     const boardResponse = page.waitForResponse(response => response.ok() && boardRequest(response.request()));
     releaseBoard.resolve();
     await boardResponse;
     assert.deepEqual(reads, { board: 2, contacts: 2 });
+
+    // Let the empty board publish on its own so "0 results" confirms admission.
+    await page.route('**/api/v1/business/relationships?contract=relationship-network.v1', async route => {
+      await releaseOtherSources.promise;
+      return route.fallback();
+    });
+    await page.route('**/mcp', async route => {
+      if (route.request().postDataJSON()?.params?.name === 'read-home-inbox-v5') await releaseOtherSources.promise;
+      return route.fallback();
+    });
+    await retry.click();
+    await page.getByRole('button', { name: 'Deals', exact: true }).click();
+    await status(page, /^0 results$/);
+    releaseOtherSources.resolve();
+    await status(page, messages.board);
+    assert.equal(await page.getByRole('option').count(), 0);
+    assert.deepEqual(reads, { board: 3, contacts: 3 });
   } finally {
     releaseBoard.resolve();
+    releaseOtherSources.resolve();
     await browser.close();
   }
 });
