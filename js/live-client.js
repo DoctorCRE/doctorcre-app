@@ -32,6 +32,9 @@ const NEXT_CREATION_REFUSALS = new Set([
   'database_refused_the_statement', 'invalid_field_value', 'unknown_owner', 'version_conflict', 'not_a_prospect',
 ]);
 
+const clientCopyPath = (deal) => `/api/engine/deals/${encodeURIComponent(deal)}/playbook-snapshots`;
+const clientCopyFile = (deal, snapshot) => `${clientCopyPath(deal)}/${encodeURIComponent(snapshot)}`;
+
 export { dealTypeLabel } from './client.js';
 
 /**
@@ -126,6 +129,15 @@ export function createLiveClient(opts = {}) {
     method: 'POST', credentials: 'same-origin', signal,
     headers: { 'content-type': 'application/json', ...(csrf && { 'x-carr-csrf': csrf }) }, body: JSON.stringify(body),
   })), { timeoutMs: opts.writeTimeoutMs || 10_000 });
+
+  const knowledgeWrite = (path, args, accepts) =>
+    sessionCommands.send(path, args, async (body, binding) => {
+      const data = await engineSave(path, body, binding.slice(binding.indexOf(':') + 1));
+      if (!accepts(data)) throw new Error('Save receipt unavailable');
+      return { ok: true, data };
+    }).then(({ data }) => data);
+
+  const revisionPath = (item, version) => `/api/engine/knowledge/${encodeURIComponent(item)}/${version}`;
 
   async function rawRpc(verb, args = {}, signal, timeoutMs, headers) {
     const outcome = await requestMcp(verb, args, { signal, timeoutMs, headers });
@@ -363,7 +375,7 @@ export function createLiveClient(opts = {}) {
 
     async getDeal(dealId, { signal } = {}) {
       const page = await rpc('get-deal-room', { deal: dealId }, signal);
-      const { thread = [], critical_dates = [], events = [], imported_deal_history, correspondence, email_threads, properties, workflow_suggestions, deal_id, ...fields } = page;
+      const { thread = [], critical_dates = [], events = [], imported_deal_history, correspondence, email_threads, properties, workflow_suggestions, client_copy, deal_id, ...fields } = page;
       // Canonical action fields win over historical notes. The newest note
       // is only a fallback for older producers without an action field.
       // Older next_step rows remain archived; notes pass through.
@@ -411,6 +423,7 @@ export function createLiveClient(opts = {}) {
         ...(isEngineDealDetail(page) ? {
           email_follow_ups: page.email_follow_ups, next_deal_saves: page.next_deal_saves === true,
           imported_deal_history, correspondence, properties, workflow_suggestions, invoice: page.invoice ?? null,
+          ...(client_copy && { client_copy }),
         } : Object.hasOwn(page, 'email_threads') ? { email_threads } : {}),
         lease: page.lease ?? null,
         checklist: page.checklist ?? null,
@@ -472,6 +485,46 @@ export function createLiveClient(opts = {}) {
     async editEmailDraft(args) { return write('edit-email-draft', args); },
     async submitEmailDraft(args) { return write('submit-email-draft', args); },
     async dismissEmailProposal(args) { return write('dismiss-email-proposal', args); },
+
+    async listKnowledge(filters = {}) {
+      const query = new URLSearchParams(filters).toString();
+      return engineRead(`/api/engine/knowledge${query ? `?${query}` : ''}`);
+    },
+    async getKnowledge(item, version) { return engineRead(revisionPath(item, version)); },
+    async getStaleKnowledge() { return engineRead('/api/engine/knowledge/stale'); },
+    async getTownConfirmation(id) {
+      return engineRead(`/api/engine/home/cards/town_confirmation:${encodeURIComponent(id)}`);
+    },
+    async decideKnowledge(item, version, args) {
+      return knowledgeWrite(`${revisionPath(item, version)}/decision`, args,
+        data => data?.item_id === item && data.version === version &&
+          data.status === { submit: 'proposed', approve: 'approved', decline: 'declined', retire: 'retired', reference: 'reference' }[args.decision]);
+    },
+    async saveKnowledgeDraft(item, args) {
+      const path = item ? `/api/engine/knowledge/${encodeURIComponent(item)}/revisions` : '/api/engine/knowledge/drafts';
+      return knowledgeWrite(path, args,
+        data => typeof data?.item_id === 'string' && (!item || data.item_id === item) && Number.isInteger(data.version));
+    },
+    async saveWorkflowTodo(deal, todo, action, args = {}) {
+      return knowledgeWrite(`/api/engine/deals/${encodeURIComponent(deal)}/workflow/todos/${encodeURIComponent(todo)}/${action}`, args,
+        data => data?.deal_id === deal && data.todo_key === todo);
+    },
+    async saveWorkflowOverride(args) {
+      return knowledgeWrite('/api/engine/knowledge/workflow-overrides', args, data => typeof data?.override_id === 'string');
+    },
+    async prepareClientCopy(deal) {
+      return knowledgeWrite(clientCopyPath(deal), {},
+        data => typeof data?.snapshot_id === 'string' && typeof data.content === 'string');
+    },
+    async approveClientCopy(deal, snapshot) {
+      return knowledgeWrite(`${clientCopyFile(deal, snapshot)}/release`, {}, data => data?.snapshot_id === snapshot);
+    },
+    async downloadClientCopy(deal, snapshot) {
+      const response = await fetchReadImpl(clientCopyFile(deal, snapshot), { headers: { accept: 'text/plain' } });
+      if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'text/plain')
+        throw new Error('Client copy unavailable');
+      return response.blob();
+    },
 
     async readDealCallOutcomes(dealId) {
       return engineRead(`/api/engine/deals/${encodeURIComponent(dealId)}/call-outcomes`);

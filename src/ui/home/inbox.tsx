@@ -63,6 +63,7 @@ export type InboxItem = BaseItem &
     returns_at?: string;
     dashboard_tile?: HomeTileName;
     presentation?: { why: string; primaryAction: PrimaryAction };
+    knowledgeReviewUrl?: string;
     checklistItemRef?: string;
     undo_completion?: true;
     home_mark_drop?: true;
@@ -232,7 +233,10 @@ export function taskCommand(action: "complete" | "reopen", item: InboxItem, rece
   };
 }
 
-export type ItemResult = { snapshot?: Snapshot } & (
+export type DashboardSnapshot = Readonly<{ grouped: true; engine_marks: true; items: InboxItem[] }>;
+export type InboxSnapshot = Snapshot | DashboardSnapshot;
+type Readback = () => Promise<InboxSnapshot>;
+export type ItemResult = { snapshot?: InboxSnapshot } & (
   | { item_id: string; ok: true; item: InboxItem | null; receipt?: TaskReceipt; undo?: MarkUndo }
   | { item_id: string; ok: false; error: string; current_version?: string; current_item?: InboxItem }
 );
@@ -402,6 +406,7 @@ export function parseItem(value: unknown, v3 = false, v4 = false, engineMarks = 
     primary_action,
     checklist_item_ref,
     covers: _covers,
+    knowledgeReviewUrl: _knowledgeReviewUrl,
     ...fields
   } = value;
   const covers = task && engineMarks ? parseCovers(value.covers, legacy.item_id) : undefined;
@@ -493,8 +498,36 @@ export function parseInboxCard(
     waiting_on: parseWaiting(item.waiting_on, item.waiting_version),
   };
 }
+function knowledgeReviewUrl(card: InboxItem, review: unknown) {
+  if (
+    !object(review) ||
+    (review.kind !== "knowledge_revision" && review.kind !== "town_confirmation") ||
+    !uuid(card.source_id) ||
+    card.item_id !== `${review.kind}:${card.source_id}`
+  )
+    return null;
+  if (
+    review.kind === "knowledge_revision" &&
+    (!uuid(review.item_id) ||
+      typeof review.version !== "number" ||
+      !Number.isSafeInteger(review.version) ||
+      review.version < 1)
+  )
+    return null;
+  const expected =
+    review.kind === "knowledge_revision"
+      ? `/knowledge?item=${review.item_id}&version=${review.version}`
+      : `/knowledge?confirmation=${card.source_id}`;
+  return expected === card.open_url ? expected : null;
+}
+
 export function parseEngineDashboardCard(item: unknown, capabilities: Record<string, unknown>) {
-  return parseInboxCard(item, { settlement: true, completion: true, waiting: true }, true, capabilities);
+  const card = parseInboxCard(item, { settlement: true, completion: true, waiting: true }, true, capabilities);
+  if (!object(item)) return card;
+  const url = knowledgeReviewUrl(card, item.knowledge_review);
+  return url && text(item.why)
+    ? { ...card, knowledgeReviewUrl: url, presentation: { why: item.why, primaryAction: "Open" as const } }
+    : card;
 }
 
 export function parseSnapshot(value: unknown): Snapshot {
@@ -670,7 +703,7 @@ export type InboxClient = {
     client: ReviewClient<InboxItem>;
   };
   read(signal?: AbortSignal): Promise<Snapshot>;
-  run(request: Command): Promise<ItemResult[]>;
+  run(request: Command, readback?: Readback): Promise<ItemResult[]>;
 };
 export function createInboxClient(
   rpc: (name: string, args: unknown, signal?: AbortSignal) => Promise<unknown>,
@@ -697,7 +730,7 @@ export function createInboxClient(
       snoozed_until: previous.snoozed_until,
     };
   }
-  async function saveDrop({ args, target, reason }: DropCommand) {
+  async function saveDrop({ args, target, reason }: DropCommand, readback: Readback) {
     const item = args.items[0];
     if (!item) throw Error("Card unavailable.");
     const { idempotency_key } = args;
@@ -750,7 +783,7 @@ export function createInboxClient(
         if (failure) throw failure.reason;
       }
     }
-    const snapshot = await read();
+    const snapshot = await readback();
     return [
       {
         item_id: item.item_id,
@@ -948,10 +981,10 @@ export function createInboxClient(
         };
       },
     },
-    async run(request) {
+    async run(request, readback = read) {
       if (navigator.onLine === false) throw Error("Offline. No change was sent. Reconnect and retry manually.");
       if (request.action === "cover") return saveCovers(request);
-      if (request.action === "drop") return saveDrop(request);
+      if (request.action === "drop") return saveDrop(request, readback);
       if (request.action === "complete" || request.action === "reopen") {
         const { items, ...args } = request.args;
         if (request.engine_marks) {
@@ -1017,7 +1050,7 @@ export function createInboxClient(
             markTarget(target.item_id) ? saveMark(markArgs(target, change, args.idempotency_key, index)) : null,
           ),
         );
-        const snapshot = await read();
+        const snapshot = await readback();
         return request.args.items.map(({ item_id }, index) => {
           const undo = marks[index];
           if (!undo) return { item_id, ok: false, error: "home_item_not_found", snapshot };

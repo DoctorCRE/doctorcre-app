@@ -76,3 +76,22 @@ test("the move question asks no next step; Closed asks the outcome", () => {
     ["outcome", "outcome", "closedOn", "wonValue", "lostReason"],
   );
 });
+
+test("a collapsed workflow tile shows the first two unfinished placements in approved order", () => {
+  const items = [
+    item("signed", "complete"),
+    item("estimate"),
+    item("invoice", "received"),
+    item("layout"),
+    item("review"),
+  ].map((todo, position) => ({ ...todo, position: position + 1 }));
+  const html = dealPathHtml({
+    ...view,
+    checklist: { ...checklist, phases: [{ id: "legal", items }] },
+  });
+  const [collapsed, folded] = html.split('<details class="deal-path-more">');
+  const keys = (markup: string | undefined) =>
+    [...(markup ?? "").matchAll(/data-workflow-todo="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(keys(collapsed), ["estimate", "layout"]);
+  assert.deepEqual(keys(folded), ["signed", "invoice", "review"]);
+});

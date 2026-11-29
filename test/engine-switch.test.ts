@@ -6,6 +6,9 @@ import traverse from "@babel/traverse";
 import phone from "../contracts/carr-interface.v1/phone_call_sessions.json" with { type: "json" };
 import tourComposer from "../contracts/tour-composer.v1.json" with { type: "json" };
 import worker from "../src/worker.js";
+import { FixtureHtmlRewriter } from "./fixtures/worker-html.ts";
+
+Object.defineProperty(globalThis, "HTMLRewriter", { configurable: true, value: FixtureHtmlRewriter });
 
 const origin = "https://app.example.test";
 const dealsReadOn = new Map([["deals-from-engine", "on"]]);
@@ -13,7 +16,10 @@ const payload = '{ "amount": "100.00", "synthetic": true }';
 function call(name = "deal-room-board", args: unknown = {}, extra = {}) {
   return { jsonrpc: "2.0", id: "synthetic-request", method: "tools/call", params: { name, arguments: args }, ...extra };
 }
-function fixture(value: unknown = "on", answer: () => Promise<Response> = async () => new Response(payload)) {
+function fixture(
+  value: unknown = "on",
+  answer: (request: Request) => Promise<Response> = async () => new Response(payload),
+) {
   const engine: Request[] = [];
   const carr: string[] = [];
   const kv: unknown[] = [];
@@ -30,7 +36,7 @@ function fixture(value: unknown = "on", answer: () => Promise<Response> = async 
     ENGINE: {
       fetch: async (request: Request) => {
         engine.push(request);
-        return answer();
+        return answer(request);
       },
     },
     CARR: {
@@ -305,26 +311,47 @@ test("document writes require both Deals switches and preserve bytes and session
   assert.equal((await worker.fetch(new Request(origin + documents, { method: "PUT" }), fixture().env)).status, 405);
 });
 
-test("a filed deal document streams from the engine only with Deals reads on", async () => {
+test("Knowledge and engine Vendors can open an authorized filed document with Deals reads off", async () => {
   const url = `${origin}/api/engine/documents/00000000-0000-4000-8000-000000000001`;
-  const request = () => new Request(url, { headers: { cookie: "session=synthetic" } });
-  const disabled = fixture(new Map([["deals-saves-from-engine", "on"]]));
-  assert.equal((await worker.fetch(request(), disabled.env)).status, 404);
-  assert.equal(disabled.engine.length, 0);
-  assert.deepEqual(disabled.carr, []);
-
-  const enabled = fixture(
-    new Map([["deals-from-engine", "on"]]),
-    async () =>
-      new Response(new Uint8Array([0, 128, 255]), {
+  const otherUrl = `${origin}/api/engine/documents/00000000-0000-4000-8000-000000000002`;
+  const headers = { cookie: "session=synthetic" };
+  const bytes = new Uint8Array([0, 128, 255]);
+  for (const [screen, switches] of [
+    ["/knowledge", new Map()],
+    ["/vendors", new Map([["clients-vendors-from-engine", "on"]])],
+  ] as const) {
+    const { env, engine, carr } = fixture(switches, async (request) => {
+      if (request.headers.get("cookie") !== headers.cookie) return new Response(null, { status: 401 });
+      if (request.url !== url) return new Response(null, { status: 404 });
+      return new Response(bytes, {
         headers: { "content-disposition": 'attachment; filename="Example.pdf"', "content-type": "application/pdf" },
-      }),
-  );
-  const response = await worker.fetch(request(), enabled.env);
-  assert.equal(enabled.engine[0]?.url, url);
-  assert.equal(enabled.engine[0]?.headers.get("cookie"), "session=synthetic");
-  assert.equal(response.headers.get("content-disposition"), 'attachment; filename="Example.pdf"');
-  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array([0, 128, 255]));
+      });
+    });
+    const signedIn = {
+      ...env,
+      ASSETS: {
+        fetch: async () => new Response("<html><body></body></html>", { headers: { "content-type": "text/html" } }),
+      },
+    };
+    const page = await worker.fetch(new Request(origin + screen, { headers }), signedIn);
+    assert.equal(page.status, 200);
+    if (screen === "/vendors") assert.match(await page.text(), /data-clients-vendors-from-engine/);
+    const response = await worker.fetch(new Request(url, { headers }), signedIn);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-disposition"), 'attachment; filename="Example.pdf"');
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
+    assert.equal((await worker.fetch(new Request(url), signedIn)).status, 401);
+    assert.equal((await worker.fetch(new Request(otherUrl, { headers }), signedIn)).status, 404);
+    assert.deepEqual(
+      engine.map((request) => [request.url, request.headers.get("cookie")]),
+      [
+        [url, headers.cookie],
+        [url, null],
+        [otherUrl, headers.cookie],
+      ],
+    );
+    assert.equal(carr.length, 1);
+  }
 });
 
 test("deal email decisions use the engine only with both Deals switches on", async () => {

@@ -4,7 +4,7 @@ import { createDayStore } from '../tours/day-store.js';
 import { emailConversation, redactEmailAddresses, suggestionEmail } from './ui-deal-suggestion-email.generated.js';
 import { createMcpRequests } from './mcp-requests.mjs';
 import { dealPathHtml, pathQuestionHtml } from './ui-deal-path.generated.js';
-import { clientPortalHtml, copyClientLink } from './ui-deal-client-portal.generated.js';
+import { clientPortalHtml, copyClientLink, mountClientCopy } from './ui-deal-client-portal.generated.js';
 import { workCard } from './work-card.js';
 import { bindCardQuickMenu } from './ui-card-menu.generated.js';
 import { cardDueLabel } from './ui-card-due.generated.js';
@@ -474,6 +474,23 @@ function renderBoardPlaceholder() {
   board.innerHTML = reading ? boardPlaceholderHtml() : '';
 }
 
+let closeWorkflowTodo;
+async function showWorkflowTodo(item, opener) {
+  const initial = state.panelDetail;
+  if (initial?.checklist?.workflow?.state !== 'current' ||
+      !initial.checklist.phases?.some(phase => phase.items.some(todo => todo.id === item && todo.position != null))) return;
+  const deal = initial.deal.id;
+  const { openWorkflowTodo } = await import('./ui-workflow-todo.generated.js');
+  if (state.panelDeal !== deal || !opener.isConnected) return;
+  closeWorkflowTodo?.();
+  closeWorkflowTodo = openWorkflowTodo(opener, { deal, item, title: 'Workflow to-do', ports: state.client, initial,
+    read: async () => {
+      const applied = await refreshPanel({ changed: true });
+      if (!applied || state.panelDeal !== deal) throw new Error('Deal changed');
+      return state.panelDetail;
+    } });
+}
+
 let boardTimeline;
 let dealPlan;
 function renderPlan(detail) {
@@ -485,6 +502,10 @@ function renderPlan(detail) {
     reload: () => refreshPanel({ changed: true }), plan: detail.plan, deal: detail.deal.id,
     phase: columnByValue(detail.deal.phase)?.slug, steps: detail.next_actions || [],
     kind: detail.deal.kind, canSave: state.nextDealSaves, statusHost: $('workspacePlanStatus'),
+    openWorkflow: detail.checklist?.workflow?.state === 'current' ? {
+      items: new Set(detail.checklist.phases?.flatMap(phase => phase.items.filter(todo => todo.position != null).map(todo => todo.id))),
+      open: showWorkflowTodo,
+    } : undefined,
   });
 }
 
@@ -1320,6 +1341,7 @@ function refusePanelDetail(error) {
   ++panelReadSequence;
   automaticPhase.setOpenDeal(state.panelDeal);
   state.panelDetail = null;
+  closeWorkflowTodo?.(); closeWorkflowTodo = null;
   disposeChecklist();
   dealDocumentsPanel?.dispose(); dealDocumentsPanel = null;
   dealToursPanel?.dispose(); dealToursPanel = null;
@@ -1562,14 +1584,17 @@ function workspaceFacts(detail) {
   const parked = fromEngine && !isClosedDeal(d) && d.operating_state === 'parked';
   const phase = fromEngine && d.outcome === 'lost' ? 'Lost' : columnByValue(d.phase)?.label || d.phase || 'Not recorded';
   const national = d.workspace_kind === 'national_account' || d.account_client_id;
-  const market = fromEngine && national ? nationalMarketLabel(d.market) : d.market;
+  const marketId = d.closing_market_id ?? d.market_id;
+  const recordedMarket = fromEngine && national ? nationalMarketLabel(d.market) : d.market;
+  const market = (marketId === d.market_id && recordedMarket) || (d.closing_market_id ? 'Closing market' : '');
   return [
     client && (fromEngine || client !== dealTitle(d))
       ? { label: 'Client', value: client, href: fromEngine && d.client_id ? `/clients?record=${encodeURIComponent(d.client_id)}` : '' } : null,
     { label: 'Phase', value: `${phase}${parked ? ' · Parked' : ''}` },
     { label: 'Owner', value: actorName(d.owner) || 'Unassigned' },
     ...(fromEngine ? dealTypeFacts(d, dealTypeLabel) : []),
-    fromEngine && market ? { label: 'Market', value: market } : null,
+    fromEngine && (market || marketId) ? { label: 'Market', value: market || 'Market knowledge',
+      href: marketId ? `/api/engine/markets/${encodeURIComponent(marketId)}/knowledge?deal_id=${encodeURIComponent(d.id)}` : '' } : null,
   ].filter(Boolean);
 }
 function renderWorkspaceFacts(detail) {
@@ -2079,7 +2104,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     <div data-detail-read="client-portal">${websiteSetup}</div>
     <div data-detail-read="updates">${renderDealUpdates(detail, Date.now(), { engineSignIn: engineMode, noteHtml: text => linkRecordNames(text, detail.record_links) })}</div>`}</section>
     <section id="workspace-documents" role="tabpanel" aria-labelledby="tab-documents" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Documents</h2></div>${detail.next_deal_saves ? '<div id="deal-document-upload"></div>' : ''}<div data-detail-read="filed-documents">${filedDocumentsHtml(detail.documents)}</div>` : ''}</section>
-    <section id="workspace-client-portal" role="tabpanel" aria-labelledby="tab-client-portal" hidden>${fromEngine ? `<div data-detail-read="client-website">${clientPortalHtml({ deal: d.id, url: d.client_portal_url, clientName: d.client_name })}</div>` : ''}</section>
+    <section id="workspace-client-portal" role="tabpanel" aria-labelledby="tab-client-portal" hidden>${fromEngine ? `<div data-detail-read="client-website">${clientPortalHtml({ deal: d.id, url: d.client_portal_url, clientName: d.client_name })}</div><div id="deal-client-copy"></div>` : ''}</section>
     <section id="workspace-tours" role="tabpanel" aria-labelledby="tab-tours" hidden>${engineMode ? '<p>Not available yet</p>' : ''}</section>
     <section id="workspace-plan" role="tabpanel" aria-labelledby="tab-plan" hidden></section>
     <section id="workspace-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Activity</h2></div>${activityPanel(detail, planTours)}` : `<div data-detail-read="events">${workspaceEventsHtml(detail, nextItem)}</div>${renderDealTimeline(detail)}
@@ -2354,6 +2379,7 @@ async function readPanel(id) {
           else if (focused?.id) document.getElementById(focused.id)?.focus({preventScroll:true});
         }
       }
+      mountPanelClientCopy(detail);
       renderPlan(detail);
       void dealToursPanel?.refresh();
       void dealDocumentsPanel?.refresh();
@@ -2389,6 +2415,16 @@ async function refreshEvidence(detail, id, seq) {
   root.querySelectorAll('details').forEach(n => { if (expanded.has(n.querySelector('summary')?.textContent)) n.open = true; });
 }
 
+function mountPanelClientCopy(detail) {
+  const host = $('deal-client-copy');
+  const canPrepare = detail.checklist?.workflow?.state === 'current';
+  const snapshot = detail.client_copy?.latest_released?.snapshot_id;
+  const latestReleased = typeof snapshot === 'string' ? snapshot : null;
+  if (host && !host.firstElementChild && (canPrepare || latestReleased)) {
+    mountClientCopy(host, { deal: detail.deal.id, canPrepare, latestReleased }, state.client);
+  }
+}
+
 function paintPanel(detail) {
   dealPlan?.dispose(); dealPlan = null;
   $('panelTitle').textContent = dealTitle(detail.deal);
@@ -2399,6 +2435,7 @@ function paintPanel(detail) {
   const engineMode = privateSession()?.engineSignIn;
   disposePanelCallReview();
   $('panelBody').innerHTML = workspaceHtml(detail, engineMode);
+  mountPanelClientCopy(detail);
   mountChecklist(detail);
   loadSuggestionEmails(detail);
   mountActivityPane(detail);
@@ -2543,6 +2580,7 @@ function paintPanel(detail) {
   void mountPanelEmailFollowups(detail.deal.id);
 }
 async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
+  closeWorkflowTodo?.(); closeWorkflowTodo = null;
   if (!fromHistory && dealDocumentsPanel && !dealDocumentsPanel.confirmLeave()) return;
   if (!fromHistory && dealToursPanel && !await dealToursPanel.confirmLeave()) return;
   dealPlan?.dispose(); dealPlan = null;
@@ -3011,6 +3049,8 @@ function wire() {
       if (message && (!onDealPage || state.panelDeal === id)) showToast(message, { error: true });
       return;
     }
+    const workflowTodo = event.target.closest('[data-workflow-todo]');
+    if (workflowTodo) { void showWorkflowTodo(workflowTodo.dataset.workflowTodo, workflowTodo); return; }
     const item = event.target.closest('[data-deal-item]');
     if (item) { itemSheet.open(item.dataset.itemDeal,item.dataset.dealItem,item); return; }
     const editSuggestion = event.target.closest('button[data-edit-suggestion], button[data-cancel-edit]');

@@ -1,10 +1,11 @@
-type Status = "complete" | "received" | "not_recorded" | "due" | "overdue" | "upcoming";
+type Status = "complete" | "received" | "not_recorded" | "due" | "overdue" | "upcoming" | "skipped";
 type Todo = {
   id: string;
   label: string;
   status: Status;
   due_on?: string | null;
   evidence_ref?: string | null;
+  position?: number;
 };
 type Phase = { slug: string; label: string };
 type Place = "done" | "current" | "ahead";
@@ -18,7 +19,7 @@ export type PathView = {
   focusedItem: string | null;
 };
 
-const STATUSES = new Set<unknown>(["complete", "received", "not_recorded", "due", "overdue", "upcoming"]);
+const STATUSES = new Set<unknown>(["complete", "received", "not_recorded", "due", "overdue", "upcoming", "skipped"]);
 const FINISHED = new Set<Status>(["complete", "received"]);
 const esc = (value: unknown) =>
   String(value ?? "").replace(
@@ -59,6 +60,10 @@ function dayWords(day: string, today: string) {
 
 function todoHtml(todo: Todo, today: string, focused: boolean) {
   const finished = FINISHED.has(todo.status);
+  if (todo.position != null) {
+    const status = finished ? "done" : todo.status === "overdue" ? "late" : "open";
+    return `<li data-todo="${esc(todo.id)}" data-state="${status}"><button class="workflow-open" type="button" data-workflow-todo="${esc(todo.id)}" title="${esc(todo.label)}"><span>${esc(todo.label)}</span>${todo.status === "skipped" ? "<small>Skipped</small>" : ""}</button></li>`;
+  }
   const when = todo.due_on && !finished ? dayWords(todo.due_on, today) : "";
   const line = !when ? "" : todo.status === "overdue" ? `Was due ${when}` : `Due ${when}`;
   const detail = todo.evidence_ref || (finished ? "Recorded." : "Not filed yet.");
@@ -70,12 +75,17 @@ const SHOWN = 2;
 
 function todoListHtml(todos: Todo[], view: PathView) {
   const items = (list: Todo[]) =>
-    `<ul>${list.map((todo) => todoHtml(todo, view.today, todo.id === view.focusedItem)).join("")}</ul>`;
-  const ordered = [...todos].sort((a, b) => Number(FINISHED.has(a.status)) - Number(FINISHED.has(b.status)));
-  const rest = ordered.slice(SHOWN);
-  if (!rest.length) return items(ordered);
+    list.length
+      ? `<ul>${list.map((todo) => todoHtml(todo, view.today, todo.id === view.focusedItem)).join("")}</ul>`
+      : "";
+  const unfinished = todos.filter((todo) => !FINISHED.has(todo.status));
+  const workflow = todos.some((todo) => todo.position != null);
+  const ordered = workflow ? todos : [...unfinished, ...todos.filter((todo) => FINISHED.has(todo.status))];
+  const shown = (workflow ? unfinished : ordered).slice(0, SHOWN);
+  const rest = ordered.filter((todo) => !shown.includes(todo));
+  if (!rest.length) return items(shown);
   const open = rest.some((todo) => todo.id === view.focusedItem) ? " open" : "";
-  return `${items(ordered.slice(0, SHOWN))}<details class="deal-path-more"${open}><summary>${rest.length} more</summary><div class="deal-path-list-panel"><button type="button" data-path-less>Show less</button>${items(rest)}</div></details>`;
+  return `${items(shown)}<details class="deal-path-more"${open}><summary>${rest.length} more</summary><div class="deal-path-list-panel"><button type="button" data-path-less>Show less</button>${items(rest)}</div></details>`;
 }
 
 function tileHtml(phase: Phase, place: Place, todos: Todo[] | undefined, view: PathView) {
@@ -102,10 +112,14 @@ export function dealPathHtml(view: PathView) {
     const place: Place = i === at ? "current" : at >= 0 && i < at ? "done" : "ahead";
     return tileHtml(phase, place, byPhase ? (byPhase.get(phase.slug) ?? []) : undefined, view);
   });
-  const unread =
-    showTodos && !byPhase
-      ? '<p class="deal-path-note" role="status">Checklist is unavailable. Refresh the deal.</p>'
-      : "";
+  const pending = record(view.checklist) && view.checklist.template_state === "approval_pending";
+  const unread = !showTodos
+    ? ""
+    : pending
+      ? '<p class="deal-path-note" role="status">Workflow is waiting for approval.</p>'
+      : !byPhase
+        ? '<p class="deal-path-note" role="status">Checklist is unavailable. Refresh the deal.</p>'
+        : "";
   const first = Math.max(0, at - 1);
   const last = Math.min(tiles.length, Math.max(0, at) + 2);
   const focused = view.phases.findIndex((phase) =>
