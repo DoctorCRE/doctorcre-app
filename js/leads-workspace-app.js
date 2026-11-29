@@ -912,7 +912,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   quickMenuStatus.setAttribute("role", "status");
   quickMenuStatus.hidden = true;
   board.before(quickMenuStatus);
-  bindCardQuickMenu(board, {
+  const unbindQuickMenu = bindCardQuickMenu(board, {
     card: ".lead-card",
     exclude: "[data-lead-name]",
     trigger: "[data-quick-menu]",
@@ -1043,6 +1043,6 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   // eslint-disable-next-line no-restricted-syntax -- Hidden-state events only clear lead identity, document context, and drag state; they perform no HTTP reads.
   doc.addEventListener("visibilitychange", resume);
   auto.refresh();
-  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; suspendPrivateView(); reasons?.dispose(); boardResize?.disconnect(); auto.dispose(); win.removeEventListener("doctorcre-session-invalidated", suspendPrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
+  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; suspendPrivateView(); unbindQuickMenu(); reasons?.dispose(); boardResize?.disconnect(); auto.dispose(); win.removeEventListener("doctorcre-session-invalidated", suspendPrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
 }
 if (typeof document !== "undefined" && document.getElementById("leadBoard")) mountLeadsWorkspace();

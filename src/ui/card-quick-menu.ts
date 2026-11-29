@@ -77,7 +77,8 @@ function place(menu: HTMLElement, x: number, y: number) {
 export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions): () => void {
   const doc = root.ownerDocument;
   const view = doc.defaultView;
-  const abort = new AbortController();
+  if (!view) return () => {};
+  const abort = new view.AbortController();
   const signal = abort.signal;
   let press: { pointer: number; x: number; y: number; card: HTMLElement; timer: number } | null = null;
   // The finger still on a card. It outlives a pointercancel, because a browser
@@ -90,13 +91,13 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
   let settleTimer = 0;
 
   const cardFrom = (target: EventTarget | null) => {
-    const element = target instanceof Element ? target : null;
+    const element = target instanceof view.Element ? target : null;
     if (options.exclude && element?.closest(options.exclude)) return null;
     const card = element?.closest(options.card);
-    return card instanceof HTMLElement && root.contains(card) ? card : null;
+    return card instanceof view.HTMLElement && root.contains(card) ? card : null;
   };
   const nativeTarget = (target: EventTarget | null) =>
-    target instanceof Element && Boolean(target.closest(NATIVE_TARGETS));
+    target instanceof view.Element && Boolean(target.closest(NATIVE_TARGETS));
   const enabledActions = (card: HTMLElement) => options.actions(card).filter((action) => usable(action.control));
   const cancelPress = () => {
     if (press) view?.clearTimeout(press.timer);
@@ -124,7 +125,7 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
     else control.click();
   }
 
-  function open(card: HTMLElement, actions: QuickAction[], at: { x: number; y: number } | null) {
+  const open = (card: HTMLElement, actions: QuickAction[], at: { x: number; y: number } | null) => {
     closeMenu();
     const menu = doc.createElement("div");
     menu.className = "card-quick-menu";
@@ -149,7 +150,7 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
       event.stopPropagation();
       const list = items(menu);
       const active = doc.activeElement;
-      const index = active instanceof HTMLElement ? list.indexOf(active) : -1;
+      const index = active instanceof view.HTMLElement ? list.indexOf(active) : -1;
       const move = (to: number) => list[(to + list.length) % list.length]?.focus({ preventScroll: true });
       if (event.key === "ArrowDown") move(index + 1);
       else if (event.key === "ArrowUp") move(index < 0 ? -1 : index - 1);
@@ -177,7 +178,7 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
     root.dataset.quickMenuOpen = "true";
     place(menu, at?.x ?? anchor.left + EDGE_PX, at?.y ?? anchor.top + Math.min(anchor.height, 40));
     items(menu)[0]?.focus({ preventScroll: true });
-  }
+  };
 
   function openFor(card: HTMLElement, at: { x: number; y: number } | null) {
     const actions = enabledActions(card);
@@ -194,7 +195,7 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
         return;
       }
       const card = cardFrom(event.target);
-      const rowLink = options.rowLink && event.target instanceof Element && event.target.closest(options.rowLink);
+      const rowLink = options.rowLink && event.target instanceof view.Element && event.target.closest(options.rowLink);
       if (!card || (nativeTarget(event.target) && !(rowLink && event.button === 2)) || selectedTextIn(card)) return;
       const touch = press;
       cancelPress();
@@ -213,7 +214,7 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
   root.addEventListener(
     "click",
     (event) => {
-      if (!options.trigger || !(event.target instanceof Element) || !event.target.closest(options.trigger)) return;
+      if (!options.trigger || !(event.target instanceof view.Element) || !event.target.closest(options.trigger)) return;
       const card = cardFrom(event.target);
       if (!card) return;
       event.stopImmediatePropagation();
@@ -322,7 +323,7 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
       // A new press ends the long-press that came before it.
       pressOpened = false;
       if (!current || current.root !== root) return;
-      if (event.target instanceof Node && current.menu.contains(event.target)) return;
+      if (event.target instanceof view.Node && current.menu.contains(event.target)) return;
       closeMenu();
     },
     { signal, capture: true },

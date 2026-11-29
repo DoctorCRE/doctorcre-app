@@ -292,6 +292,8 @@ test("Tab through the vendor table scrolls only the list", async (t) => {
   await rows.first().focus();
   for (let index = 1; index < count; index++) {
     await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: "Quick actions" }).nth(index - 1)).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(rows.nth(index)).toBeFocused();
   }
   assert.equal(
@@ -303,6 +305,8 @@ test("Tab through the vendor table scrolls only the list", async (t) => {
   assert.ok(await page.locator("#listRegion").evaluate((list) => list.scrollTop > 0));
   assert.equal((await tiles.boundingBox())?.y, tilesTop);
   assert.equal((await headings.boundingBox())?.y, headingsTop);
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("button", { name: "Quick actions" }).nth(count - 2)).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(rows.nth(count - 2)).toBeFocused();
   await expectVendorScreen(page, expected);

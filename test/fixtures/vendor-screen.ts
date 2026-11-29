@@ -249,6 +249,7 @@ function rowAria(row: Vendor, query: URLSearchParams, phone: boolean, inCategory
         : []),
       ...(owner ? [generic([generic("Owner:"), owner])] : []),
     ]),
+    node("button", "⋯", { name: "Quick actions" }),
   ]);
 }
 
