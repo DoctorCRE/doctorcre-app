@@ -22,6 +22,17 @@ const deals = Array.from({ length: 70 }, (_, n) => ({
   phase: phases[n % phases.length],
   operating_state: "active",
   attention: n % 5 === 0 ? { reason: "A next step is late." } : null,
+  ...(n === 7 && {
+    phase_change: {
+      automatic: true,
+      source: "call_capture",
+      event_id: "example-phase-move",
+      prior_phase: "research",
+      phase: "pending",
+      evidence_date: "2026-11-16",
+      call: { happened_at: "2026-11-16T16:00:00Z" },
+    },
+  }),
   open_actions: [
     {
       id: `step-${n}`,
@@ -477,7 +488,9 @@ test("Deals List groups each open deal once in Board phase order and keeps Parke
   assert.equal(await page.getByRole("button", { name: "Parked", exact: true }).getAttribute("aria-pressed"), "true");
   const row = list.locator(".deal-row").last();
   assert.equal(await row.getByRole("button", { name: parkedDeal.name }).count(), 1);
+  await row.getByRole("button", { name: "Parking", exact: true }).press("Enter");
   assert.equal(await row.getByRole("button", { name: "Revive" }).isVisible(), true);
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Parked", exact: true }).click();
   assert.equal(await parked.getAttribute("aria-expanded"), "false");
 
@@ -500,6 +513,83 @@ test("Deals List groups each open deal once in Board phase order and keeps Parke
     return resolved;
   }, boardColors);
   assert.deepEqual(listColors, tokenColors, "List dots use the matching Board phase colors");
+});
+
+test("Deals List row density follows the pointer and keeps move receipts reachable", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const [width, height] of [
+    [1280, 640],
+    [390, 844],
+  ] as const)
+    for (const hasTouch of [false, true])
+      await t.test(`${width}x${height}, ${hasTouch ? "coarse" : "fine"} pointer`, async (t) => {
+        const page = await browser.newPage({ viewport: { width, height }, hasTouch, isMobile: width === 390 });
+        t.after(() => page.close());
+        await page.clock.setFixedTime(new Date("2026-11-18T18:00:00Z"));
+        const server = await openBoard(page, "list");
+        t.after(() => server.close());
+
+        assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), hasTouch);
+        const desktop = width >= 1024;
+        const needsTouchTarget = hasTouch || !desktop;
+        const list = page.locator(".deal-list");
+        const rows = list.locator(".deal-row");
+        const plain = rows.filter({ has: page.getByRole("button", { name: `${names[0]} 1`, exact: true }) });
+        const moved = rows.filter({ hasText: "Moved automatically" });
+        const [plainBox, movedBox] = await Promise.all([plain.boundingBox(), moved.boundingBox()]);
+        assert.ok(plainBox && movedBox);
+        t.diagnostic(`Row heights in CSS px: plain ${plainBox.height}, automatic move ${movedBox.height}`);
+        const maxHeight = desktop ? (hasTouch ? 45 : 40) : 76;
+        const minHeight = needsTouchTarget ? 44 : 34;
+        for (const box of [plainBox, movedBox])
+          assert.ok(
+            box.height >= minHeight && box.height <= maxHeight,
+            `row height ${box.height} outside ${minHeight}–${maxHeight}`,
+          );
+
+        if (desktop && !hasTouch) {
+          const board = await page.locator("#kanban").boundingBox();
+          assert.ok(board);
+          const visible = await rows.evaluateAll(
+            (rows, { y, height }) =>
+              rows.filter((row) => {
+                const box = row.getBoundingClientRect();
+                return box.top >= y && box.bottom <= y + height;
+              }).length,
+            board,
+          );
+          t.diagnostic(`${visible} deal rows fit without scrolling`);
+          assert.ok(visible >= 11);
+        }
+        if (needsTouchTarget) {
+          const targets = list.locator("h3 button, .deal-row button:visible");
+          assert.deepEqual(
+            await targets.evaluateAll((buttons) =>
+              buttons
+                .filter((button) => {
+                  const { width, height } = button.getBoundingClientRect();
+                  return width < 44 || height < 44;
+                })
+                .map((button) => button.textContent?.trim()),
+            ),
+            [],
+            "phase toggles, deal names and details controls are at least 44×44",
+          );
+        }
+
+        const receipt = moved.getByRole("button", { name: "Moved automatically", exact: true });
+        await receipt.press("Enter");
+        const evidence = moved.getByText("Mon, Nov 16, 2026", { exact: true });
+        assert.equal(await evidence.isVisible(), true);
+        assert.equal(await moved.getByText(/Call on/).isVisible(), true);
+        assert.equal(await moved.getByRole("button", { name: "Undo", exact: true }).count(), 0);
+        assert.equal((await moved.boundingBox())?.height, movedBox.height);
+        await page.keyboard.press("Escape");
+        assert.equal(await evidence.isVisible(), false);
+        assert.equal(await receipt.evaluate((button) => button === document.activeElement), true);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      });
 });
 
 test("Deals List keeps dates, attention, owner and keyboard opening visible in both themes", async (t) => {
@@ -578,7 +668,7 @@ test("Deals List keeps dates, attention, owner and keyboard opening visible in b
         const [nameBox, stepBox, dueBox, attentionBox, ownerBox] = boxes;
         assert.ok(nameBox && stepBox && dueBox && attentionBox && ownerBox);
         const center = (box: { y: number; height: number }) => Math.round(box.y + box.height / 2);
-        assert.ok(nameBox.width >= 44 && nameBox.height >= 44);
+        if (width === 390) assert.ok(nameBox.width >= 44 && nameBox.height >= 44);
         assert.equal(center(stepBox), center(dueBox));
         if (width >= 1024) {
           assert.equal(new Set(boxes.map((box) => box && center(box))).size, 1, "all row fields share one line");

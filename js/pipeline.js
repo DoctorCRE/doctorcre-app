@@ -231,12 +231,16 @@ function rowHtml(deal) {
   const parking = parked ? `<span class="deal-stage">${esc(columnLabel(deal.phase))}</span>${parkingSummaryHtml(deal)}` : '';
   const website = parked && state.nextDealSaves ? renderClientPortalLink(deal.client_portal_url, deal.id) : '';
   const revive = parked ? `<button class="btn btn-quiet" type="button" data-revive="${esc(deal.id)}">Revive</button>` : '';
-  const move = automaticPhaseReceipt(deal, null, { showEngineMoves: state.boardFromEngine, canUndo: false });
+  const phaseReceipt = automaticPhaseReceipt(deal, null, { showEngineMoves: state.boardFromEngine, canUndo: false });
+  const receipt = renderPhaseReceipt(deal, phaseReceipt, autoHtml(deal));
+  const details = `${receipt}${parking}${renderDealVendors(deal.vendors)}${website}${revive}`;
+  const detailsId = `deal-row-details-${esc(deal.id)}`;
+  const detailsLabel = receipt ? phaseReceipt.move?.label || 'Moved automatically' : parked ? 'Parking' : 'Vendors';
   return workCard({ variant: 'row', className: `kanban-card deal-row${parked && !state.boardFromEngine ? ' parked-card' : ''}`, heading: 'h4', attributes: `data-id="${esc(deal.id)}" data-shortcut-card tabindex="0" data-attention="${attention}"`,
     title: `<button class="card-open" type="button" data-open="${esc(deal.id)}" data-shortcut-open>${esc(dealTitle(deal))}</button>`,
     meta: `${dealAttentionHtml(deal)}${ownerMarkHtml(actorName(deal.owner))}`,
     body: listNextStepHtml(deal),
-    actions: `${parking}${renderDealVendors(deal.vendors)}${website}${renderPhaseReceipt(deal, move, autoHtml(deal))}${revive}` });
+    actions: details ? `<button class="deal-row-details" type="button" popovertarget="${detailsId}">${esc(detailsLabel)}</button><div class="deal-row-panel" id="${detailsId}" popover>${details}</div>` : '' });
 }
 function parkingSummaryHtml(deal) {
   return state.nextDealSaves ? parkingDetailsHtml(deal)

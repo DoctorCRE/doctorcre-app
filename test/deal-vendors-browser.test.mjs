@@ -105,13 +105,19 @@ for (const width of [390, 1280]) test(`list, parked and archived cards retain ve
   await page.getByRole('button', { name: 'List', exact: true }).click();
   const listCard = page.locator('.deal-list [data-id="d14"]');
   assert.equal(await listCard.locator('.deal-vendor-group').count(), 2);
+  const before = await listCard.boundingBox();
+  await listCard.getByRole('button', { name: 'Vendors', exact: true }).press('Enter');
   await listCard.locator('.deal-vendor-details summary').first().click();
+  assert.equal((await listCard.boundingBox()).height, before.height);
   assert.equal(await listCard.getByText('demo.long.assigned.representative@example.invalid', { exact: true }).isVisible(), true);
   assert.equal(await page.locator('#recordPanel').isVisible(), false);
   assert.equal(await listCard.evaluate(n => n.scrollWidth <= n.clientWidth), true);
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Parked', exact: true }).click();
-  assert.equal(await page.locator('.deal-list [data-id="d06"] .deal-vendor-group').count(), 2);
-  await page.locator('.deal-list [data-id="d06"] .deal-vendor-details summary').first().click();
+  const parkedCard = page.locator('.deal-list [data-id="d06"]');
+  await parkedCard.getByRole('button', { name: 'Parking', exact: true }).click();
+  assert.equal(await parkedCard.locator('.deal-vendor-group').count(), 2);
+  await parkedCard.locator('.deal-vendor-details summary').first().click();
   assert.equal(await page.locator('.deal-list [data-id="d06"]').getByText('demo.long.assigned.representative@example.invalid', { exact: true }).isVisible(), true);
   assert.equal(await page.locator('#recordPanel').isVisible(), false);
   await page.evaluate(async () => {

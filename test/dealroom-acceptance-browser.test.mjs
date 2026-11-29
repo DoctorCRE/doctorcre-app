@@ -112,7 +112,12 @@ for (const width of [1440, 390]) {
       await page.getByRole('button', { name: 'List', exact: true }).click();
       const step = caption(card(automatic), legacyStep);
       await step.waitFor();
-      assert.ok(await step.evaluate(el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth));
+      assert.equal(await step.getAttribute('title'), legacyStep);
+      assert.ok(await step.evaluate(el => {
+        const { right } = el.getBoundingClientRect();
+        return right <= el.closest('article').getBoundingClientRect().right
+          && getComputedStyle(el).textOverflow === 'ellipsis' && el.scrollWidth > el.clientWidth;
+      }));
       await page.getByRole('button', { name: 'Board', exact: true }).click();
     }
     assert.equal(await caption(card(automatic), 'Parked automatically').count(), 0);
@@ -246,7 +251,11 @@ for (const width of [1440, 390]) {
     switches.add('deals-saves-from-engine');
     await page.goto(`${boardUrl}&view=list`);
     await openParked();
+    const parking = card(automatic).getByRole('button', { name: 'Parking', exact: true });
+    const before = await card(automatic).boundingBox();
+    await parking.click();
     await caption(card(automatic), 'Parked automatically').waitFor({ timeout: 5000 });
+    assert.equal((await card(automatic).boundingBox()).height, before.height);
     const refreshedBoard = page.waitForResponse(response => revivals === 1 && response.url().endsWith('/mcp')
       && response.request().postDataJSON()?.params?.name === 'deal-room-board');
     await card(automatic).getByRole('button', { name: 'Revive', exact: true }).click();
@@ -328,7 +337,10 @@ for (const width of [1440, 390]) {
     assert.match(await page.locator('#boardLive').innerText(), /^2 open deals · 1 parked/);
     await page.locator('#kanban').screenshot({ path: join(evidence, `phase-attention-${width}-board.png`) });
     await button('List').click();
-    await card(late).getByText(date, { exact: false }).waitFor();
+    const dueLabel = card(late).getByText('Due Nov 17', { exact: true });
+    await dueLabel.waitFor();
+    assert.equal(await dueLabel.getAttribute('datetime'), step.due_on);
+    assert.equal(await dueLabel.getAttribute('data-tone'), 'late');
     await button(late.name).click();
     await panel.getByRole('list', { name: 'Open steps' }).getByText(date, { exact: false }).waitFor();
     await panel.getByRole('list', { name: 'Suggested steps' }).getByText(date, { exact: false }).waitFor();

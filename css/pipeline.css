@@ -169,10 +169,10 @@
 .board-placeholder-card { min-height: 64px; border-radius: var(--radius-2); background: var(--surface-2); }
 .board-placeholder-row { border-top: var(--hairline-width) solid var(--hairline); }
 .deal-placeholder .panel-section { gap: var(--space-3); padding-block: var(--space-4); }
-.deal-list { --list-target: max(44px, var(--touch)); display: grid; grid-column: 1/-1; gap: var(--space-2); }
+.deal-list { --list-target: var(--touch); display: grid; grid-column: 1/-1; gap: var(--space-2); }
 .deal-list-phase { min-width: 0; }
 .deal-list-phase > h3 { margin: 0; font-size: var(--font-size-2); }
-.deal-list-phase > h3 button {
+.deal-list .deal-list-phase > h3 button {
   display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--list-target);
   padding: 0 var(--space-3); border: 0; background: var(--surface-1); color: var(--fg); font: inherit; text-align: left; cursor: pointer;
 }
@@ -185,8 +185,8 @@
 .deal-list-phase small { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 
 .deal-list .deal-row {
-  grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name owner" "step attention";
-  align-items: center; gap: 0 var(--space-2); padding: 0 var(--space-3) var(--space-2);
+  grid-template-columns: minmax(0, 1fr) auto 22px; grid-template-areas: "name details owner" "step attention attention";
+  align-items: center; gap: 0 var(--space-2); padding: 0 var(--space-3) var(--space-1);
 }
 .deal-list .deal-row .work-card-title { grid-area: name; min-width: 0; }
 .deal-list .deal-row .card-open, .deal-list-next-step {
@@ -210,13 +210,30 @@
   background: color-mix(in srgb, var(--status-warn) 12%, var(--surface-2)); color: var(--status-warn-ink);
   font-size: var(--font-size-1); white-space: nowrap;
 }
-.deal-list .deal-row .work-card-actions { color: var(--fg-muted); font-size: var(--font-size-1); }
-.deal-list .deal-row .work-card-actions > * { max-width: 100%; }
-.deal-list .deal-row .work-card-actions dl { margin: 0; }
+.deal-list .deal-row .work-card-actions { display: contents; }
+.deal-list .deal-row .deal-row-details {
+  grid-area: details; padding: 0 var(--space-1); border: 0; background: transparent; color: var(--fg-muted);
+  font: inherit; font-size: var(--font-size-1); white-space: nowrap; text-decoration: underline;
+  text-underline-offset: 3px; cursor: pointer;
+}
+.deal-list .deal-row .deal-row-details:hover { color: var(--fg); }
+.deal-row-panel {
+  width: min(24rem, calc(100vw - 2 * var(--space-4))); max-height: 60dvh; overflow: auto;
+  padding: var(--space-4); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-3);
+  background: var(--surface-1); color: var(--fg); box-shadow: var(--shadow-overlay); font-size: var(--font-size-1);
+}
+.deal-row-panel:popover-open { display: grid; gap: var(--space-2); }
+.deal-row-panel dl { margin: 0; }
+@supports (position-area: block-end) {
+  .deal-row-panel { inset: auto; margin: var(--space-1) 0; position-area: block-end span-inline-start; position-try-fallbacks: flip-block; }
+}
+@media (max-width: 760px) {
+  .deal-list { --list-target: 44px; }
+}
 @media (min-width: 1024px) {
   .deal-list .deal-row {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) 8rem 22px;
-    grid-template-areas: "name step attention owner"; padding-block-end: 0;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) 8rem auto 22px;
+    grid-template-areas: "name step attention details owner"; min-height: 36px; padding-block-end: 0;
   }
 }
 @media (hover: hover) {
