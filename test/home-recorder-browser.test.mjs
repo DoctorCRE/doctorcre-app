@@ -23,12 +23,12 @@ after(async () => {
   if (outDir) await rm(outDir, { recursive: true, force: true });
 });
 
-for (const deployment of ['fixture', 'deployed-origin']) for (const path of ['/', '/review-workflows']) {
+for (const deployment of ['fixture', 'deployed-origin']) {
   for (const recorder of ['absent', 'reachable', 'recording', 'slow']) {
-    test(`Home ${path} on ${deployment} with ${recorder} recorder renders quietly before recorder connection`, async t => {
+    test(`Home on ${deployment} with ${recorder} recorder renders quietly before recorder connection`, async t => {
       const page = await browser.newPage({ reducedMotion: 'reduce' });
       t.after(() => page.close());
-      assert.equal((await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `recorder-${path === '/' ? 'home' : 'review'}-${recorder}`, viewer: 'joe', reset: true } })).status(), 200);
+      assert.equal((await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `recorder-home-${recorder}`, viewer: 'joe', reset: true } })).status(), 200);
       await page.addInitScript(() => localStorage.setItem('doctorcre.visual-preferences', JSON.stringify({ walkthroughSeen: { joe: true, dell: true } })));
       const errors = [], requests = [];
       page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -54,9 +54,9 @@ for (const deployment of ['fixture', 'deployed-origin']) for (const path of ['/'
           ? { state: 'recording', started_at: new Date().toISOString() }
           : { state: 'idle' } }).catch(() => {});
       });
-      await page.goto(`${deployment === 'fixture' ? origin : 'https://app.doctorcre.com'}${path}`);
-      await page.locator(path === '/' ? '#homeRoot[data-home-ready]' : '#refreshHome[aria-busy="false"]').waitFor();
-      if (path === '/') await page.evaluate(async () => (await import('/js/global-call-mode.js')).mountGlobalCallMode(document));
+      await page.goto(`${deployment === 'fixture' ? origin : 'https://app.doctorcre.com'}/`);
+      await page.locator('#homeRoot[data-home-ready]').waitFor();
+      await page.evaluate(async () => (await import('/js/global-call-mode.js')).mountGlobalCallMode(document));
       await page.locator('#selfAvatar').click();
       await page.locator('#callModeRetry').waitFor({ state: 'visible' });
       assert.deepEqual(errors, [], 'Home emits zero console or page errors');

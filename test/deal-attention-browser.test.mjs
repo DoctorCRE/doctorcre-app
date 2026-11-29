@@ -6,7 +6,7 @@ import { chromium } from './browser-harness.mjs';
 const root = new URL('../', import.meta.url);
 const now = new Date('2026-10-01T15:00:00Z');
 
-test('Home counts overdue agenda dates while board badges show the engine reason', async t => {
+test('Deals board badges show the engine reason in both scopes', async t => {
   const browser = await chromium.launch(); t.after(() => browser.close());
   const page = await browser.newPage({ timezoneId: 'America/Chicago', reducedMotion: 'reduce' });
   await page.clock.install({ time: now });
@@ -18,8 +18,6 @@ test('Home counts overdue agenda dates while board badges show the engine reason
   Object.assign(seed.deals[1], { next_date: '2026-09-29', attention: { reason: 'A next step is late.', since: '2026-09-30' } });
   Object.assign(seed.deals[2], { next_date: '2026-10-01', needs_attention: true });
   Object.assign(seed.deals[3], { next_date: null, next_step: '' });
-  const optionNotice = { id: 'demo-overdue-option', kind: 'option_notice', due_on: '2026-09-01', status: 'open' };
-  seed.critical_dates = { [seed.deals[3].id]: [optionNotice] };
   Object.assign(seed.deals[4], { next_date: null, updated_at: '2026-10-01T14:00:00Z' });
   Object.assign(seed.deals[5], { next_date: '2026-09-01', operating_state: 'parked' });
   Object.assign(seed.deals[6], { next_date: '2026-09-01', phase: 'Closed' });
@@ -31,36 +29,22 @@ test('Home counts overdue agenda dates while board badges show the engine reason
     if (url.origin !== 'http://localhost') return route.abort();
     if (url.pathname === '/data/board-seed.json') return route.fulfill({ json: seed });
     if (url.pathname.startsWith('/api/') || url.pathname === '/app-release') return route.fulfill({ json: {} });
-    const file = ['/', '/review-workflows'].includes(url.pathname) ? 'review-workflows.html' : url.pathname === '/deals' ? 'pipeline.html' : url.pathname.slice(1);
+    const file = url.pathname === '/deals' ? 'pipeline.html' : url.pathname.slice(1);
     try { return route.fulfill({ body: await readFile(new URL(file, root)), contentType: /\.m?js$/.test(file) ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.json') ? 'application/json' : 'text/html' }); }
     catch { return route.fulfill({ status: 404, body: '' }); }
   });
-  await page.goto('http://localhost/review-workflows');
-  await page.waitForFunction(() => /Active deals: \d/.test(document.querySelector('#dealCounts')?.textContent || ''));
-  const home = await page.locator('#dealFlags .home-flag').count();
-  const homeOverdue = await page.locator('#dealFlags .home-flag .work-card-status').allTextContents();
-  const homeCounts = await page.locator('#dealCounts').textContent();
-  await page.getByRole('button', { name: 'Just me', exact: true }).click();
-  const mine = await page.locator('#dealFlags .home-flag').count();
-  await page.goto('http://localhost/deals');
+  await page.goto('http://localhost/deals?view=board');
   await page.locator('.kanban-card').first().waitFor();
   const badges = await page.locator('.kanban-column').getByRole('button', { name: /^Needs attention:/ }).count();
   await page.getByRole('button', { name: 'Joe', exact: true }).click();
   const myBadges = await page.locator('.kanban-column').getByRole('button', { name: /^Needs attention:/ }).count();
-  assert.deepEqual({ home, badges, mine, myBadges }, { home: 3, badges: 2, mine: 1, myBadges: 1 }, 'a stored flag alone shows no badge');
-  assert.match(homeCounts, /Overdue deals: 3/);
+  assert.equal(badges, 2, 'a stored flag alone shows no badge');
+  assert.equal(myBadges, 1);
   assert.equal(await page.getByRole('button', { name: 'Needs attention: A next step is late.', exact: true }).count(), 1);
-  assert.deepEqual(homeOverdue, ['30 days overdue', '2 days overdue', '1 day overdue']);
-  seed.deals.forEach(deal => { deal.next_date = '2026-10-20'; deal.items.forEach(item => {item.due_on = '2026-10-20';}); });
-  optionNotice.due_on = '2026-10-20';
-  await page.goto('http://localhost/review-workflows');
-  await page.waitForFunction(() => /Active deals: \d/.test(document.querySelector('#dealCounts')?.textContent || ''));
-  assert.equal(await page.locator('#dealFlags .home-flag').count(), 0);
-  assert.match(await page.locator('#dealFlags').textContent(), /No overdue next steps/);
   assert.deepEqual(errors, []);
 });
 
-test('Home opens the Deals list at deals with no next step and the board at a phase', async t => {
+test('Deals links open the no-next-step list and focus a board phase', async t => {
   const browser = await chromium.launch(); t.after(() => browser.close());
   const page = await browser.newPage({ timezoneId: 'America/Chicago', reducedMotion: 'reduce' });
   await page.clock.install({ time: now });

@@ -89,7 +89,7 @@ for(const method of ['readDocConversation','listDocConversations'])test('PR119 f
  await rejected;
 });
 test('every data surface mounts background refresh or the existing board coordinator', async () => {
-  for (const name of ['workspace-command-center','workspace-business','leads-workspace-app','calendar','notifications','conversations','charts','search','status']) {
+  for (const name of ['workspace-business','leads-workspace-app','calendar','notifications','conversations','charts','search','status']) {
     assert.match(await readFile(new URL(`../js/${name}.js`, import.meta.url), 'utf8'), /mountAutoRefresh\(/, name);
   }
   assert.match(await readFile(new URL('../tours/app.js', import.meta.url), 'utf8'), /mountAutoRefresh\(/);

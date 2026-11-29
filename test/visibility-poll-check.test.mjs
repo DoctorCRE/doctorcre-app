@@ -127,9 +127,6 @@ test('a local clock and its network read both stop while idle', async () => {
   p.input(); await settle();
   assert.equal(reads, 1, 'the first input reads once');
   clock.dispose();
-  const home = await readFile(new URL('../js/workspace-command-center.js', import.meta.url), 'utf8');
-  assert.match(home, /const expiry = mountLocalTicker\(\{[^]*?render\(\);\s*auto\.poll\(\);/,
-    'Home repaints an expired snapshot locally; its re-read is the gated poll, never an ungated refresh');
 });
 
 test('input keeps a visible tab active past the cutoff', async () => {

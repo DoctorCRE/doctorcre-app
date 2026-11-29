@@ -28,6 +28,4 @@ for(const width of [390,1280]) for(const theme of ['light','dark']) test(`source
   await page.evaluate(()=>new Promise(resolve=>{window.dispatchEvent(new Event('focus'));setTimeout(resolve,50);}));
   assert.deepEqual(errors,[],'component proof leaves the full app document intact');
   assert.equal(assertions.length,9);
-  await page.goto('http://localhost/review-workflows');
-  assert.equal(await page.locator('#homeContactReasons').getByRole('combobox').count(),0);
 });
