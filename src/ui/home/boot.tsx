@@ -2,7 +2,7 @@ import { deviceTextDraft } from "../device-text";
 import type { DocLinkRequest } from "../doc-link";
 import type { PrivateReplyDraft } from "./draft-edits.ts";
 import { fixtureInboxRpc } from "./fixture.tsx";
-import { inboxRefusal, markHomeReady, mountInbox } from "./home.tsx";
+import { inboxRefusal, markHomePainted, markHomeReady, mountInbox } from "./home.tsx";
 import { createInboxClient } from "./inbox.tsx";
 
 type Rpc = (name: string, args: unknown, signal?: AbortSignal) => Promise<unknown>;
@@ -87,6 +87,9 @@ export async function bootInbox(host: HTMLElement) {
     link.href = "/auth/login";
     link.textContent = "Sign in";
     host.append(notice, link);
-    if (location.pathname === "/") markHomeReady(host);
+    if (location.pathname === "/") {
+      markHomePainted(host);
+      markHomeReady(host);
+    }
   }
 }

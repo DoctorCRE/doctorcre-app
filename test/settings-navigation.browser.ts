@@ -169,6 +169,63 @@ test("A fresh launch waits for the session before opening a page or asking for s
   }
 });
 
+test("Home inbox bundle startup", async (t) => {
+  const server = await (await createQaServer()).start();
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const bundle = "**/js/ui-inbox.generated.js";
+  async function newPartnerPage(t: test.TestContext, namespace: string, width: number) {
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    t.after(async () => {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.close();
+    });
+    const seeded = await page.request.post(`${server.origin}/api/test/seed`, {
+      data: { namespace, viewer: "joe", reset: true },
+    });
+    assert.equal(seeded.ok(), true);
+    return page;
+  }
+
+  await t.test("keeps a visible loading state while the inbox bundle is held", async (t) => {
+    const page = await newPartnerPage(t, "settings-home-held", 1440);
+    const releaseBundle = Promise.withResolvers<void>();
+    await page.route(bundle, async (route) => {
+      await releaseBundle.promise;
+      await route.continue();
+    });
+
+    try {
+      await Promise.all([page.waitForRequest(bundle), page.goto(server.origin, { waitUntil: "domcontentloaded" })]);
+      const navigation = page.getByRole("navigation", { name: "Primary navigation" });
+      await navigation.getByRole("link", { name: "Home", exact: true }).waitFor();
+      const loading = page.getByRole("status").filter({ hasText: /^Loading…$/ });
+      assert.ok(await loading.isVisible(), "Home lost its visible loading status while the bundle was held");
+    } finally {
+      releaseBundle.resolve();
+    }
+
+    await page.locator("#homeRoot[data-home-ready]").waitFor({ state: "visible" });
+    assert.equal(await page.locator(".app-first-loading").count(), 0);
+  });
+
+  await t.test("offers a reload when the inbox bundle is aborted", async (t) => {
+    const page = await newPartnerPage(t, "settings-home-aborted", 390);
+    await page.route(bundle, (route) => route.abort());
+
+    await page.goto(server.origin);
+    const failure = page.getByRole("status").filter({ hasText: "Inbox unavailable" });
+    await failure.waitFor();
+    const reload = failure.getByRole("button", { name: "Reload page" });
+    assert.ok(await reload.evaluate((button) => button.getBoundingClientRect().height >= 44));
+    await page.unroute(bundle);
+    await reload.click();
+    await page.locator("#homeRoot[data-home-ready]").waitFor({ state: "visible" });
+    assert.equal(await failure.count(), 0);
+  });
+});
+
 test("The startup loading status leaves the DOM after the page mounts", async (t) => {
   const server = await (await createQaServer()).start();
   t.after(() => server.close());
@@ -184,7 +241,8 @@ test("The startup loading status leaves the DOM after the page mounts", async (t
       });
       assert.equal(seeded.ok(), true);
       await page.goto(`${server.origin}${path}`);
-      await page.getByRole("region", { name: "App controls" }).waitFor();
+      if (path === "/") await page.locator("#homeRoot[data-home-ready]").waitFor({ state: "visible" });
+      else await page.getByRole("region", { name: "App controls" }).waitFor();
       assert.equal(await page.locator(".app-first-loading").count(), 0, "startup status is still in the DOM");
     });
   }

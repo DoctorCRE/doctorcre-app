@@ -35,7 +35,7 @@ import { createLiveClient, dealTypeLabel } from './live-client.js';
 import { emailSubject, emailPlaceholderText, loadEvidence, renderEvidence } from './correspondence.js';
 import { dealToursFromEngine, dealsSaveToEngine, deploymentIdentity, resolveDealroomBoot } from './boot-mode.js';
 import { ACTOR_LABEL, authorLabel } from './client.js';
-import { finishFirstPaint, mountNotificationBadge, mountPrefs } from './shell.js';
+import { finishFirstPaint, mountNotificationBadge, mountPrefs, showFirstPaintFailure } from './shell.js';
 import { formatCalendarDate } from './visual-system.js';
 import { BUSINESS_TIME_ZONE, businessDay } from './business-date.js';
 import {
@@ -3512,13 +3512,7 @@ async function boot() {
   try {
     state.client = resolved.mode === 'live' ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
   } catch {
-    const reload = document.createElement('button');
-    reload.type = 'button';
-    reload.className = 'btn';
-    reload.textContent = 'Reload page';
-    reload.onclick = () => location.reload();
-    document.querySelector('.app-first-loading').replaceChildren('The board is unavailable. ', reload);
-    document.documentElement.setAttribute('data-first-paint', '');
+    showFirstPaintFailure(document, 'The board is unavailable.');
     return;
   }
   mountDock();
