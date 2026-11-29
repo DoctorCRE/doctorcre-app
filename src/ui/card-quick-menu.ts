@@ -2,12 +2,14 @@
 // context-menu key or a touch long-press. Each item clicks the control it names,
 // so choosing an item does exactly what clicking that control does.
 
-type QuickAction = { label: string; control: HTMLElement };
+type QuickAction = { label: string; control: HTMLElement; run?: () => void };
 type QuickMenuOptions = {
   /** Selector for a card inside the root. */
   card: string;
   /** Selector for parts of a card that keep the browser's own menu and long-press. */
   exclude?: string;
+  trigger?: string;
+  rowLink?: string;
   /** The card's controls in menu order. Missing, hidden or disabled controls are left out. */
   actions: (card: HTMLElement) => QuickAction[];
   /** Where Escape returns focus. Defaults to the card. */
@@ -41,6 +43,10 @@ function closeMenu(restoreFocus = false) {
   delete open.root.dataset.quickMenuOpen;
   if (restoreFocus) open.focusTarget().focus({ preventScroll: true });
   open.root.dispatchEvent(new CustomEvent("quickmenuclose", { detail: { card: open.card } }));
+}
+
+export function dismissCardQuickMenu(root: HTMLElement) {
+  if (current?.root === root) closeMenu(true);
 }
 
 function usable(control: HTMLElement) {
@@ -114,7 +120,8 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
     const control = action.control;
     if (!usable(control)) return;
     control.focus({ preventScroll: true });
-    control.click();
+    if (action.run) action.run();
+    else control.click();
   }
 
   function open(card: HTMLElement, actions: QuickAction[], at: { x: number; y: number } | null) {
@@ -187,7 +194,8 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
         return;
       }
       const card = cardFrom(event.target);
-      if (!card || nativeTarget(event.target) || selectedTextIn(card)) return;
+      const rowLink = options.rowLink && event.target instanceof Element && event.target.closest(options.rowLink);
+      if (!card || (nativeTarget(event.target) && !(rowLink && event.button === 2)) || selectedTextIn(card)) return;
       const touch = press;
       cancelPress();
       // A contextmenu from the context-menu key or Shift+F10 carries no pointer
@@ -200,6 +208,18 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
       if (touch) pressOpened = true;
     },
     { signal },
+  );
+
+  root.addEventListener(
+    "click",
+    (event) => {
+      if (!options.trigger || !(event.target instanceof Element) || !event.target.closest(options.trigger)) return;
+      const card = cardFrom(event.target);
+      if (!card) return;
+      event.stopImmediatePropagation();
+      openFor(card, null);
+    },
+    { signal, capture: true },
   );
 
   root.addEventListener(

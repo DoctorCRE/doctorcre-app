@@ -778,3 +778,8 @@ body[data-card-open] .app-layout-main { padding-inline-end: calc(clamp(340px, 28
 html[data-vendor-territory-tiles] .business-shell:has(.vendor-territories:not([hidden])) .search-dock:not(:has(.field-search)) {
   display: none;
 }
+
+.record-list:has([data-quick-menu]) { padding-inline-end: calc(var(--touch) + var(--space-1)); }
+.record-item:has(> [data-quick-menu]) { position: relative; min-height: var(--touch); }
+.record-item > [data-quick-menu] { position: absolute; inset-block-start: 0; inset-inline-end: calc(0px - var(--touch) - var(--space-1)); width: var(--touch); height: var(--touch); padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--fg-muted); cursor: pointer; }
+.record-item > [data-quick-menu]:is(:hover, :focus-visible) { background: var(--surface-2); color: var(--fg); }
