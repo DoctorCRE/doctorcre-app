@@ -144,6 +144,7 @@ test("Documents takes a file by keyboard, click or drop and names it", async (t)
         const page = await browser.newPage({ viewport, colorScheme: theme });
         t.after(() => page.close());
         await page.goto(`${server.origin}/deals?mode=fixture`);
+        await page.locator(".kanban-card").first().waitFor();
         await page.evaluate(async (theme) => {
           document.documentElement.dataset.theme = theme;
           const main = document.createElement("main");

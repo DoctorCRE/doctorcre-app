@@ -2565,8 +2565,7 @@ test("workspace HTML selects engine switches independently", async (t) => {
   const transform = t.mock.fn((asset: Response) => asset);
   class Rewriter {
     on(selector: string, handler: { element: (node: { setAttribute: typeof setAttribute }) => void }) {
-      assert.equal(selector, "html");
-      handler.element({ setAttribute });
+      if (selector === "html") handler.element({ setAttribute });
       return this;
     }
     transform = transform;
@@ -2589,6 +2588,7 @@ test("workspace HTML selects engine switches independently", async (t) => {
     "/leases",
     "/client-portal",
     "/vendors",
+    "/clients",
   ]) {
     for (const home of [false, true]) {
       for (const [deals, saves] of [
@@ -2653,6 +2653,7 @@ test("workspace HTML selects engine switches independently", async (t) => {
             : []),
           ...(deals ? ["data-deals-from-engine"] : []),
           ...(saves ? ["data-deals-saves-from-engine"] : []),
+          ...(["/deals", "/clients"].includes(path) ? ["data-first-paint"] : []),
           ...(home ? ["data-home-today-from-engine"] : []),
           ...(path === "/vendors" && deals ? ["data-vendor-territory-tiles"] : []),
         ];

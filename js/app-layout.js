@@ -58,7 +58,7 @@ export function mountAppLayout(root, host, pathname) {
   const toolsHeading = layout.querySelector('#appToolsSlot h1');
   if (toolsHeading && !root.querySelector('[data-layout-slot="title"]')) { toolsHeading.classList.add('app-layout-title'); slots.title.replaceWith(toolsHeading); slots.title = toolsHeading; }
   for (const node of [...root.body.children]) {
-    if (node === host || node === layout || ['SCRIPT','DIALOG'].includes(node.tagName) || node.matches('.app-shell-account-menu, .skip, .toast, .receipt-dock, .record-backdrop, aside.record-panel, .room-toast')) continue;
+    if (node === host || node === layout || ['SCRIPT','DIALOG'].includes(node.tagName) || node.matches('.app-first-loading, .app-shell-account-menu, .skip, .toast, .receipt-dock, .record-backdrop, aside.record-panel, .room-toast')) continue;
     const focusedSearch = pathname === '/search' && node.contains(root.getElementById('searchQuery')) && node.contains(root.activeElement);
     if (focusedSearch && main.moveBefore) main.moveBefore(node, null);
     else if (focusedSearch) {

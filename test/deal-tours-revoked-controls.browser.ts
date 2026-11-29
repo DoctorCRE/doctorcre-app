@@ -155,7 +155,11 @@ test("tour editor retirement transitions in the parent workspace", async (t) => 
             }
             return route.fulfill({ status: 404, json: { error: "not_found" } });
           });
-          await page.goto(`${server.url}/deals`);
+          const workspaceUrl = `${server.url}/deals?deal=${deal}&tab=tours`;
+          await page.route(workspaceUrl, (route) =>
+            route.fulfill({ contentType: "text/html", body: '<!doctype html><main id="retirement-workspace"></main>' }),
+          );
+          await page.goto(workspaceUrl);
           await page.evaluate(
             async ({ source, deal }) => {
               const { mountDealTours } = await import("data:text/javascript;base64," + source);
@@ -165,11 +169,11 @@ test("tour editor retirement transitions in the parent workspace", async (t) => 
               }: {
                 createPlannerClient(): Parameters<typeof MountDealTours>[1]["client"] & { library(): Promise<unknown> };
               } = await import(plannerModule);
-              history.replaceState(null, "", `/deals?deal=${deal}&tab=tours`);
-              document.body.innerHTML = '<main id="retirement-workspace"></main>';
+              const workspace = document.getElementById("retirement-workspace");
+              if (!workspace) throw new Error("Fixture workspace missing");
               window.editorRetirementClient = createPlannerClient();
               window.editorRetirementNavigations = 0;
-              window.editorRetirementPanel = mountDealTours(document.querySelector("main"), {
+              window.editorRetirementPanel = mountDealTours(workspace, {
                 dealId: deal,
                 client: window.editorRetirementClient,
                 navigate(url: URL) {

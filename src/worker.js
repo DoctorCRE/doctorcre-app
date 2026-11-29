@@ -1,6 +1,7 @@
 import carrSchema from "../contracts/carr-interface.v1/schema.json" with { type: "json" };
 import carrVersion from "../contracts/carr-interface.v1/version.json" with { type: "json" };
 import { routeContract, routeKey, actionLinkRoute, isRetiredPage } from "../js/routes.js";
+import { appShellMarkup, navigationItems } from '../js/navigation.js';
 import { isEngineDealDetail } from '../js/local-deals-model.js';
 
 const APP_ROUTES = new Map(Object.entries(routeContract.routes));
@@ -231,9 +232,22 @@ async function pageSwitches(env) {
   return { homeToday: homeOnEngine(env), dealsFromEngine, dealSavesFromEngine, clientsVendorsFromEngine, dealToursFromEngine };
 }
 
+function paintWorkPage(rewriter, pathname, search, partnerSignIn) {
+  const items = partnerSignIn ? navigationItems.filter(item => !item.carrOnly) : navigationItems;
+  const fill = (selector, content, html = false) =>
+    rewriter.on(selector, { element: node => node.setInnerContent(content, { html }) });
+  fill('#appShell', appShellMarkup(pathname, search, items), true);
+  if (pathname === '/clients') {
+    fill('title', 'Clients · DoctorCRE');
+  } else if (new URLSearchParams(search).get('deal')) {
+    fill('title', 'Deal · DoctorCRE');
+  }
+}
+
 async function assetResponse(request, env, path, switches) {
   if (!env?.ASSETS?.fetch) return json({ error: "app_assets_unavailable" }, 503);
   const url = new URL(request.url);
+  const { pathname, search } = url;
   url.pathname = path;
   url.search = "";
   const response = await env.ASSETS.fetch(new Request(url, {
@@ -258,14 +272,17 @@ ${await response.text()}`;
   const { homeToday, dealsFromEngine, dealSavesFromEngine, clientsVendorsFromEngine, dealToursFromEngine } = switches ?? await pageSwitches(env);
   const tourPlanner = path === '/pipeline.html' && dealToursFromEngine;
   const partnerSignIn = engineSignIn(env);
-  const vendorTerritoryTiles = new URL(request.url).pathname === '/vendors'
+  const vendorTerritoryTiles = pathname === '/vendors'
     && (clientsVendorsFromEngine || partnerSignIn) && await switchedOn(env, 'vendor-territory-tiles');
-  if (!partnerSignIn && !homeToday && !dealsFromEngine && !dealSavesFromEngine && !clientsVendorsFromEngine && !tourPlanner) return asset;
+  const workPage = (path === '/pipeline.html' && pathname === '/deals')
+    || (path === '/business.html' && pathname === '/clients');
+  if (!workPage && !partnerSignIn && !homeToday && !dealsFromEngine && !dealSavesFromEngine && !clientsVendorsFromEngine && !tourPlanner) return asset;
   const date = dealSavesFromEngine && ['/pipeline.html', '/lease-anniversaries.html', '/workspace.html', '/inbox.html'].includes(path)
     ? await env.ENGINE_ROUTING.get('deal-cutover-date', { cacheTtl: 30 }).catch(() => null)
     : null;
-  return new HTMLRewriter().on('html', {
+  const rewriter = new HTMLRewriter().on('html', {
     element(node) {
+      if (workPage) node.setAttribute('data-first-paint', '');
       if (homeToday) node.setAttribute('data-home-today-from-engine', '');
       if (partnerSignIn) {
         node.setAttribute('data-updates-from-engine', '');
@@ -277,7 +294,9 @@ ${await response.text()}`;
       if (dealsFromEngine) node.setAttribute('data-deals-from-engine', '');
       if (dealSavesFromEngine) node.setAttribute('data-deals-saves-from-engine', /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '');
     },
-  }).transform(asset);
+  });
+  if (workPage) paintWorkPage(rewriter, pathname, search, partnerSignIn);
+  return rewriter.transform(asset);
 }
 
 async function carrResponse(request, env, documentRequest = false) {

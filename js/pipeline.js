@@ -1,3 +1,4 @@
+import { boardPlaceholderHtml, dealPlaceholderHtml, dealTabsHtml, requestedDealTab, workspaceTabs } from './ui-page-placeholders.generated.js';
 import { mountDealPlan, signingCaption } from './ui-deal-plan.generated.js';
 import { hasTourDrafts, legacyTourDraftScope, TOUR_DRAFT_KEYS } from './offline-tour-session.js';
 import { createDayStore } from '../tours/day-store.js';
@@ -21,7 +22,7 @@ import { foldEmailBody } from './ui-email-fold.generated.js';
 import { renderDealActivity, renderLatestActivity, showActivityFilter } from './ui-deal-activity.generated.js';
 import { dealInvoiceHtml, dealPeopleHtml } from './ui-deal-overview-side.generated.js';
 import { renderDealVendors } from './deal-vendors.js';
-import { openEngineClientWebsite, renderClientPortalLink, saveEngineClientWebsite } from './client-portal-link.js';
+import { openEngineClientWebsite, renderClientPortalLink } from './client-portal-link.js';
 import { clearPrivateTextDrafts, privateSession, privateTextDraft, sessionFetch } from './private-session.js';
 import { pageDocContext, selectDocRecord, setDocFilters, publishDocRead } from './doc-context.js';
 import { createCommandDock } from './command-dock.js';
@@ -458,12 +459,6 @@ function dealListHtml({ columns, parked, unplaced }) {
   return `<div class="deal-list"><div class="deal-list-head" aria-hidden="true"><span>Deal</span><span>Next step</span><span>Owner</span></div>${phases.join('')}</div>`;
 }
 
-const placeholderLines = '<span class="skeleton-line"></span><span class="skeleton-line short"></span>';
-function boardPlaceholderHtml() {
-  if (state.view === 'list') return `<div class="deal-list board-placeholder" aria-hidden="true">${`<div class="board-placeholder-row">${placeholderLines}</div>`.repeat(6)}</div>`;
-  return [3, 2, 2, 1, 1, 1, 1].map(cards => `<div class="kanban-column board-placeholder" aria-hidden="true"><h3><span class="skeleton-line short"></span></h3>${`<div class="board-placeholder-card">${placeholderLines}</div>`.repeat(cards)}</div>`).join('');
-}
-const dealPlaceholderHtml = `<p class="sr-only" role="status">Updating…</p><div class="deal-placeholder" aria-hidden="true">${`<section class="panel-section"><span class="skeleton-line short"></span><span class="skeleton-line"></span><span class="skeleton-line"></span>${placeholderLines}</section>`.repeat(2)}</div>`;
 // Until the first snapshot lands the board shows its shape; a failed or offline first read leaves it empty.
 function renderBoardPlaceholder() {
   const board = $('kanban');
@@ -471,7 +466,7 @@ function renderBoardPlaceholder() {
   const status = state.boardSync.status();
   const reading = status.online && ![HEALTH.FAILED, HEALTH.RENDER_FAILED].includes(status.board_health);
   board.setAttribute('aria-busy', String(reading));
-  board.innerHTML = reading ? boardPlaceholderHtml() : '';
+  board.innerHTML = reading ? boardPlaceholderHtml(state.view) : '';
 }
 
 let closeWorkflowTodo;
@@ -1553,18 +1548,7 @@ async function copyRequirementDraft() {
     form.elements.message.focus(); form.elements.message.select();
   }
 }
-export const workspaceTabs = [
-  {id:'overview', label:'Overview'},
-  {id:'plan', label:'Plan'},
-  {id:'activity', label:'Activity'},
-  {id:'tours', label:'Tours'},
-  {id:'documents', label:'Documents'},
-  {id:'client-portal', label:'Client portal'},
-];
-// Old links name tabs that were renamed or merged.
-const renamedTabs = {timeline:'activity', correspondence:'activity', 'client-view':'client-portal'};
-let workspaceTab = 'overview';
-let requestedClientPortal = false;
+let workspaceTab = 'overview', pendingWorkspaceTab = null;
 let boardScroll = 0;
 let timelineType = '';
 let activityFilter = 'all';
@@ -1620,8 +1604,9 @@ function placeFreshness(id) {
   } else $('panelBody').prepend(line, status);
 }
 function selectWorkspaceTab(id) {
+  pendingWorkspaceTab = null;
+  if ($(`tab-${id}`).hidden) id = 'overview';
   workspaceTab = id;
-  requestedClientPortal = false;
   for (const tab of workspaceTabs) {
     const selected = tab.id === id;
     $(`tab-${tab.id}`).setAttribute('aria-selected', String(selected));
@@ -2061,7 +2046,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
   const controlsAvailable = (state.deals.has(d.id) || (state.nextDealSaves && Number.isSafeInteger(d.seen))) && !ended;
   const canAddCriticalDate = detail.next_deal_saves === true && Number.isSafeInteger(d.seen);
   const phaseMove = !fromEngine && !ended ? autoHtml(d) : '';
-  const websiteSetup = !d.client_portal_url && (fromEngine ? detail.next_deal_saves && d.client_id : controlsAvailable)
+  const websiteSetup = !fromEngine && !d.client_portal_url && controlsAvailable
     ? clientPortalSetupHtml() : '';
   const stepsHtml = (tail = '') => `<section class="deal-opening-snapshot" aria-label="Deal snapshot">
       <div data-detail-read="step-overview">
@@ -2093,7 +2078,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
       <div class="deal-overview-side">
         <div data-detail-read="invoice">${dealInvoiceHtml(detail.invoice, dateCaption)}</div>
         <div data-detail-read="vendors">${dealPeopleHtml(d, detail.participants)}</div>
-        <div data-detail-read="client-portal">${websiteSetup}</div>${ownerHtml}${prospectHtml}${requirementEmailHtml(d)}
+        ${ownerHtml}${prospectHtml}${requirementEmailHtml(d)}
         <div class="deal-park-line" data-detail-read="parking" data-parked="${parked}" data-next-parking="${nextParking}" data-available="${controlsAvailable}">${controlsAvailable && !parked ? parkFormHtml(nextParking) : ''}</div>
       </div></div>` : `${stepsHtml(snapshotHtml)}
     <div data-detail-read="checklist"></div>
@@ -2255,20 +2240,6 @@ async function registerClientPortal(id, form) {
   const slug = String(form.get('slug')).trim().toLowerCase();
   const status = $('detailClientPortalStatus');
   status.textContent = 'Registering…';
-  if (state.panelDetail?.next_deal_saves) {
-    const input = $('clientPortalPassword');
-    const button = $('detailClientPortalForm').querySelector('button');
-    if (button.disabled) return;
-    button.disabled = true;
-    input.value = '';
-    const message = await saveEngineClientWebsite(id, slug, String(form.get('password')));
-    button.disabled = false;
-    if (state.panelDeal !== id) return;
-    if (status.isConnected) status.textContent = message || 'Website saved.';
-    if (!message) await refreshPanel({ changed: true });
-    else if (input.isConnected) input.focus();
-    return;
-  }
   const result = await runFollowUp(`client-portal:${id}`, {
     verb: 'register-client-portal', args: { deal: id, slug, password: String(form.get('password')) },
     summary: 'Client website',
@@ -2310,6 +2281,8 @@ async function readPanel(id) {
     pageDocContext?.finish(contextRead, detail);
     selectDocRecord('deal', id);
     updateDetailTimestamp();
+    $('tab-client-portal').hidden = !isEngineDealDetail(detail);
+    $('tab-plan').hidden = !detail.plan;
     if (!$('panelBody').querySelector('.deal-opening-snapshot') || wasEngineDetail !== isEngineDealDetail(detail) || savesChanged) paintPanel(detail);
     else {
       if ($('detailOwner') && document.activeElement !== $('detailOwner')) $('detailOwner').value = detail.deal.owner || '';
@@ -2323,8 +2296,6 @@ async function readPanel(id) {
         if (!current) continue;
         if (fresh.dataset.detailRead === 'checklist') { checklistPanel?.update(detail); continue; }
         if (fresh.dataset.detailRead === 'path' && current.querySelector('.deal-path-ask')) continue;
-        if (isEngineDealDetail(detail) && fresh.dataset.detailRead === 'client-portal'
-            && current.querySelector('form') && fresh.querySelector('form')) continue;
         if (['board-controls', 'add-critical-date'].includes(fresh.dataset.detailRead) && current.dataset.available === fresh.dataset.available) continue;
         if (fresh.dataset.detailRead === 'parking' && fresh.dataset.parked === 'false'
             && current.dataset.parked === 'false' && current.dataset.nextParking === fresh.dataset.nextParking
@@ -2380,7 +2351,8 @@ async function readPanel(id) {
         }
       }
       mountPanelClientCopy(detail);
-      renderPlan(detail);
+      if ($(`tab-${workspaceTab}`).hidden) selectWorkspaceTab('overview');
+      else renderPlan(detail);
       void dealToursPanel?.refresh();
       void dealDocumentsPanel?.refresh();
       loadSuggestionEmails(detail);
@@ -2571,11 +2543,7 @@ function paintPanel(detail) {
     confirmLeave() { return documentsMounted?.confirmLeave?.() ?? true; },
     dispose() { documentsDisposed = true; documentsMounted?.dispose(); },
   };
-  $('tab-client-portal').hidden = !fromEngine;
-  $('tab-plan').hidden = !detail.plan;
-  if (workspaceTab === 'plan' && !detail.plan) workspaceTab = 'overview';
-  selectWorkspaceTab(fromEngine && requestedClientPortal ? 'client-portal'
-    : !fromEngine && workspaceTab === 'client-portal' ? 'overview' : workspaceTab);
+  selectWorkspaceTab(pendingWorkspaceTab ?? workspaceTab);
   mountPanelActivityAttribution();
   void mountPanelEmailFollowups(detail.deal.id);
 }
@@ -2597,11 +2565,7 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   const scope = new URLSearchParams(location.search);
   const focusStep = scope.get('deal') === dealId && scope.get('focus') === 'next-step';
   state.panelStepId = focusStep ? scope.get('step') : null;
-  const toursLink = scope.get('deal') === dealId && (scope.has('property') || scope.get('tab') === 'tours');
-  const linkedTab = scope.get('deal') === dealId ? scope.get('tab') : null;
-  const renamedTab = renamedTabs[linkedTab] ?? linkedTab;
-  workspaceTab = toursLink ? 'tours' : ['plan', 'activity'].includes(renamedTab) ? renamedTab : 'overview';
-  requestedClientPortal = !toursLink && renamedTab === 'client-portal';
+  const linkedTab = scope.get('deal') === dealId ? requestedDealTab(scope) : 'overview';
   timelineType = '';
   activityFilter = 'all';
   activityNoteDraft = '';
@@ -2621,14 +2585,15 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   }
   state.panelReturnTo = trigger?.closest('.kanban-card')?.dataset.id || dealId;
   $('panelTitle').textContent = state.deals.get(dealId)?.name || 'Deal';
+  document.title = 'Deal · DoctorCRE';
   $('panelBody').innerHTML = dealPlaceholderHtml;
   $('workspaceFacts').replaceChildren();
   $('workspacePhaseMove').replaceChildren();
   delete $('workspacePhaseMove').dataset.receipt;
   $('workspaceSigning').replaceChildren();
-  $('workspaceTabs').innerHTML = workspaceTabs.map(tab => `<button class="workspace-tab" type="button" role="tab" id="tab-${tab.id}" aria-controls="workspace-${tab.id}" aria-selected="${tab.id === workspaceTab}" tabindex="${tab.id === workspaceTab ? 0 : -1}" data-workspace-tab="${tab.id}">${tab.label}</button>`).join('');
-  $('tab-client-portal').hidden = true;
-  $('tab-plan').hidden = true;
+  $('workspaceTabs').innerHTML = dealTabsHtml(linkedTab);
+  workspaceTab = $('workspaceTabs').querySelector('[aria-selected="true"]').dataset.workspaceTab;
+  pendingWorkspaceTab = linkedTab;
   dealPlan?.dispose(); dealPlan = null;
   $('main').hidden = true; panel.hidden = false;
   document.body.classList.add('workspace-open');
@@ -2691,6 +2656,7 @@ async function closeWorkspace({ fromHistory = false } = {}) {
   closeFiledDocumentText();
   $('recordPanel').hidden = true; $('main').hidden = false;
   document.body.classList.remove('workspace-open');
+  document.title = 'Deals · DoctorCRE';
   automaticPhase.setOpenDeal(null);
   state.panelDeal = null; state.panelStepId = null; state.panelDetail = null;
   pageScroller().scrollTo(0, history.state?.boardScroll ?? boardScroll);
@@ -3543,10 +3509,21 @@ async function boot() {
 
   addDealRequested = takeAddDealRequest();
   window.addEventListener('doctorcre-session-invalidated', () => { addDealRequested = false; }, { once: true });
+  try {
+    state.client = resolved.mode === 'live' ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
+  } catch {
+    const reload = document.createElement('button');
+    reload.type = 'button';
+    reload.className = 'btn';
+    reload.textContent = 'Reload page';
+    reload.onclick = () => location.reload();
+    document.querySelector('.app-first-loading').replaceChildren('The board is unavailable. ', reload);
+    document.documentElement.setAttribute('data-first-paint', '');
+    return;
+  }
   mountDock();
   wire();
   renderChips();
-  state.client = resolved.mode === 'live' ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
   mountNotificationBadge(state.client);
   itemSheet = mountDealItemSheet({document,today:() => state.boardFromEngine || isEngineDealDetail(state.panelDetail) ? businessDay() : todayIso(),read:readDealDetail,send:runFollowUp,pending:key => pendingCommand(commandState,key),refresh:() => {state.boardSync.requestRefresh('deal-item');refreshPanel();}});
   state.mode = state.client.mode;
@@ -3566,6 +3543,7 @@ async function boot() {
   $('listView').setAttribute('aria-pressed',String(state.view === 'list'));
   $('lostView').setAttribute('aria-pressed',String(state.view === 'lost'));
   $('closedView').setAttribute('aria-pressed',String(state.view === 'closed'));
+  document.documentElement.removeAttribute('data-first-paint');
   const linkedDeal = incomingScope.get('deal');
   const opening = linkedDeal && openWorkspace(linkedDeal);
   const board = loadBoard();

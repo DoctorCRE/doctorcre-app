@@ -51,7 +51,8 @@ test("body text and controls take their size from the pointer on every screen", 
         } else {
           await page.route("https://**", (route) => route.abort());
           await page.goto(server.origin + path);
-          await page.locator("main").first().waitFor();
+          if (name === "deal page") await page.getByRole("region", { name: "Deal snapshot" }).waitFor();
+          else await page.locator("main").first().waitFor();
         }
         await page.waitForLoadState("networkidle");
         const sizes = await page.evaluate(

@@ -3,10 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { createCallMode, CALL_MODE_URL } from '../js/call-mode.js';
-import { startFixture } from '../scripts/fixture-http.mjs';
-import { buildArtifact } from '../scripts/artifact.mjs';
-import { loadFixtureAssets } from '../scripts/fixture-assets.mjs';
-import { temporaryDirectory } from '../scripts/temp-directory.mjs';
+import { appAssetSnapshot } from '../scripts/fixture-app-assets.mjs';
+import { startWorkerFixture } from '../scripts/fixture-http.mjs';
 import { componentDocument, chromium, animationsSettled, settles } from './browser-harness.mjs';
 import { ownedFixtureServer as fixtureServer } from './fixture-probe.ts';
 import { handleDoctorcreRequest } from '../src/worker.js';
@@ -187,33 +185,21 @@ test('a pending recorder recheck coalesces presses and remains retryable after a
 });
 
 test('honest controls fit 320px, 390px and iPad in both motion settings with 44px touch targets', async t => {
-  const root=temporaryDirectory('honest-controls-snapshot-',t);
-  const {manifest}=await buildArtifact({root:process.cwd(),outDir:root});
-  const snapshot=await loadFixtureAssets({root:`${root}/site`,manifest:new Map(manifest.files.map(row=>['/'+row.path,row.path]))});
-  const routes=new Map();
-  for(const path of [...snapshot.keys(),'/deals','/doc-chats','/auth/session','/api/system-work/session']) {
-    const response=await handleDoctorcreRequest(new Request('https://example.test'+path),{
-      CARR:{fetch:async()=>new Response('signed in')},
-      ASSETS:{fetch:async request=>{
-        const entry=snapshot.get(new URL(request.url).pathname);
-        return entry?new Response(entry.body,{headers:{'content-type':entry.contentType}}):new Response('Missing fixture asset',{status:404});
-      }}
-    });
-    routes.set(path,{status:response.status,headers:Object.fromEntries(response.headers),contentType:response.headers.get('content-type')||'application/octet-stream',body:Buffer.from(await response.arrayBuffer())});
-  }
-  const server=await startFixture({routes});
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(),
+    env: { CARR: { fetch: async () => new Response('signed in') } },
+  });
   t.after(()=>server.close());
   const base=server.origin;
   const browser = await chromium.launch({ headless: true });
   try {
     for (const width of [320, 390, 820]) for (const reducedMotion of ['reduce', 'no-preference']) {
       const page = await browser.newPage({ viewport: { width, height: 1180 }, hasTouch: true, reducedMotion });
-      // Isolate these UI seams from unrelated backend boot and shell requests.
-      await page.route(/\/(pipeline|app)\.js$/, route => route.fulfill({ contentType: 'text/javascript', body: '' }));
       await page.route(/https:\/\/.*/, route => route.abort());
       let companionAvailable = false;
       await page.route('http://127.0.0.1:4682/**', route => route.fulfill({ status:companionAvailable ? 200 : 503, json:{state:'idle'} }));
       await page.goto(`${base}/deals?view=board`);
+      await page.getByRole('region', { name: 'App controls' }).waitFor();
       await page.locator('#selfAvatar').click();
       await page.keyboard.press('Tab');
       const accountFocus = await page.locator('#accountMenu :focus-visible').evaluate(el => {
@@ -227,6 +213,7 @@ test('honest controls fit 320px, 390px and iPad in both motion settings with 44p
       await page.locator('#conversationList').waitFor({ state: 'attached' });
 
       await page.goto(`${base}/deals`);
+      await page.getByRole('region', { name: 'App controls' }).waitFor();
       await page.locator('#selfAvatar').click();
       await page.locator('#callModeRetry:enabled').waitFor({ state:'visible' });
       assert.equal(await page.locator('#callModeButton').isVisible(), false);
@@ -369,7 +356,6 @@ test('held recording review keeps the next call available on desktop and phone i
     for (const width of [1280, 390]) for (const theme of ['light', 'dark']) {
       const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme: theme, reducedMotion: 'reduce' });
       await page.addInitScript(theme => localStorage.setItem('dealroom-theme', theme), theme);
-      await page.route(/\/(pipeline|app)\.js$/, route => route.fulfill({ contentType: 'text/javascript', body: '' }));
       let starts = 0;
       await page.route('http://127.0.0.1:4682/**', route => {
         if (route.request().url().endsWith('/api/start')) {
@@ -380,6 +366,7 @@ test('held recording review keeps the next call available on desktop and phone i
         return route.fulfill({ json: { state: 'held_review', session: 'synthetic-held-call' } });
       });
       await page.goto(`${server.origin}/deals`);
+      await page.getByRole('region', { name: 'App controls' }).waitFor();
       await page.evaluate(async () => {
         const { mountGlobalCallMode } = await import('/js/global-call-mode.js');
         const call = await mountGlobalCallMode(document);

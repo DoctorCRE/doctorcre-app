@@ -537,6 +537,38 @@ const signingPlan = {
   expected_signing_on: "2026-12-05",
   stale: null,
 };
+test("the Plan header uses the singular for one step", async (t) => {
+  const { page } = await openDeal(t, 1440, 900, [], [], {
+    plan: {
+      ...signingPlan,
+      rows: [
+        { id: "todo-example", kind: "todo", phase: "site_selection", label: "Confirm the shortlist", state: "undated" },
+        {
+          id: "step:example",
+          kind: "step",
+          phase: "site_selection",
+          label: "Call the broker",
+          state: "open",
+          owner: "joe",
+          from_on: "2026-11-24",
+          to_on: "2026-11-27",
+        },
+      ],
+    },
+  });
+  await page.getByRole("tab", { name: "Plan" }).click();
+  const plan = page.getByRole("tabpanel", { name: "Plan" });
+  await plan.getByText("Call the broker", { exact: true }).first().waitFor();
+  assert.equal(await plan.getByText("1 to-do · 1 step", { exact: true }).isVisible(), true);
+});
+
+test("Overview People omits website setup when the deal has no site", async (t) => {
+  const { page } = await openDeal(t, 1440, 900, [], [], { client_portal_url: null });
+  const overview = page.getByRole("tabpanel", { name: "Overview" });
+  await overview.getByRole("heading", { name: "People", exact: true }).waitFor();
+  assert.equal(await overview.getByText("Set up client website", { exact: true }).count(), 0);
+});
+
 const automaticMove = {
   source: "call_capture",
   automatic: true,

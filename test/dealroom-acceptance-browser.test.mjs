@@ -2436,92 +2436,6 @@ async function routeClientWebsiteWorker(page, env) {
     ? throughWorker(route) : route.continue());
 }
 
-test('switched-on Deals sets up a client website and opens it unlocked in a new tab', async t => {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 960 } });
-  t.after(() => page.close());
-  const deal = crypto.randomUUID();
-  const grant = crypto.randomUUID();
-  const website = 'https://share.doctorcre.com/example-website';
-  const password = 'synthetic-website-password';
-  const path = `/api/engine/deals/${deal}/client-website`;
-  const row = { id: deal, deal_id: deal, name: 'Example Website Deal', phase: 'research', seen: 1, owner: 'joe', client_id: crypto.randomUUID() };
-  const writes = [];
-  const passwordRequests = [];
-  page.on('request', request => {
-    if (request.postData()?.includes(password)) passwordRequests.push(new URL(request.url()).pathname);
-  });
-  let registered = false;
-  const env = {
-    CLIENT_WEBSITE_ORIGIN: new URL(website).origin,
-    ENGINE_ROUTING: { get: async key => ['deals-from-engine', 'deals-saves-from-engine'].includes(key) ? 'on' : null },
-    ENGINE: { fetch: async request => {
-      const pathname = new URL(request.url).pathname;
-      if (pathname === '/api/engine/deals') return Response.json({ schema_version: 'local-deals-board.v2', actor: 'joe', deals: [row] });
-      if (pathname === `/api/engine/deals/${deal}`) {
-        return Response.json({ ...row, email_follow_ups: [], client_portal_url: registered ? website : null });
-      }
-      assert.ok(request.headers.get('x-carr-csrf'));
-      const args = await request.json();
-      writes.push([pathname, args]);
-      if (pathname === path + '/open') return Response.json({ url: `${website}/?grant=${grant}` });
-      assert.equal(pathname, path);
-      if (args.slug === 'example-taken') return Response.json({ error: 'portal_slug_taken' }, { status: 409 });
-      registered = true;
-      return Response.json({ ok: true, deal_id: deal, client_portal_url: website, created: true });
-    } },
-    CARR: { fetch: async () => new Response(null, { status: 502 }) },
-  };
-  await page.request.post(`${origin}/api/test/seed`, { data: { namespace: 'engine-client-website', viewer: 'joe', reset: true } });
-  await routeClientWebsiteWorker(page, env);
-  await page.context().route(website + '/?*', async route => {
-    assert.equal(new URL(route.request().url()).searchParams.get('grant'), grant);
-    await route.fulfill({ body: '<h1>Example client website</h1>', contentType: 'text/html' });
-  });
-
-  await page.goto(`${origin}/deals?deal=${deal}&mode=live`);
-  const overview = page.getByRole('tabpanel', { name: 'Overview' });
-  await overview.getByText('Set up client website', { exact: true }).click();
-  const passwordInput = overview.getByLabel('Password', { exact: true });
-  const nameInput = overview.getByLabel('Website name', { exact: true });
-  const save = overview.getByRole('button', { name: 'Register website' });
-  await nameInput.fill('example-taken');
-  await passwordInput.fill(password);
-  await save.click();
-  await overview.getByText('That website name is already taken. Choose another name.', { exact: true }).waitFor();
-  assert.equal(await passwordInput.inputValue(), '');
-  await nameInput.fill('example-website');
-  await passwordInput.fill(password);
-  await save.click();
-
-  await overview.getByText('Set up client website', { exact: true }).waitFor({ state: 'detached' });
-  assert.equal(await overview.getByText(/Client website/).count(), 0, 'the Overview has no website link');
-  await page.getByRole('tab', { name: 'Client portal', exact: true }).click();
-  const portal = page.getByRole('tabpanel', { name: 'Client portal' });
-  const open = portal.getByRole('button', { name: /^Open as client/ });
-  await open.waitFor();
-  await portal.screenshot({ path: join(evidence, 'client-website-deal.png') });
-  const popupOpened = page.waitForEvent('popup');
-  await open.click();
-  const popup = await popupOpened;
-  await popup.getByRole('heading', { name: 'Example client website' }).waitFor();
-  assert.equal(await popup.evaluate(() => window.opener), null);
-  assert.equal(await popup.getByLabel('Password', { exact: true }).count(), 0);
-  assert.equal(await page.evaluate(async secret => {
-    const { dockEntries } = await import('/js/pipeline.js');
-    return [document.body.innerHTML, JSON.stringify([...dockEntries().values()]),
-      JSON.stringify(localStorage), JSON.stringify(sessionStorage)].some(value => value.includes(secret));
-  }, password), false);
-  assert.deepEqual(passwordRequests, [path, path]);
-  assert.deepEqual(writes.map(([url, { idempotency_key, ...body }]) => {
-    if (url === path) assert.match(idempotency_key, /^[\da-f-]{36}$/i);
-    return [url, body];
-  }), [
-    [path, { slug: 'example-taken', password }],
-    [path, { slug: 'example-website', password }],
-    [path + '/open', {}],
-  ]);
-});
-
 async function clientWebsitePage(t, { readsOn = true, savesOn = true, closed = false, linked = true, width = 1280, nextActions = [], fixtureOrigin = origin } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 960 } });
   t.after(() => page.close());
@@ -3666,21 +3580,13 @@ for (const width of [1440, 390]) {
 }
 
 for (const [width, savesOn] of [[1440, true], [390, true], [390, false]]) {
-  test(`closed deal website setup with Deals saves ${savesOn ? 'on' : 'off'} at ${width}px`, async t => {
+  test(`closed deal has no website setup with Deals saves ${savesOn ? 'on' : 'off'} at ${width}px`, async t => {
     const fixtureOrigin = await dealFixtureOrigin(t);
     const { page, deal } = await clientWebsitePage(t, { closed: true, savesOn, linked: false, width, fixtureOrigin });
     await page.goto(`${fixtureOrigin}/deals?deal=${deal}&mode=live`);
     const overview = page.getByRole('tabpanel', { name: 'Overview' });
     await overview.locator('[data-detail-read="path"]').waitFor();
-    const setup = overview.getByText('Set up client website', { exact: true });
-    if (savesOn) {
-      await setup.click();
-      await overview.getByLabel('Website name').waitFor();
-      await overview.getByLabel('Password').waitFor();
-      await overview.locator('.client-portal-register').screenshot({ path: join(evidence, `closed-website-setup-${width}.png`) });
-    } else {
-      assert.equal(await setup.count(), 0);
-    }
+    assert.equal(await overview.getByText('Set up client website', { exact: true }).count(), 0);
   });
 }
 
