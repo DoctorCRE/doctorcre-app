@@ -322,6 +322,33 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
           assert.deepEqual({ overflow, overlaps }, { overflow: 0, overlaps: 0 });
         });
       }
+      if (width === 1280 && height === 640 && !hasTouch) {
+        const addDeal = page.getByRole("button", { name: "Add deal", exact: true });
+        const addDealPosition = () =>
+          addDeal.evaluate(async (button) => {
+            await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+            const { x, y } = button.getBoundingClientRect();
+            return { x, y };
+          });
+        const positions = [];
+        for (const view of ["closed", "lost"]) {
+          await page.goto(`${server.origin}/deals?mode=live&view=${view}`);
+          const empty = page.getByText(`No ${view} deals.`, { exact: true });
+          await empty.waitFor();
+          assert.equal(await today.getAttribute("aria-expanded"), "true");
+          const direct = await addDealPosition();
+          await page.getByRole("button", { name: "List", exact: true }).click();
+          await list.locator(".deal-row").first().waitFor();
+          await page.getByRole("button", { name: new RegExp(`^${view} deals$`, "i") }).click();
+          await empty.waitFor();
+          positions.push({ view, direct, fromList: await addDealPosition() });
+        }
+        assert.deepEqual(
+          positions.map(({ view, fromList }) => ({ view, position: fromList })),
+          positions.map(({ view, direct }) => ({ view, position: direct })),
+          "Add deal stays in the same position when entering Closed or Lost from List",
+        );
+      }
     });
   }
 });
