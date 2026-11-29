@@ -4,7 +4,7 @@ import { createMcpRequests } from './mcp-requests.mjs';
 import { privateSession } from './private-session.js';
 import { mountAppLayout } from "./app-layout.js";
 import { TOUCH_LAYOUT } from "./touch-layout.js";
-import { mountPrefs } from "./shell.js";
+import { finishFirstPaint, mountPrefs } from "./shell.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountAutoRefresh } from "./auto-refresh.mjs";
 import { mountNavigation } from "./navigation.js";
@@ -134,7 +134,7 @@ async function mountHome(root) {
       return;
     }
   }
-  root.documentElement.removeAttribute("data-first-paint");
+  finishFirstPaint(root);
   if (boundary?.revoked) return;
   mountAppShell(root, location.pathname, initialSession);
   void import("./ui-inbox.generated.js").catch(() => {});

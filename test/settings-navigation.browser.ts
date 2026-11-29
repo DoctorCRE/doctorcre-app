@@ -105,17 +105,19 @@ test("Opening page settings work at desktop and phone widths", async (t) => {
   }
 });
 
-test("A fresh launch paints the saved page first even with a delayed session", async (t) => {
+test("A fresh launch waits for the session before opening a page or asking for sign-in", async (t) => {
   const server = await (await createQaServer()).start();
   t.after(() => server.close());
   const browser = await chromium.launch();
   t.after(() => browser.close());
 
-  for (const [width, name, destination] of [
-    [1440, "Deals", "/deals"],
-    [390, "Calendar", "/calendar"],
+  for (const [width, name, destination, status] of [
+    [1440, "Deals", "/deals", 200],
+    [390, "Calendar", "/calendar", 200],
+    [390, "Deals", "/deals", 401],
   ] as const) {
-    await t.test(`${width}px paints ${name} first`, async (t) => {
+    const outcome = status === 401 ? "shows sign-in when the session expires" : `paints ${name} first`;
+    await t.test(`${width}px ${outcome}`, async (t) => {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       t.after(async () => {
         await page.unrouteAll({ behavior: "ignoreErrors" });
@@ -123,7 +125,7 @@ test("A fresh launch paints the saved page first even with a delayed session", a
       });
       const origin = "https://app.doctorcre.com";
       const seeded = await page.request.post(`${server.origin}/api/test/seed`, {
-        data: { namespace: `settings-first-paint-${width}`, viewer: "joe", reset: true },
+        data: { namespace: `settings-first-paint-${width}-${status}`, viewer: "joe", reset: true },
       });
       assert.equal(seeded.ok(), true);
       const requested = Promise.withResolvers<void>();
@@ -133,6 +135,7 @@ test("A fresh launch paints the saved page first even with a delayed session", a
         if (url.pathname === "/auth/session") {
           requested.resolve();
           await releaseSession.promise;
+          if (status === 401) return route.fulfill({ status, json: { error: "not_authenticated" } });
           return route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic" } });
         }
         const response = await route.fetch({ url: `${server.origin}${url.pathname}${url.search}` });
@@ -153,9 +156,36 @@ test("A fresh launch paints the saved page first even with a delayed session", a
         releaseSession.resolve();
       }
 
-      await page.waitForURL(`${origin}${destination}`);
-      const current = page.getByRole("link", { name, exact: true }).and(page.locator('[aria-current="page"]'));
-      await current.waitFor();
+      if (status === 401) {
+        await page.waitForURL((url) => url.pathname === "/public-shell/session-ended.html");
+        await page.getByRole("link", { name: "Sign in again" }).waitFor();
+      } else {
+        await page.waitForURL(`${origin}${destination}`);
+        const current = page.getByRole("link", { name, exact: true }).and(page.locator('[aria-current="page"]'));
+        await current.waitFor();
+      }
+      assert.equal(await page.locator(".app-first-loading").count(), 0);
+    });
+  }
+});
+
+test("The startup loading status leaves the DOM after the page mounts", async (t) => {
+  const server = await (await createQaServer()).start();
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  for (const path of ["/", "/deals", "/clients", "/vendors"]) {
+    await t.test(path, async (t) => {
+      const page = await browser.newPage();
+      t.after(() => page.close());
+      const seeded = await page.request.post(`${server.origin}/api/test/seed`, {
+        data: { namespace: `first-paint-${path.slice(1) || "home"}`, viewer: "joe", reset: true },
+      });
+      assert.equal(seeded.ok(), true);
+      await page.goto(`${server.origin}${path}`);
+      await page.getByRole("region", { name: "App controls" }).waitFor();
+      assert.equal(await page.locator(".app-first-loading").count(), 0, "startup status is still in the DOM");
     });
   }
 });

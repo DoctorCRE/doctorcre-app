@@ -38,7 +38,7 @@ import {
   tilesFrom, tilesRequestUrl, validListPayload, validRecordPayload, vendorRelationship, viewHref,
 } from "./workspace-business-model.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
-import { mountNotificationBadge } from "./shell.js";
+import { finishFirstPaint, mountNotificationBadge } from "./shell.js";
 import { pageScroller } from "./touch-layout.js";
 import { activityCopy, activityRequest, activityState } from "./record-activity-model.js";
 
@@ -1926,7 +1926,7 @@ function start() {
   }, { once: true });
   window.history.replaceState({ ...(window.history.state || {}), scrollY: 0 }, "", currentHref());
   applyLocation({ reason: "initial" });
-  document.documentElement.removeAttribute("data-first-paint");
+  finishFirstPaint(document);
   // The unread badge is chrome, not content: it loads the dealroom client, so
   // it waits until the browser is idle after the first rows have painted.
   // eslint-disable-next-line no-restricted-syntax -- Schedules the unread badge once after initial paint, using requestIdleCallback with a 4-second timeout or a 1500ms fallback.

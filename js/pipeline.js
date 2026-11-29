@@ -35,7 +35,7 @@ import { createLiveClient, dealTypeLabel } from './live-client.js';
 import { emailSubject, emailPlaceholderText, loadEvidence, renderEvidence } from './correspondence.js';
 import { dealToursFromEngine, dealsSaveToEngine, deploymentIdentity, resolveDealroomBoot } from './boot-mode.js';
 import { ACTOR_LABEL, authorLabel } from './client.js';
-import { mountNotificationBadge, mountPrefs } from './shell.js';
+import { finishFirstPaint, mountNotificationBadge, mountPrefs } from './shell.js';
 import { formatCalendarDate } from './visual-system.js';
 import { BUSINESS_TIME_ZONE, businessDay } from './business-date.js';
 import {
@@ -3543,7 +3543,7 @@ async function boot() {
   $('listView').setAttribute('aria-pressed',String(state.view === 'list'));
   $('lostView').setAttribute('aria-pressed',String(state.view === 'lost'));
   $('closedView').setAttribute('aria-pressed',String(state.view === 'closed'));
-  document.documentElement.removeAttribute('data-first-paint');
+  finishFirstPaint(document);
   const linkedDeal = incomingScope.get('deal');
   const opening = linkedDeal && openWorkspace(linkedDeal);
   const board = loadBoard();

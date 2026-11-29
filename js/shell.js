@@ -4,6 +4,11 @@ import { DEFAULT_PREFERENCES, preferenceAttributes, resolvePreferences } from ".
 import { updatesFromEngine } from "./boot-mode.js";
 import { mountAutoRefresh } from "./auto-refresh.mjs";
 
+export function finishFirstPaint(root) {
+  root.querySelector(".app-first-loading")?.remove();
+  root.documentElement.removeAttribute("data-first-paint");
+}
+
 export const PREFERENCES_KEY = "doctorcre.visual-preferences";
 const LEGACY_PREFERENCE_KEYS = Object.freeze(["doctorcre.presentation.v1"]);
 
