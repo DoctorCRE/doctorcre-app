@@ -364,11 +364,15 @@
 .deal-file-drop strong { max-width:100%; overflow-wrap:anywhere; font-weight:var(--font-weight-strong); }
 .deal-file-drop small { color:var(--fg-muted); }
 .deal-next-step-fields { display:grid; align-items:start; gap:var(--space-2); }
+.deal-date-input { grid-column: 1 / -1; display: grid; gap: var(--space-1); min-width: 0; margin: 0; padding: 0; border: 0; }
+.deal-date-input > [role="group"] { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.deal-date-input > label { display: grid; gap: var(--space-1); }
 .deal-update-form button { min-height: var(--touch); justify-self:start; }
 .deal-update-form [role="status"]:empty { display:none; }
 @media (min-width:720px) {
   .deal-next-step-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .deal-next-step-fields > label { grid-row:1; }
+  .deal-suggestion-actions .deal-next-step-fields:has(> .deal-date-input) { grid-template-columns: minmax(0, 1fr); }
   #detailUpdateDateHint { grid-column:2; }
 }
 .deal-snapshot-facts { display:flex; flex-wrap:wrap; gap:var(--space-3) var(--space-6); margin:0 0 var(--space-4); }

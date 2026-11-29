@@ -92,8 +92,14 @@ async function openDeal(
   });
   t.after(() => server.close());
   const browser = await chromium.launch();
-  t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height } });
+  t.after(async () => {
+    try {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    } finally {
+      await browser.close();
+    }
+  });
   await page.clock.setFixedTime(new Date("2026-11-25T17:00:00Z"));
   const writes: [string, unknown][] = [];
   const { thread = [], ...facts } = extra;

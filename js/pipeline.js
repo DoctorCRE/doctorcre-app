@@ -20,7 +20,7 @@ import { showToast } from './toast.js';
 import { submitOnEnter } from './ui-keyboard-input.generated.js';
 import { foldEmailBody } from './ui-email-fold.generated.js';
 import { renderDealActivity, renderLatestActivity, showActivityFilter } from './ui-deal-activity.generated.js';
-import { dealInvoiceHtml, dealPeopleHtml } from './ui-deal-overview-side.generated.js';
+import { dealInvoiceHtml, dealPeopleHtml, mountDealDate } from './ui-deal-overview-side.generated.js';
 import { renderDealVendors } from './deal-vendors.js';
 import { openEngineClientWebsite, renderClientPortalLink } from './client-portal-link.js';
 import { clearPrivateTextDrafts, privateSession, privateTextDraft, sessionFetch } from './private-session.js';
@@ -1460,8 +1460,24 @@ function editableStepDate(reviewed) {
   const date = reviewed.next_date || '';
   return reviewed.currentStep !== undefined && date < businessDay() ? '' : date;
 }
-function updateStepChanged(draft) {
-  return draft.step.trim() !== noteText(draft.reviewed.next_step).trim() || draft.date !== editableStepDate(draft.reviewed);
+const dealDateInputs = new WeakMap();
+function enhanceDealDate(input, label, changed) {
+  if (!input || dealDateInputs.has(input)) return;
+  const editor = mountDealDate(input, label, changed);
+  dealDateInputs.set(editor.field, editor);
+}
+function setDealDate(input, value) {
+  const editor = dealDateInputs.get(input);
+  if (editor) editor.setValue(value);
+  else input.value = value;
+}
+function resolvedDealDate(input) {
+  const editor = dealDateInputs.get(input);
+  return editor ? editor.day : input.value || null;
+}
+
+function updateStepChanged(draft, day) {
+  return draft.step.trim() !== noteText(draft.reviewed.next_step).trim() || day === undefined || (day ?? '') !== editableStepDate(draft.reviewed);
 }
 function syncUpdateForm() {
   const form = $('detailUpdateForm');
@@ -1479,15 +1495,16 @@ function syncUpdateForm() {
   form.elements.text.value = pending ? pending.request.text : updateDraft.text;
   form.elements.text.disabled = Boolean(pending) || updateDraft.noteSaved || !state.selfActor;
   form.elements.step.value = updateDraft.step;
-  form.elements.date.value = updateDraft.date;
+  if (form.elements.date.value !== updateDraft.date) setDealDate(form.elements.date, updateDraft.date);
   const canSaveStepOnly = updateDraft.reviewed.currentStep !== undefined;
-  const changed = updateStepChanged(updateDraft);
+  const changed = updateStepChanged(updateDraft, resolvedDealDate(form.elements.date));
   const overdue = !isClosedDeal(state.panelDetail.deal)
     && Boolean(updateDraft.reviewed.next_date && updateDraft.reviewed.next_date < (canSaveStepOnly ? businessDay() : todayIso()));
   $('detailUpdateDateHint').hidden = !overdue;
   if (overdue) form.elements.date.setAttribute('aria-describedby', 'detailUpdateDateHint');
   else form.elements.date.removeAttribute('aria-describedby');
   form.elements.step.disabled = form.elements.date.disabled = Boolean(pending || pendingStep) || !state.selfActor;
+  dealDateInputs.get(form.elements.date)?.setDisabled(form.elements.date.disabled);
   const button = form.querySelector('button[type="submit"]');
   button.disabled = pending?.status === 'pending' || pendingStep?.status === 'pending' || !state.selfActor;
   const noteOnly = updateDraft.text.trim() && !changed && !updateDraft.noteSaved;
@@ -1511,11 +1528,16 @@ function readDealDetail(id, signal) {
   return readWithDeadline(current => state.client.getDeal(id, { signal: current }), { signal })
     .then(detail => validateDetail(detail, id));
 }
-function validateUpdateStep(draft, form) {
+function validateUpdateStep(draft, form, day) {
   $('detailNextStepEditor').open = true;
   if (!draft.step.trim()) { $('detailUpdateStatus').textContent = 'Enter a next step'; form.elements.step.focus(); return false; }
-  if (draft.date && draft.date < (draft.reviewed.currentStep !== undefined ? businessDay() : todayIso())) {
-    $('detailUpdateStatus').textContent = draft.date === draft.reviewed.next_date
+  if (day === undefined) {
+    $('detailUpdateStatus').textContent = form.elements.date.validationMessage;
+    form.elements.date.focus();
+    return false;
+  }
+  if (day && day < (draft.reviewed.currentStep !== undefined ? businessDay() : todayIso())) {
+    $('detailUpdateStatus').textContent = day === draft.reviewed.next_date
       ? 'Current next date is overdue. Enter a new date today or later.'
       : 'Next date must be today or later';
     form.elements.date.focus(); return false;
@@ -1531,7 +1553,8 @@ async function saveUpdate(id) {
   const draft = updateDraft;
   const actor = state.selfActor;
   const step = draft.step.trim();
-  const changed = updateStepChanged(draft);
+  const day = resolvedDealDate(form.elements.date);
+  const changed = updateStepChanged(draft, day);
   const stepOnly = draft.reviewed.currentStep !== undefined && changed;
   if (!pending && !text && !draft.noteSaved && !stepOnly) {
     $('detailUpdateStatus').textContent = draft.reviewed.currentStep !== undefined
@@ -1540,7 +1563,7 @@ async function saveUpdate(id) {
   }
   if (changed && draft.conflict) { form.querySelector('[data-review-update-step]').focus(); return; }
   const pendingStep = pendingCommand(commandState, nextStepKey(id));
-  if (changed && !pendingStep && !validateUpdateStep(draft, form)) return;
+  if (changed && !pendingStep && !validateUpdateStep(draft, form, day)) return;
   if (draft.sending) return;
   if (!draft.stepStarted && pendingCommand(commandState, nextStepKey(id))) { $('detailUpdateStatus').textContent = 'Resolve the pending next step before adding an update.'; return; }
   draft.sending = true;
@@ -1560,9 +1583,9 @@ async function saveUpdate(id) {
       updateTextDraft(id).write('');
     }
     if (changed) {
-      if (!pendingStep && !validateUpdateStep(draft, form)) return;
+      if (!pendingStep && !validateUpdateStep(draft, form, day)) return;
       draft.stepStarted = true;
-      const result = await runFollowUp(nextStepKey(id), {verb:'set-next-step', args:{deal:id,text:step,next_date:draft.date || null}, reviewed:draft.reviewed, summary:'Next step'});
+      const result = await runFollowUp(nextStepKey(id), {verb:'set-next-step', args:{deal:id,text:step,next_date:day}, reviewed:draft.reviewed, summary:'Next step'});
       if (result?.status !== 'ok') {
         draft.conflict = result?.status === 'conflict';
         draft.message = `${draft.noteSaved ? 'Update added; next step not saved. ' : ''}${result?.hint || result?.message || 'Review the current next step and retry.'}`;
@@ -1944,7 +1967,11 @@ function setSuggestionEdit(form, editing, focus = true) {
   fields.hidden = !editing;
   form.querySelector('[data-edit-suggestion]').hidden = editing;
   form.querySelector('[data-cancel-edit]').hidden = !editing;
-  if (!editing) for (const input of fields.querySelectorAll('input')) input.value = input.defaultValue;
+  if (editing) enhanceDealDate(form.elements.due_on, 'Due date');
+  else {
+    form.elements.what.value = form.elements.what.defaultValue;
+    setDealDate(form.elements.due_on, form.elements.due_on.defaultValue);
+  }
   if (focus) (editing ? form.elements.what : form.querySelector('[data-edit-suggestion]')).focus();
 }
 function suggestionEmailSlot(fallback, id) {
@@ -2303,6 +2330,8 @@ function criticalDateFormHtml() {
 
 async function addCriticalDate(deal, form, values) {
   if (!state.panelDetail?.next_deal_saves) return;
+  const dueOn = resolvedDealDate(form.elements.due_on);
+  if (!dueOn) { form.elements.due_on.reportValidity(); return; }
   const source = String(values.get('source')).trim();
   const status = form.querySelector('[role="status"]');
   if (!source) {
@@ -2316,7 +2345,7 @@ async function addCriticalDate(deal, form, values) {
   try {
     const result = await runFollowUp(`add-critical-date:${deal}`, {
       verb: 'add-critical-date',
-      args: { deal, kind: values.get('kind'), due_on: values.get('due_on'), source, note: note || undefined },
+      args: { deal, kind: values.get('kind'), due_on: dueOn, source, note: note || undefined },
       summary: 'Add critical date',
     });
     if (result?.status !== 'ok') {
@@ -2325,6 +2354,7 @@ async function addCriticalDate(deal, form, values) {
     }
     if (!form.isConnected) return;
     form.reset();
+    setDealDate(form.elements.due_on, '');
     status.textContent = '';
     form.closest('[popover]').hidePopover();
     showToast('Critical date added');
@@ -2413,16 +2443,17 @@ async function readPanel(id) {
           const activityScroll = current.querySelector('.activity-list')?.scrollTop ?? null;
           const openTodos = new Set([...current.querySelectorAll('[data-todo] > details[open]')].map(n => n.parentElement.dataset.todo));
           if (fresh.dataset.detailRead === 'suggested') {
-            for (const input of current.querySelectorAll('[data-suggestion-decision] input')) {
-              const replacement = fresh.querySelector(`[data-detail-focus="${CSS.escape(input.dataset.detailFocus)}"]`);
-              if (replacement && replacement.defaultValue === input.defaultValue) replacement.value = input.value;
-            }
             for (const edit of current.querySelectorAll('[data-suggestion-decision] [data-suggestion-edit]:not([hidden])'))
               setSuggestionEdit(fresh.querySelector(`[data-suggestion-decision="${CSS.escape(edit.closest('form').dataset.suggestionDecision)}"]`), true, false);
+            for (const input of current.querySelectorAll('[data-suggestion-decision] input[data-detail-focus]')) {
+              const replacement = fresh.querySelector(`[data-detail-focus="${CSS.escape(input.dataset.detailFocus)}"]`);
+              if (replacement && replacement.defaultValue === input.defaultValue) setDealDate(replacement, input.value);
+            }
           }
           if (fresh.dataset.detailRead === 'updates') disposeActivityAttribution();
           if (fresh.dataset.detailRead === 'activity') disposeActivityPane();
           current.replaceWith(fresh);
+          if (fresh.dataset.detailRead === 'add-critical-date') enhanceDealDate($('detailAddDateForm')?.elements.due_on, 'Date');
           if (fresh.dataset.detailRead === 'updates') mountPanelActivityAttribution();
           if (fresh.dataset.detailRead === 'activity') mountActivityPane(detail);
           fresh.scrollLeft = oldScroll;
@@ -2507,6 +2538,13 @@ function paintPanel(detail) {
   const engineMode = privateSession()?.engineSignIn;
   disposePanelCallReview();
   $('panelBody').innerHTML = workspaceHtml(detail, engineMode);
+  const updateForm = $('detailUpdateForm');
+  enhanceDealDate(updateForm?.elements.date, 'Next date', raw => {
+    if (!updateDraft) return;
+    updateDraft.date = raw;
+    syncUpdateForm();
+  });
+  enhanceDealDate($('detailAddDateForm')?.elements.due_on, 'Date');
   mountPanelClientCopy(detail);
   mountChecklist(detail);
   loadSuggestionEmails(detail);
@@ -3426,7 +3464,7 @@ function wire() {
       requirementDrafts.set(state.panelDeal, draft);
     }
     if (['activityNote', 'overviewNote'].includes(e.target.id)) activityNoteDraft = e.target.value;
-    if (e.target.closest('#detailUpdateForm') && updateDraft && ['text','step','date'].includes(e.target.name)) {
+    if (e.target.closest('#detailUpdateForm') && updateDraft && ['text','step'].includes(e.target.name)) {
       updateDraft[e.target.name] = e.target.value;
       if (e.target.name === 'text') updateTextDraft(updateDraft.id).write(updateDraft.text);
       syncUpdateForm();
@@ -3464,7 +3502,9 @@ function wire() {
           setSuggestionEdit(e.target, true);
           return;
         }
-        edits = { what, due_on: form.get('due_on') || null };
+        const dueOn = resolvedDealDate(e.target.elements.due_on);
+        if (dueOn === undefined) { e.target.elements.due_on.reportValidity(); return; }
+        edits = { what, due_on: dueOn };
       }
       await runFollowUp(`deal-email:${id}:${proposal}`, {
         verb:'decide-engine-deal-email',

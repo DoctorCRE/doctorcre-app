@@ -7,8 +7,15 @@ import { ownedFixtureServer as fixtureServer } from './fixture-probe.ts';
 for (const width of [390, 1440]) for (const theme of ['light', 'dark']) {
   test(`Deal Room forms preserve fields and recovery at ${width}px in ${theme}`, async t => {
     const server = await fixtureServer(); t.after(() => server.close());
-    const browser = await chromium.launch(); t.after(() => browser.close());
+    const browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme: theme });
+    t.after(async () => {
+      try {
+        await page.unrouteAll({ behavior: 'wait' });
+      } finally {
+        await browser.close();
+      }
+    });
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     const source = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
     await page.route('**/js/app.js', route => route.fulfill({ contentType: 'text/javascript', body: source + `
@@ -63,20 +70,28 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) {
       app.nextStepForm(deal.id);
     });
     await page.locator('#stepText').fill('Synthetic recovery step');
-    await page.locator('#stepDate').fill('2026-11-04');
+    const quickDates = page.getByRole('group', { name: 'Quick dates' });
+    assert.equal(await quickDates.count(), 1);
+    await page.locator('#stepDate').fill('Nov 4, 2026');
+    assert.equal(await page.getByText('Wednesday, November 4, 2026', { exact: true }).isVisible(), true);
     await page.locator('#dialogSubmit').click();
     await page.waitForFunction(() => document.querySelector('#stepText').disabled);
     assert.equal(await page.locator('#dialogSubmit').textContent(), 'Check outcome');
+    assert.equal(await quickDates.getByRole('button', { name: 'Tomorrow' }).isDisabled(), true);
     await page.keyboard.press('Escape');
     await page.evaluate(() => window.formsApp.nextStepForm(window.formDeal.id));
     assert.equal(await page.locator('#stepText').inputValue(), 'Synthetic recovery step');
     assert.equal(await page.locator('#stepText').isDisabled(), true);
+    assert.equal(await page.locator('#stepDate').inputValue(), '2026-11-04');
+    assert.equal(await quickDates.getByRole('button', { name: 'Tomorrow' }).isDisabled(), true);
     await page.locator('#dialogSubmit').click();
     await page.waitForFunction(() => !document.querySelector('#stepText').disabled);
     assert.equal(await page.locator('#formDialog').isVisible(), true);
     assert.match(await page.locator('#formError').textContent(), /Synthetic refusal/);
     const requests = await page.evaluate(() => window.formRequests);
     assert.deepEqual(requests[1], requests[0]);
+    assert.equal(requests[0].next_date, '2026-11-04');
+    assert.equal(await quickDates.getByRole('button', { name: 'Tomorrow' }).isEnabled(), true);
     await page.locator('#stepText').fill('Synthetic corrected step');
     await page.locator('#dialogSubmit').click();
     await page.locator('#formDialog').waitFor({ state: 'hidden' });

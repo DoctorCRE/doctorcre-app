@@ -39,19 +39,6 @@ async function openDeal(
     secondEmail = false,
   }: { holdEmail?: boolean; workflowWith?: "filing" | "email" | "open"; secondEmail?: boolean } = {},
 ) {
-  const server = await startWorkerFixture({
-    assets: await appAssetSnapshot(),
-    env: { CARR: { fetch: async () => Response.json(session) }, ENGINE_ROUTING: { get: async () => "on" } },
-  });
-  t.after(() => server.close());
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport });
-  await page.addInitScript(
-    (theme) => localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme })),
-    theme,
-  );
-  await page.clock.setFixedTime(new Date("2026-11-25T17:00:00Z"));
   const writes: [string, unknown][] = [];
   const emailReads: string[] = [];
   let releaseEmail = () => {};
@@ -168,6 +155,16 @@ async function openDeal(
             status: decision.decision === "accept" ? "accepted" : "dismissed",
           });
         }
+        if (request.method === "POST" && path === "/api/engine/next-steps") {
+          const { idempotency_key: _key, ...step } = await request.json();
+          writes.push([path, step]);
+          return Response.json({ next_step_id: stepId, change_id: 6 });
+        }
+        if (request.method === "POST" && path === `/api/engine/deals/${dealId}/critical-dates`) {
+          const { idempotency_key: _key, ...date } = await request.json();
+          writes.push([path, date]);
+          return Response.json({ critical_date_id: stepId, status: "open" });
+        }
         if (request.method === "POST" && path === `/api/engine/next-steps/${stepId}/end`) {
           const { idempotency_key: _key, ...end } = await request.json();
           writes.push([path, end]);
@@ -202,6 +199,26 @@ async function openDeal(
       },
     },
   };
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(),
+    env: { CARR: { fetch: async () => Response.json(session) }, ENGINE_ROUTING: { get: async () => "on" } },
+  });
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport });
+  t.after(async () => {
+    releaseEmail();
+    try {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    } finally {
+      await browser.close();
+    }
+  });
+  await page.addInitScript(
+    (theme) => localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme })),
+    theme,
+  );
+  await page.clock.setFixedTime(new Date("2026-11-25T17:00:00Z"));
   await page.route(/\/(mcp|api\/engine\/.*)$/, async (route) => {
     const request = route.request();
     const posted = request.postData();
@@ -275,7 +292,10 @@ test("Edit changes a suggestion's wording and date before Accept, and the circle
   assert.equal(await suggestion.getByLabel("Next step").isVisible(), false, "wording shows only after Edit");
   await suggestion.getByRole("button", { name: "Edit" }).click();
   await suggestion.getByLabel("Next step").fill("Ask the landlord about a March rent start");
-  await suggestion.getByLabel("Due date").fill("2026-11-30");
+  const quickDates = suggestion.getByRole("group", { name: "Quick dates" });
+  assert.equal(await quickDates.count(), 1);
+  await quickDates.getByRole("button", { name: "Next Monday" }).click();
+  await suggestion.getByText("Monday, November 30, 2026", { exact: true }).waitFor();
   await suggestion.getByRole("button", { name: "Accept" }).click();
   await suggestion.waitFor({ state: "detached" });
   await tile.getByRole("listitem", { name: "File Morgan's email" }).getByRole("button", { name: "Dismiss" }).click();
@@ -319,7 +339,11 @@ for (const [width, height] of [
       "wording not cut",
     );
     assert.deepEqual(await titleBox(), before, "the title stays put");
-    assert.deepEqual(await suggestion.getByRole("button").allTextContents(), ["Accept", "Cancel", "Dismiss"]);
+    assert.deepEqual(await suggestion.locator(".deal-suggestion-buttons").getByRole("button").allTextContents(), [
+      "Accept",
+      "Cancel",
+      "Dismiss",
+    ]);
     await wording.fill("Something else");
     await suggestion.getByRole("button", { name: "Cancel" }).click();
     assert.equal(await wording.isVisible(), false, "Cancel closes the editor");
@@ -459,4 +483,48 @@ test("separate email decisions with matching step wording keep their sources and
   assert.equal(await morgan.count(), 1);
   assert.equal(await suggested.getByRole("listitem", { name: workflow.what }).count(), 0);
   assert.deepEqual(writes, [[`/api/engine/proposals/${secondSuggestionId}/decision`, { decision: "dismiss" }]]);
+});
+
+test("typed dates preview the same Central day before a next step or critical date saves", async (t) => {
+  const { page, tile, writes } = await openDeal(t, { width: 390, height: 844 }, "light");
+  await tile.getByText("Add step", { exact: true }).click();
+  const step = tile.locator("form#detailUpdateForm");
+  await step.getByLabel("Your next step").fill("Ask for the example lease");
+  assert.equal(await step.getByRole("group", { name: "Quick dates" }).count(), 1);
+  const nextDate = step.getByLabel("Next date");
+  await nextDate.fill("mon");
+  await step.getByText("Choose or type a specific date.", { exact: true }).waitFor();
+  await step.getByRole("button", { name: "Save next step" }).click();
+  assert.deepEqual(writes, []);
+  await nextDate.fill("dec 4");
+  await step.getByText("Friday, December 4, 2026", { exact: true }).waitFor();
+  const stepSaved = page.waitForResponse((response) => response.url().endsWith("/mcp") && writes.length === 1);
+  await step.getByRole("button", { name: "Save next step" }).click();
+  await stepSaved;
+
+  await page.getByRole("button", { name: "+ Add date", exact: true }).click();
+  const critical = page.getByRole("dialog", { name: "Add critical date" });
+  await critical.getByLabel("Kind").selectOption("lease_end");
+  await critical.getByLabel("Date", { exact: true }).fill("dec 4");
+  await critical.getByText("Friday, December 4, 2026", { exact: true }).waitFor();
+  await critical.getByLabel("Where did this date come from?").fill("Example lease");
+  await critical.getByRole("button", { name: "Save critical date" }).click();
+  await critical.waitFor({ state: "hidden" });
+
+  assert.deepEqual(writes, [
+    [
+      "/api/engine/next-steps",
+      {
+        deal_id: dealId,
+        what: "Ask for the example lease",
+        due_on: "2026-12-04",
+        replaces: "current",
+        seen_current_step: null,
+      },
+    ],
+    [
+      `/api/engine/deals/${dealId}/critical-dates`,
+      { kind: "lease_end", due_on: "2026-12-04", source: "Example lease" },
+    ],
+  ]);
 });
