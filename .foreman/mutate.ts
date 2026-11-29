@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -97,15 +97,6 @@ async function mutate(samples: string[], cwd: string) {
   }
 }
 
-function processExited(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "ESRCH";
-  }
-}
-
 async function run(samples: string[]) {
   if (!samples.some(Boolean)) return;
   const checkout = realpathSync(process.cwd());
@@ -113,38 +104,17 @@ async function run(samples: string[]) {
   if (temp === checkout || temp.startsWith(`${checkout}${sep}`)) {
     throw Error("Mutation tests need a temporary directory outside the checkout");
   }
-  const git = (args: string[]) => exec("git", args, { cwd: checkout });
-  await git(["worktree", "prune"]);
-  // Git keeps registrations whose directories survived an interrupted run.
-  const { stdout } = await git(["worktree", "list", "--porcelain", "-z"]);
-  for (const entry of stdout.split("\0")) {
-    if (!entry.startsWith("worktree ")) continue;
-    const path = entry.slice("worktree ".length);
-    if (path === checkout || dirname(path) !== temp) continue;
-    const owner = /^foreman-mutation-([1-9]\d*)-[A-Za-z0-9]{6}$/u.exec(basename(path))?.[1];
-    if (!owner || !existsSync(path) || !processExited(Number(owner))) continue;
-    try {
-      await git(["worktree", "remove", "--force", path]);
-    } catch (error) {
-      if (existsSync(path)) throw error;
-    }
-  }
-
-  using copy = mkdtempDisposableSync(join(temp, `foreman-mutation-${process.pid}-`));
-  await git(["worktree", "add", "--detach", "--no-checkout", copy.path, "HEAD"]);
-  try {
-    // Seed the index without restoring files the candidate deleted.
-    await exec("git", ["read-tree", "HEAD"], { cwd: copy.path });
-    cpSync(checkout, copy.path, {
-      recursive: true,
-      verbatimSymlinks: true,
-      mode: constants.COPYFILE_FICLONE,
-      filter: (path) => path !== join(checkout, ".git"),
-    });
-    await mutate(samples, copy.path);
-  } finally {
-    await git(["worktree", "remove", "--force", copy.path]);
-  }
+  using copy = mkdtempDisposableSync(join(temp, "foreman-mutation-"));
+  await exec("git", ["clone", "--quiet", "--shared", "--no-checkout", checkout, copy.path]);
+  // Seed the index without restoring files the candidate deleted.
+  await exec("git", ["read-tree", "HEAD"], { cwd: copy.path });
+  cpSync(checkout, copy.path, {
+    recursive: true,
+    verbatimSymlinks: true,
+    mode: constants.COPYFILE_FICLONE,
+    filter: (path) => path !== join(checkout, ".git"),
+  });
+  await mutate(samples, copy.path);
 }
 
 try {

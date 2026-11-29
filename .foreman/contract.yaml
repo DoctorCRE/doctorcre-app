@@ -20,7 +20,7 @@ verify_skill: .claude/skills/verify-doctorcre-app/SKILL.md
 # Foreman pins this YAML at admission. Blob IDs keep the commands on the reviewed code.
 mutation:
   command: >-
-    adapter=$(git --no-replace-objects cat-file blob dd7874554e96ee0da35ad648669cc95aa03e91b6) || exit 126;
+    adapter=$(git --no-replace-objects cat-file blob bc145413298a19898c1c942bb4620a6e6fc91039) || exit 126;
     exec node --input-type=module-typescript --eval "$adapter"
   sample_cap: 10
 production_check:
