@@ -1,3 +1,4 @@
+import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { type Browser, test } from "@e2e-dev/web";
 import { expect } from "e2e";
@@ -20,24 +21,49 @@ async function serveFixtures(browser: Browser) {
   );
 }
 
-// W16: the By phase bars are drawn paint beside their table, so only the screenshot shows their lengths.
-test("W16 the By phase chart draws its bars in proportion to the board", async ({ app, browser, agent }) => {
-  test.skip(noKey, "TYPESAFE_API_KEY is not set");
+test("W16 the By phase chart draws its bars in proportion to the board", async ({ app, browser }) => {
   await serveFixtures(browser);
   await app.open("/?view=charts&mode=live");
   await expect(browser.locator("#chartPhase tbody tr").first()).toBeVisible();
-  // Below 480px the stylesheet hides the bars and the table alone carries the counts.
-  test.skip(await browser.evaluate(() => innerWidth < 480), "the phone view draws no bars");
-  // The first-visit walkthrough opens over the right side of the chart, where the longest bars end.
-  await browser.locator('button[aria-label="Skip walkthrough"]').tap();
-  await browser.evaluate(() => {
-    document.querySelector("#chartPhase")?.scrollIntoView({ block: "center" });
-    return null;
-  });
-  await agent.assert(
-    "In the By phase chart, the Prospective Client bar is the longest and the Research bar is about half as long. The Site Selection and Closing bars are the shortest, each only a small dot.",
-    { vision: "only" },
+  const rows = await browser.evaluate(() =>
+    Array.from(document.querySelectorAll("#chartPhase tbody tr"), (row) => {
+      const count = Number(row.querySelector(".chart-count")?.textContent);
+      const bar = row.querySelector(".chart-bar");
+      const cell = row.querySelector(".chart-bar-cell");
+      return {
+        phase: row.querySelector("th")?.textContent?.trim() ?? "",
+        count,
+        width: bar?.getBoundingClientRect().width ?? 0,
+        height: bar?.getBoundingClientRect().height ?? 0,
+        cellWidth: cell
+          ? cell.getBoundingClientRect().width -
+            parseFloat(getComputedStyle(cell).paddingLeft) -
+            parseFloat(getComputedStyle(cell).paddingRight)
+          : 0,
+      };
+    }),
   );
+  assert.deepEqual(
+    rows.map(({ phase, count }) => [phase, count]),
+    [
+      ["Prospective Client", 31],
+      ["Research", 17],
+      ["Site Selection", 1],
+      ["Negotiating", 9],
+      ["Legal", 6],
+      ["Due Diligence", 5],
+      ["Closing", 1],
+      ["Closed", 4],
+    ],
+  );
+  test.skip(await browser.evaluate(() => matchMedia("(max-width: 480px)").matches), "the phone view draws no bars");
+  const largest = Math.max(...rows.map((row) => row.count));
+  assert.ok(largest > 0);
+  for (const row of rows) {
+    assert.ok(row.width > 0 && row.height > 0, `${row.phase}: bar ${row.width} x ${row.height}`);
+    const expected = Math.max(2, (row.cellWidth * Math.round((row.count / largest) * 100)) / 100);
+    assert.ok(Math.abs(row.width - expected) < 1, `count ${row.count}: width ${row.width}, expected ${expected}`);
+  }
 });
 
 // W16: the territory pins are DOM markers over a canvas map, so the screenshot shows where they sit.

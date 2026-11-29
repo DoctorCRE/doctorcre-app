@@ -237,6 +237,55 @@ test('deal and contact choices navigate to the exact fixture records', async () 
   } finally { await browser.close(); }
 });
 
+test('quick switcher shows each party once and hides internal tasks', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(server.url);
+  await page.evaluate(async () => {
+    const { openQuickSwitcher } = await import('/js/ui-quick-switcher.generated.js');
+    const nodes = [
+      { id: 'party:sample-one', name: 'Sam Example', kind: 'contact', city: 'Springfield' },
+      { id: 'party:sample-one', name: 'Sam Example', kind: 'contact', city: 'Springfield' },
+      { id: 'party:sample-two', name: 'Sam Example', kind: 'contact', company_name: 'Sample Design' },
+      { id: 'party:sample-a', name: 'Alex Example', kind: 'contact', city: 'Capital City' },
+      { id: 'party:sample-b', name: 'Alex Example', kind: 'contact', city: 'Capital City' },
+    ];
+    openQuickSwitcher({
+      opener: document.querySelector('.quick-switcher-toggle'),
+      pages: [],
+      read: async () => ({
+        network: { nodes },
+        board: { deals: [{
+          id: 'example-move',
+          name: 'Example Move',
+          open_actions: [
+            { id: 'first', item_id: 'next_action:first', description: 'Call Example Move about the tour' },
+            { id: 'second', item_id: 'next_action:second', description: 'Enrich: confirm referral history' },
+          ],
+        }] },
+      }),
+    });
+  });
+  const dialog = page.getByRole('dialog', { name: 'Quick switcher' });
+  const options = dialog.getByRole('option');
+  await dialog.getByRole('combobox').fill('Sam Example');
+  await dialog.getByRole('option', { name: /Sam Example/ }).first().waitFor();
+  assert.deepEqual(await options.locator('span').allTextContents(), [
+    'Sam Example · Springfield',
+    'Sam Example · Sample Design',
+  ]);
+  await dialog.getByRole('combobox').fill('Capital City');
+  await dialog.getByRole('option', { name: /Alex Example/ }).first().waitFor();
+  assert.deepEqual(await options.locator('span').allTextContents(), [
+    'Alex Example · 1 of 2 with this name',
+    'Alex Example · 2 of 2 with this name',
+  ]);
+  await dialog.getByRole('button', { name: 'Tasks', exact: true }).click();
+  await dialog.getByRole('combobox').clear();
+  assert.deepEqual(await options.locator('span').allTextContents(), ['Call Example Move about the tour']);
+});
+
 for (const variant of ['AltGraph', 'printable input', 'printable textarea', 'printable contenteditable', 'composing', '229']) test(`global switcher preserves ${variant} text entry`, async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage();
