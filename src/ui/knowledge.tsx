@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   type KnowledgeSource,
@@ -488,7 +488,7 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
   const [detail, setDetail] = useState<Read<ExactRevision>>({ state: "loading" });
   const [editor, setEditor] = useState<Read<Revision> | null>(params.get("edit") === "1" ? { state: "loading" } : null);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState<ReactNode>("");
   const [expired, setExpired] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef<HTMLButtonElement>(null);
@@ -546,10 +546,6 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
       setEditor({ state: "failed" });
       return;
     }
-    if (latest_version === revision.version) {
-      setEditor({ state: "ready", data: revision });
-      return;
-    }
     void readRevision(client, { item_id, version: latest_version }).then(
       (data) => {
         if (active) setEditor({ state: "ready", data });
@@ -589,14 +585,14 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
     history.replaceState(history.state, "", address);
   };
 
-  async function submit(operation: () => Promise<void>) {
+  async function submit(operation: () => Promise<void>, conflictMessage?: () => ReactNode) {
     if (busy) return;
     setBusy(true);
     setMessage("");
     try {
       await operation();
     } catch (error) {
-      setMessage(knowledgeSaveError(error));
+      setMessage(knowledgeSaveError(error, conflictMessage));
     } finally {
       setBusy(false);
     }
@@ -654,11 +650,22 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
                 busy={busy}
                 cancel={() => setEditor(null)}
                 save={(args) =>
-                  void submit(async () => {
-                    const next = await client.saveKnowledgeDraft(editorRevision.item_id, args);
-                    open(next);
-                    setMessage("Draft saved.");
-                  })
+                  void submit(
+                    async () => {
+                      const next = await client.saveKnowledgeDraft(editorRevision.item_id, args);
+                      open(next);
+                      setMessage("Draft saved.");
+                    },
+                    () => {
+                      const address = new URL(location.href);
+                      address.searchParams.set("edit", "1");
+                      return (
+                        <>
+                          This revision changed. <a href={address.href}>Reopen on the latest revision</a>.
+                        </>
+                      );
+                    },
+                  )
                 }
               />
             ) : (
@@ -671,7 +678,6 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
                     onClick={() => {
                       setMessage("");
                       setEditor({ state: "loading" });
-                      update();
                     }}
                   >
                     {editLabel}
@@ -698,7 +704,7 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
                           key={action}
                           type="submit"
                           value={action}
-                          disabled={busy || openingEditor}
+                          disabled={busy}
                           formNoValidate={!dated.has(action)}
                         >
                           {decisionLabels[action]}

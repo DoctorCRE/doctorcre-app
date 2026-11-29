@@ -96,12 +96,13 @@ export function KnowledgeSources({ sources }: { sources: KnowledgeSource[] }) {
   );
 }
 
-export function knowledgeSaveError(error: unknown) {
+export function knowledgeSaveError<T = never>(error: unknown, conflictMessage?: () => T) {
   if (typeof error === "object" && error) {
     const payload = "payload" in error ? error.payload : null;
     if (typeof payload === "object" && payload && "error" in payload && payload.error === "hidden_rows")
       return "This item has private rows. Ask the other partner to review it.";
-    if ("status" in error && error.status === 409) return "This revision changed. Reopen it before trying again.";
+    if ("status" in error && error.status === 409)
+      return conflictMessage?.() ?? "This revision changed. Reopen it before trying again.";
   }
   return "Save could not be confirmed. Try again to check it.";
 }

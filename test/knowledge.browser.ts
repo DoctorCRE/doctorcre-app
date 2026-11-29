@@ -410,10 +410,7 @@ for (const theme of ["light", "dark"] as const) {
       const editor = page.getByRole("group", { name: "Edit draft" });
       assert.equal(await editor.getByLabel("Amount", { exact: true }).inputValue(), "1500");
       await editor.getByRole("button", { name: "Save draft" }).click();
-      await page
-        .getByRole("status")
-        .filter({ hasText: "This revision changed. Reopen it before trying again." })
-        .waitFor();
+      await page.getByRole("status").getByRole("link", { name: "Reopen on the latest revision" }).waitFor();
       assert.equal(await editor.isVisible(), true);
 
       await page.goto(`${origin}/knowledge?item=${observationId}&version=2&mode=live`);
@@ -469,34 +466,35 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
+const latestObservation = {
+  item_id: observationId,
+  version: 2,
+  latest_version: 2,
+  kind: "market_observation",
+  title: observationTitle,
+  status: "approved",
+  current: false,
+  private: false,
+  measure: "vacant_area",
+  amount: "1500",
+  unit: "square_feet",
+  effective_on: "2027-01-01",
+  last_checked_on: checkedOn,
+  stale_reasons: [],
+  topics: [],
+  scopes: [],
+  sources: [{ id: clientId(908), locator: "Example November survey", observed_on: checkedOn }],
+  steps: [],
+};
+
 test("an older review starts a draft from the latest future-effective approval", async (t) => {
   const { page, origin } = await openApp(t);
   await page.clock.setFixedTime(new Date("2026-11-25T17:00:00Z"));
   await page.route("**/auth/session", (route) =>
     route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic" } }),
   );
-  const revision = {
-    item_id: observationId,
-    version: 2,
-    latest_version: 2,
-    kind: "market_observation",
-    title: observationTitle,
-    status: "approved",
-    current: false,
-    private: false,
-    measure: "vacant_area",
-    amount: "1500",
-    unit: "square_feet",
-    effective_on: "2027-01-01",
-    last_checked_on: checkedOn,
-    stale_reasons: [],
-    topics: [],
-    scopes: [],
-    sources: [{ id: clientId(908), locator: "Example November survey", observed_on: checkedOn }],
-    steps: [],
-  };
+  const revision = latestObservation;
   const listRequests: string[] = [];
-  let latestVersion = 1;
   let latestVisible = false;
   await page.route(/\/api\/engine\/knowledge(?:\?|$)/, (route) => {
     listRequests.push(route.request().url());
@@ -508,7 +506,6 @@ test("an older review starts a draft from the latest future-effective approval",
         revision: {
           ...revision,
           version: 1,
-          latest_version: latestVersion,
           current: true,
           amount: "2000",
           effective_on: checkedOn,
@@ -532,7 +529,6 @@ test("an older review starts a draft from the latest future-effective approval",
   const exact = `${origin}${observationPath}&mode=live`;
   await page.goto(exact);
   await page.getByText("Version 1 · Current").waitFor();
-  latestVersion = 2;
   const editor = page.getByRole("group", { name: "Edit draft" });
   await page.getByRole("button", { name: "Start revision" }).click();
   await page.getByText("The latest revision is unavailable.").waitFor();
@@ -549,6 +545,62 @@ test("an older review starts a draft from the latest future-effective approval",
   await editor.getByRole("button", { name: "Save draft" }).click();
   await page.getByText("Version 3 · Draft").waitFor();
   assert.deepEqual(listRequests, []);
+});
+
+test("a failed latest revision read keeps the exact revision visible", async (t) => {
+  const { page, origin } = await openApp(t);
+  let historicalReads = 0;
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic" } }),
+  );
+  await page.route(`**${observationReviewPath}`, (route) => {
+    historicalReads++;
+    return route.fulfill({
+      json: { revision: { ...latestObservation, version: 1, current: true, amount: "2000" } },
+    });
+  });
+  await page.route(`**/api/engine/knowledge/${observationId}/2`, (route) => route.fulfill({ status: 503 }));
+
+  await page.goto(`${origin}${observationPath}&mode=live`);
+  const historical = page.getByText("Version 1 · Current");
+  await historical.waitFor();
+  await page.getByRole("button", { name: "Start revision" }).click();
+  await page.getByText("The latest revision is unavailable.").waitFor();
+  assert.equal(await historical.isVisible(), true);
+  assert.equal(await page.getByRole("group", { name: "Edit draft" }).count(), 0);
+  assert.equal(historicalReads, 1);
+});
+
+test("a save conflict lets the partner reopen the editor on the newest revision", async (t) => {
+  const { page, origin } = await openApp(t);
+  let latestVersion = 2;
+  const api = `/api/engine/knowledge/${observationId}`;
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic" } }),
+  );
+  await page.route(`**${observationReviewPath}`, (route) =>
+    route.fulfill({ json: { revision: { ...latestObservation, version: 1, latest_version: latestVersion } } }),
+  );
+  await page.route(`**${api}/2`, (route) => route.fulfill({ json: { revision: latestObservation } }));
+  await page.route(`**${api}/3`, (route) =>
+    route.fulfill({ json: { revision: { ...latestObservation, version: 3, latest_version: 3, amount: "1200" } } }),
+  );
+  await page.route(`**${api}/revisions`, (route) => {
+    assert.equal(route.request().postDataJSON().version, 2);
+    assert.equal(latestVersion, 3);
+    return route.fulfill({ status: 409, json: { error: "version_conflict" } });
+  });
+
+  await page.goto(`${origin}${observationPath}&mode=live`);
+  await page.getByRole("button", { name: "Start revision" }).click();
+  const editor = page.getByRole("group", { name: "Edit draft" });
+  const amount = editor.getByLabel("Amount", { exact: true });
+  assert.equal(await amount.inputValue(), "1500");
+  latestVersion = 3;
+  await editor.getByRole("button", { name: "Save draft" }).click();
+  await page.getByRole("status").getByRole("link", { name: "Reopen on the latest revision" }).click();
+  assert.equal(await amount.inputValue(), "1200");
+  await page.getByText("Version 3 · Approved").waitFor();
 });
 
 test("client deals share approved additions and client values, with one deal exception", async (t) => {
