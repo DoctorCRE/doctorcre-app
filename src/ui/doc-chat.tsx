@@ -4,7 +4,18 @@ import { createRoot } from "react-dom/client";
 import { z } from "zod";
 import { centralToday } from "./central-time";
 import { docQuestionDraft } from "./device-text";
-import { type DocLink, docLinkMessage, docLinkMessages, readDocLinkStatus, waitingMessage } from "./doc-link";
+import {
+  type DocLink,
+  docChoices,
+  docLinkMessage,
+  docLinkMessages,
+  docProvider,
+  providerNames,
+  readDocLinkStatus,
+  waitingMessage,
+} from "./doc-link";
+import { ApprovalDetails, type ApprovalScope, approvalScope } from "./doc-link-settings";
+import { DocModelPicker } from "./doc-model-picker";
 import { submitOnEnter } from "./keyboard-input";
 import { refreshWhileVisible } from "./visible-refresh";
 
@@ -37,7 +48,17 @@ const stepFields = z.object({ what: z.string(), due_on: z.iso.date().nullable() 
 const replyFields = z.object({ subject: z.string(), body: z.string() });
 const revisionFields = replyFields.partial();
 const revisionTarget = source.extend({ ref: draftRef, version: draftVersion });
+const preferenceProposal = z.object({
+  kind: z.literal("preference"),
+  key: z.string(),
+  label: z.string(),
+  scope: z.enum(["personal", "team"]),
+  value: z.string().nullable(),
+  value_label: z.string(),
+});
+const preferenceEdits = z.strictObject({});
 const proposal = z.discriminatedUnion("kind", [
+  preferenceProposal,
   noteFields.extend({ kind: z.literal("note"), target: source }),
   stepFields.extend({ kind: z.literal("next_step"), target: source }),
   replyFields.extend({ kind: z.literal("reply_draft"), target: source }),
@@ -56,6 +77,7 @@ const answer = z.object({
   proposal: proposal.nullable(),
 });
 const confirmation = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("preference") }),
   z.object({ kind: z.enum(["note", "next_step"]), id: z.guid(), href: z.string() }),
   z.object({ kind: z.literal("reply_draft"), id: z.guid(), href: z.string(), existing: z.boolean() }),
   z.object({ kind: z.literal("reply_revision"), id: z.guid(), href: z.string(), version: draftVersion }),
@@ -85,21 +107,26 @@ const chatTurn = z
     answer: answer.nullable(),
     answered_by: z.string().nullable().optional(),
     confirmation: confirmation.nullable(),
+    approval: approvalScope.nullish(),
     failure_reason: z.string().nullish(),
     waiting_reason: z.string().nullable(),
     waiting_reason_code: z.string().nullish(),
     backend: z.unknown().optional(),
+    waiting_provider: docProvider.nullish(),
+    waiting_resets_at: z.string().nullish(),
   })
   .transform((turn) => ({
     ...turn,
     waiting_reason: waitingMessage(
       turn.waiting_reason,
       turn.waiting_reason_code,
-      turn.backend === "claude" || turn.backend === "codex" ? turn.backend : null,
+      turn.waiting_provider ?? docProvider.safeParse(turn.backend).data ?? null,
+      turn.waiting_resets_at,
     ),
   }));
 const conversationList = z.object({ conversations: z.array(conversation), next_before: z.guid().nullable() });
 const conversationDetail = z.object({ conversation, turns: z.array(chatTurn) });
+const savedModelChoice = z.object({ choice: docChoices });
 const sendResponse = z.object({ conversation_id: z.guid(), turn: chatTurn });
 
 type Conversation = z.infer<typeof conversation>;
@@ -416,6 +443,7 @@ function DocRecordPicker({ onClose, onPick }: { onClose: () => void; onPick: (re
 }
 
 const proposalCopy = {
+  preference: { save: "Save preference", saved: "Saved preference" },
   note: { what: "Note on", save: "Save note", saved: "Saved note on" },
   next_step: { what: "Next step on", save: "Save next step", saved: "Saved next step on" },
   reply_draft: { what: "Reply to", save: "Save draft and open review", saved: "Saved reply to" },
@@ -481,11 +509,11 @@ function TurnStatus({
 }
 
 function MacStatus({ status: link }: { status: DocLink }) {
-  const { status, backend } = link;
+  const { status, backend, resetsAt } = link;
   return (
     <p className="doc-chat__mac" data-ready={status === "ready" || undefined}>
       <span>
-        {docLinkMessage(status, backend)}
+        {link.reason ?? docLinkMessage(status, backend, resetsAt)}
         {status === "not_set_up" && (
           <>
             {" "}
@@ -497,7 +525,157 @@ function MacStatus({ status: link }: { status: DocLink }) {
   );
 }
 
-function SavedProposal({ result, target }: { result: Confirmation; target: Proposal["target"] }) {
+const approvalDecision = z.enum(["approve", "deny"]);
+const approvalReceipt = z.object({ result: z.object({ id: z.guid(), decision: approvalDecision }) });
+type ApprovalDecision = z.infer<typeof approvalDecision>;
+
+function answerTable(block: string) {
+  const rows = [...block.matchAll(/[^\r\n]+/g)].map(({ 0: text, index }) => {
+    const line = text.trim();
+    const cells =
+      line.startsWith("|") && line.endsWith("|")
+        ? [...line.matchAll(/\|((?:\\\||[^|])*)(?=\|)/g)].map((cell) => ({
+            key: cell.index,
+            text: cell[1]?.trim().replaceAll("\\|", "|") ?? "",
+          }))
+        : [];
+    return { key: index, cells };
+  });
+  const [head, divider, ...body] = rows;
+  if (
+    !head ||
+    !divider ||
+    head.cells.length < 2 ||
+    !body.length ||
+    rows.some(({ cells }) => cells.length !== head.cells.length) ||
+    !divider.cells.every(({ text }) => /^:?-{3,}:?$/.test(text))
+  )
+    return null;
+  return { head: head.cells, body };
+}
+
+function DocReply({ text }: { text: string }) {
+  const blocks = [...text.matchAll(/\S.*?(?=\r?\n[ \t]*\r?\n|$)/gs)].map(({ 0: block, index }) => ({
+    key: index,
+    block,
+    table: answerTable(block),
+  }));
+  if (!blocks.some(({ table }) => table)) return <p className="doc-chat__reply">{text}</p>;
+  return blocks.map(({ key, block, table }) =>
+    table ? (
+      <div className="doc-chat__table-scroll" key={key}>
+        <table className="doc-chat__table">
+          <thead>
+            <tr>
+              {table.head.map((cell) => (
+                <th scope="col" key={cell.key}>
+                  {cell.text}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {table.body.map(({ key, cells }) => (
+              <tr key={key}>
+                {cells.map((cell) => (
+                  <td key={cell.key}>{cell.text}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    ) : (
+      <p className="doc-chat__reply" key={key}>
+        {block}
+      </p>
+    ),
+  );
+}
+
+function DocApprovalCard({ scope, onDecided }: { scope: ApprovalScope; onDecided: () => void }) {
+  const request = useRef<AbortController | null>(null);
+  const [pending, setPending] = useState<{ decision: ApprovalDecision; idempotency_key: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState("");
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function submit(decision: ApprovalDecision) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const body = pending ?? { decision, idempotency_key: crypto.randomUUID() };
+    setPending(body);
+    setBusy(true);
+    try {
+      const { result } = await docFetch(`/approvals/${encodeURIComponent(scope.id)}/decision`, approvalReceipt, {
+        body,
+        signal: controller.signal,
+      });
+      if (result.id !== scope.id || result.decision !== body.decision) throw Error("Invalid Doc approval receipt");
+      if (!controller.signal.aborted) onDecided();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof DocRequestFailed && error.status >= 400 && error.status < 500 && error.status !== 429) {
+        const code = z.object({ error: z.string() }).safeParse(error.payload).data?.error;
+        setRefusal(
+          code === "doc_approval_expired" ? "Doc lost this turn; ask again" : "Doc couldn’t apply this decision.",
+        );
+      }
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  if (refusal) return <p role="status">{refusal}</p>;
+  return (
+    <section className="doc-chat__proposal doc-chat__approval" aria-labelledby={`approval-${scope.id}`}>
+      <h2 id={`approval-${scope.id}`}>Approve Doc action</h2>
+      <ApprovalDetails scope={scope} />
+      <div className="doc-chat__approval-actions">
+        {pending ? (
+          <button
+            className="btn btn-primary"
+            type="button"
+            disabled={busy}
+            onClick={() => void submit(pending.decision)}
+          >
+            {busy ? "Saving decision…" : "Retry approval"}
+          </button>
+        ) : (
+          <>
+            <button className="btn" type="button" onClick={() => void submit("deny")}>
+              Deny
+            </button>
+            <button className="btn btn-primary" type="button" onClick={() => void submit("approve")}>
+              Approve
+            </button>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function preferenceSummary(suggestion: z.infer<typeof preferenceProposal>) {
+  return `${suggestion.label} · ${suggestion.value_label} · ${suggestion.scope === "team" ? "Team" : "Personal"}`;
+}
+
+function SavedProposal({ result, suggestion }: { result: Confirmation; suggestion: Proposal }) {
+  if (result.kind !== suggestion.kind) return null;
+  if (suggestion.kind === "preference")
+    return (
+      <p className="doc-chat__saved" data-tone="ok">
+        <Icon path={icons.check} />
+        <span>
+          {suggestion.value === null ? "Restored default" : proposalCopy.preference.saved} ·{" "}
+          {preferenceSummary(suggestion)}
+        </span>
+      </p>
+    );
+  if (result.kind === "preference") return null;
+  const { target } = suggestion;
   const href = recordHref(result.href);
   if (keptSavedDraft(result))
     return (
@@ -521,8 +699,10 @@ function SavedProposal({ result, target }: { result: Confirmation; target: Propo
 }
 
 function readProposalDraft(storage: TextDraft, suggestion: Proposal): ProposalDraft {
-  const { kind, target, ...initial } = suggestion;
+  const { kind, target, ...initial } =
+    suggestion.kind === "preference" ? { kind: suggestion.kind, target: null } : suggestion;
   const schema = {
+    preference: preferenceEdits,
     note: noteFields,
     next_step: stepFields,
     reply_draft: replyFields,
@@ -614,8 +794,9 @@ function ProposalEditor({
   const [saving, setSaving] = useState(false);
   const request = useRef<AbortController | null>(null);
   const { edits, idempotency_key } = draft;
-  const { target, kind } = suggestion;
-  const targetHref = recordHref(target.href);
+  const { kind } = suggestion;
+  const target = kind === "preference" ? null : suggestion.target;
+  const targetHref = target && recordHref(target.href);
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -642,11 +823,11 @@ function ProposalEditor({
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      if (result.kind !== kind || (result.kind === "reply_revision" && result.id !== target.ref.id))
+      if (result.kind !== kind || (result.kind === "reply_revision" && result.id !== target?.ref.id))
         throw Error("Invalid Doc confirmation");
       storage.write("");
       onSaved(result);
-      const href = recordHref(result.href);
+      const href = "href" in result ? recordHref(result.href) : null;
       // A kept saved draft stays on the chat so the partner reads that Doc's wording was not used.
       if ((result.kind === "reply_draft" || result.kind === "reply_revision") && href && !keptSavedDraft(result))
         location.assign(href);
@@ -654,7 +835,7 @@ function ProposalEditor({
       if (controller.signal.aborted) return;
       if (error instanceof DocRequestFailed && error.status >= 400 && error.status < 500 && error.status !== 429) {
         writeDraft({ edits });
-        setNotice(proposalRefusal(error, kind === "reply_revision" ? target.ref.id : undefined));
+        setNotice(proposalRefusal(error, kind === "reply_revision" ? suggestion.target.ref.id : undefined));
       } else {
         setNotice({ text: saveUncertain });
       }
@@ -677,62 +858,74 @@ function ProposalEditor({
       }}
     >
       <p className="doc-chat__proposal-for">
-        {proposalCopy[kind].what} {targetHref ? <a href={targetHref}>{target.label}</a> : target.label}
-      </p>
-      <fieldset disabled={Boolean(idempotency_key)}>
-        {"text" in edits ? (
+        {kind === "preference" ? (
           <>
-            <textarea
-              aria-label="Note"
-              required
-              maxLength={4000}
-              value={edits.text}
-              onChange={(event) => writeDraft({ edits: { text: event.currentTarget.value } })}
-            />
-            {fieldNotice("text")}
-          </>
-        ) : "what" in edits ? (
-          <>
-            <textarea
-              aria-label="Next step"
-              required
-              maxLength={4000}
-              value={edits.what}
-              onChange={(event) => writeDraft({ edits: { ...edits, what: event.currentTarget.value } })}
-            />
-            {fieldNotice("what")}
-            {fieldNotice("due_on")}
+            {suggestion.value === null && "Reset to default · "}
+            {preferenceSummary(suggestion)}
           </>
         ) : (
           <>
-            {edits.subject !== undefined && (
-              <>
-                <input
-                  aria-label="Subject"
-                  placeholder="Subject"
-                  required
-                  type="text"
-                  maxLength={998}
-                  value={edits.subject}
-                  onChange={(event) => writeDraft({ edits: { ...edits, subject: event.currentTarget.value } })}
-                />
-                {fieldNotice("subject")}
-              </>
-            )}
-            {edits.body !== undefined && (
-              <>
-                <textarea
-                  aria-label="Reply"
-                  required
-                  value={edits.body}
-                  onChange={(event) => writeDraft({ edits: { ...edits, body: event.currentTarget.value } })}
-                />
-                {fieldNotice("body")}
-              </>
-            )}
+            {proposalCopy[kind].what}{" "}
+            {targetHref ? <a href={targetHref}>{suggestion.target.label}</a> : suggestion.target.label}
           </>
         )}
-      </fieldset>
+      </p>
+      {kind !== "preference" && (
+        <fieldset disabled={Boolean(idempotency_key)}>
+          {"text" in edits ? (
+            <>
+              <textarea
+                aria-label="Note"
+                required
+                maxLength={4000}
+                value={edits.text}
+                onChange={(event) => writeDraft({ edits: { text: event.currentTarget.value } })}
+              />
+              {fieldNotice("text")}
+            </>
+          ) : "what" in edits ? (
+            <>
+              <textarea
+                aria-label="Next step"
+                required
+                maxLength={4000}
+                value={edits.what}
+                onChange={(event) => writeDraft({ edits: { ...edits, what: event.currentTarget.value } })}
+              />
+              {fieldNotice("what")}
+              {fieldNotice("due_on")}
+            </>
+          ) : (
+            <>
+              {edits.subject !== undefined && (
+                <>
+                  <input
+                    aria-label="Subject"
+                    placeholder="Subject"
+                    required
+                    type="text"
+                    maxLength={998}
+                    value={edits.subject}
+                    onChange={(event) => writeDraft({ edits: { ...edits, subject: event.currentTarget.value } })}
+                  />
+                  {fieldNotice("subject")}
+                </>
+              )}
+              {edits.body !== undefined && (
+                <>
+                  <textarea
+                    aria-label="Reply"
+                    required
+                    value={edits.body}
+                    onChange={(event) => writeDraft({ edits: { ...edits, body: event.currentTarget.value } })}
+                  />
+                  {fieldNotice("body")}
+                </>
+              )}
+            </>
+          )}
+        </fieldset>
+      )}
       {notice && !notice.fields && (
         <p role="alert">
           {notice.text} {notice.link && <a href={notice.link.href}>{notice.link.label}</a>}
@@ -752,7 +945,13 @@ function ProposalEditor({
           </>
         )}
         <button className="btn btn-primary" type="submit" disabled={saving || notice?.requiresReview}>
-          {saving ? "Saving…" : idempotency_key ? "Retry save" : proposalCopy[kind].save}
+          {saving
+            ? "Saving…"
+            : idempotency_key
+              ? "Retry save"
+              : kind === "preference" && suggestion.value === null
+                ? "Reset preference"
+                : proposalCopy[kind].save}
         </button>
       </div>
     </form>
@@ -775,6 +974,8 @@ function DocChat() {
   const privateDraft = useRef<((field: DraftField, id: string | null) => TextDraft) | null>(null);
   const [pickedRecord, setPickedRecord] = useState<PickerRecord | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const modelPickerButton = useRef<HTMLButtonElement>(null);
   const [pendingAsk, setPendingAsk] = useState<Ask | null>(null);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -798,7 +999,13 @@ function DocChat() {
   const waitingTurnId = waiting ? latest.id : undefined;
   const now = useNow(waiting && !latest.waiting_reason);
   const getWaitingReason = useEffectEvent(() => latest?.waiting_reason);
-  const [macStatus, setMacStatus] = useState<DocLink | null>(null);
+  const [macStatus, setMacStatus] = useState<DocLink | null>();
+  const modelPicker = macStatus?.picker;
+  const firstChoice = modelPicker?.choice.first;
+  const firstReport = modelPicker?.providers.find(({ provider }) => provider === firstChoice?.provider);
+  const chosenModel = firstReport?.models.find(({ id }) => id === firstChoice?.model);
+  const codexOnly = modelPicker?.providers.length === 1 && modelPicker.providers[0]?.provider === "codex";
+  const needsModel = codexOnly && !firstReport && modelPicker.choice.second?.provider !== "codex";
   // The Mac can come on, sign out or hit its plan limit while a question waits, so its status is read again when the latest question changes. A replayed ask keeps its state but gets a new id.
   const macCheck = ready && `${latest?.id}:${latest?.state}:${latest?.waiting_reason}`;
   const retry =
@@ -822,6 +1029,8 @@ function DocChat() {
     ready &&
     !busy &&
     !waiting &&
+    macStatus !== undefined &&
+    !needsModel &&
     !reviewReason &&
     status !== "loadFailed" &&
     !pendingAsk &&
@@ -908,6 +1117,8 @@ function DocChat() {
       setPendingAsk(null);
       setPickedRecord(null);
       setPickerOpen(false);
+      setModelPickerOpen(false);
+      setMacStatus(null);
       setDraftSendConflict(undefined);
       setReady(false);
       setBusy(false);
@@ -991,7 +1202,7 @@ function DocChat() {
     void sessionModule()
       .then(({ sessionFetch }) => readDocLinkStatus(sessionFetch, controller.signal))
       .then((status) => {
-        if (!controller.signal.aborted) setMacStatus(status);
+        if (!controller.signal.aborted && !retired.current) setMacStatus(status);
       });
     return () => controller.abort();
   }, [macCheck]);
@@ -1238,15 +1449,22 @@ function DocChat() {
               {turns.map((turn) => {
                 const suggestion = turn.state === "answered" && turn.answer?.kind === "answer" && turn.answer.proposal;
                 const storage = ready && privateDraft.current?.("doc-proposal", turn.id);
+                const provider = docProvider.safeParse(turn.answered_by).data;
+                const credited =
+                  turn.answered_by === "backup"
+                    ? "backup"
+                    : provider && provider !== "claude"
+                      ? providerNames[provider]
+                      : null;
                 return (
                   <li key={turn.id}>
                     <p className="doc-chat__question">{turn.question}</p>
                     {turn.answer ? (
                       <>
-                        <p className="doc-chat__reply">{turn.answer.text}</p>
+                        <DocReply text={turn.answer.text} />
                         <Sources sources={turn.answer.sources} matches={turn.answer.kind === "clarification"} />
-                        {turn.state === "answered" && turn.answered_by === "backup" && (
-                          <small className="doc-chat__note">Answered by backup</small>
+                        {turn.state === "answered" && credited && (
+                          <small className="doc-chat__note">Answered by {credited}</small>
                         )}
                       </>
                     ) : (
@@ -1259,8 +1477,17 @@ function DocChat() {
                         />
                       )
                     )}
+                    {turn.state === "working" && turn.approval && (
+                      <DocApprovalCard
+                        key={turn.approval.id}
+                        scope={turn.approval}
+                        onDecided={() =>
+                          setTurns((rows) => rows.map((row) => (row.id === turn.id ? { ...row, approval: null } : row)))
+                        }
+                      />
+                    )}
                     {suggestion && turn.confirmation ? (
-                      <SavedProposal result={turn.confirmation} target={suggestion.target} />
+                      <SavedProposal result={turn.confirmation} suggestion={suggestion} />
                     ) : (
                       suggestion &&
                       storage && (
@@ -1363,6 +1590,19 @@ function DocChat() {
                   <Icon path={icons.at} />
                 </button>
               )}
+              {ready && modelPicker && (
+                <button
+                  className="btn doc-chat__model-trigger"
+                  ref={modelPickerButton}
+                  type="button"
+                  aria-label="Choose Doc model"
+                  aria-haspopup="dialog"
+                  onClick={() => setModelPickerOpen(true)}
+                >
+                  {chosenModel?.label ??
+                    (firstChoice && firstReport ? providerNames[firstChoice.provider] : "Choose model")}
+                </button>
+              )}
               {showCount && (
                 <small id="docQuestionLength" data-over={questionLength > questionLimit || undefined}>
                   {questionLength.toLocaleString("en-US")} / {questionLimit.toLocaleString("en-US")}
@@ -1373,7 +1613,23 @@ function DocChat() {
               </button>
             </div>
           </form>
-          {ready && macStatus && <MacStatus status={macStatus} />}
+          {ready && needsModel && <p className="doc-chat__mac">Choose Codex before asking Doc.</p>}
+          {ready && macStatus && !needsModel && <MacStatus status={macStatus} />}
+          {ready && modelPickerOpen && modelPicker && (
+            <DocModelPicker
+              picker={modelPicker}
+              onClose={() => {
+                setModelPickerOpen(false);
+                modelPickerButton.current?.focus();
+              }}
+              onSave={async (choices, key) => {
+                const { choice } = await docFetch("/link/choice", savedModelChoice, {
+                  body: { idempotency_key: key, ...choices },
+                });
+                setMacStatus((link) => (link?.picker ? { ...link, picker: { ...link.picker, choice } } : link));
+              }}
+            />
+          )}
           {pickerOpen && (
             <DocRecordPicker
               onClose={() => setPickerOpen(false)}

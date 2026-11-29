@@ -29,12 +29,16 @@ async function docChatFixture(
   t: TestContext,
   respond: (request: Request) => Response | Promise<Response>,
   actor = () => "joe",
-  pageOptions: { viewport?: { width: number; height: number }; hasTouch?: boolean } = {},
+  {
+    settings,
+    ...pageOptions
+  }: { viewport?: { width: number; height: number }; hasTouch?: boolean; settings?: boolean } = {},
 ) {
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
     env: {
       PARTNER_SIGN_IN: "engine",
+      ...(settings && { WORKSPACE_COMMAND_CENTER_READ_ENABLED: "true" }),
       PARTNER_APP: {
         async fetch(request: Request) {
           const slug = actor();
@@ -1605,6 +1609,51 @@ test("Failed turns show their reason or a fallback", async (t) => {
   }
 });
 
+test("The default deal comparison has one readable column per deal and exact chips", async (t) => {
+  const west = "00000000-0000-4000-8000-000000000004";
+  const sources = [
+    { ref: { kind: "deal", id }, label: "Example East Dental", href: `/deals?deal=${id}` },
+    { ref: { kind: "deal", id: west }, label: "Example West Dental", href: `/deals?deal=${west}` },
+  ];
+  const text = [
+    "Here are the two open deals.",
+    "",
+    "| Example East Dental | Example West Dental |",
+    "| --- | --- |",
+    "| Site Selection | Legal |",
+    "| Tour the remaining suites | Review the latest lease draft |",
+  ].join("\n");
+  const { page, origin } = await docChatFixture(t, (request) =>
+    new URL(request.url).pathname === "/api/engine/doc/conversations"
+      ? Response.json({ conversations: [conversation], next_before: null })
+      : Response.json({
+          conversation,
+          turns: [{ ...answeredTurn, idempotency_key: west, answer: { ...answeredTurn.answer, text, sources } }],
+        }),
+  );
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    const table = page.getByRole("table");
+    await expect(table.getByRole("columnheader")).toHaveText(sources.map(({ label }) => label));
+    await expect(table.getByRole("cell")).toHaveText([
+      "Site Selection",
+      "Legal",
+      "Tour the remaining suites",
+      "Review the latest lease draft",
+    ]);
+    assert.ok(
+      await table.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && element.scrollWidth <= element.clientWidth;
+      }),
+    );
+    await expect(page.getByText("Here are the two open deals.")).toBeVisible();
+    for (const { label, href } of sources)
+      await expect(page.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", href);
+  }
+});
+
 test("A failed answer has its Retry on the same line, and a short chat starts at the top", async (t) => {
   const { page, origin } = await docChatFixture(
     t,
@@ -1976,6 +2025,31 @@ test("Doc uses the engine's model and waiting code on screen", async (t) => {
   await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
   await expect(page.getByText("Doc is paused until your Claude Code plan resets.")).toBeVisible();
   await expect(page.getByText("Sign in to Codex on your Mac.")).toBeVisible();
+});
+
+test("Doc shows the chat startup blocker and names the plan with its reset time", async (t) => {
+  const reason = "Doc link needs a Mac without managed Codex settings.";
+  const { page, origin } = await docChatFixture(t, (request) => {
+    if (new URL(request.url).pathname === "/api/engine/doc/link")
+      return Response.json({ status: "unavailable", readiness_code: "doc_unavailable", provider: "codex", reason });
+    if (new URL(request.url).pathname === `/api/engine/doc/conversations/${id}`)
+      return Response.json({
+        conversation,
+        turns: [
+          {
+            ...queuedTurn,
+            waiting_reason: "old wording",
+            waiting_reason_code: "doc_plan_limit",
+            waiting_provider: "codex",
+            waiting_resets_at: "2100-01-01T00:05:00Z",
+          },
+        ],
+      });
+    return Response.json({ conversations: [conversation], next_before: null });
+  });
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  await expect(page.getByText(reason, { exact: true })).toBeVisible();
+  await expect(page.getByText(/Doc is paused until your Codex plan resets at \d+:\d+ [AP]M\./)).toBeVisible();
 });
 
 test("A conversation accepts a future backend and uses neutral waiting text", async (t) => {
@@ -2606,4 +2680,315 @@ test("One sidebar read refreshes working chats from different pages", async (t) 
     `/api/engine/doc/conversations?before=${first.id}`,
     `/api/engine/doc/conversations?ids=${encodeURIComponent([first.id, second.id].join(","))}`,
   ]);
+});
+
+for (const [width, height, hasTouch] of [
+  [1280, 640, false],
+  [390, 844, true],
+] as const) {
+  test(`Ask Doc saves the model choice and credits the answer at ${width}px`, async (t) => {
+    const first = { provider: "codex", model: "example-codex", effort: "high" };
+    const second = hasTouch ? null : { provider: "claude", model: null, effort: null };
+    let choice: { first: object; second: object | null } = {
+      first: { provider: "claude", model: null, effort: null },
+      second: null,
+    };
+    const source = {
+      ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000004" },
+      label: "Example deal",
+      href: "/deals/00000000-0000-4000-8000-000000000004",
+    };
+    const saved: unknown[] = [];
+    const { page, origin } = await docChatFixture(
+      t,
+      async (request) => {
+        switch (new URL(request.url).pathname) {
+          case "/api/engine/doc/link":
+            return Response.json({
+              status: hasTouch && saved.length === 0 ? "signed_out" : "ready",
+              backend: "codex",
+              choice,
+              providers: [
+                {
+                  provider: "codex",
+                  readiness: "ready",
+                  models: [{ id: "example-codex", label: "Example Codex", efforts: ["high"] }],
+                },
+                ...(!hasTouch ? [{ provider: "claude", readiness: "ready", models: [] }] : []),
+              ],
+            });
+          case "/api/engine/doc/link/choice": {
+            const { idempotency_key, ...change } = await request.json();
+            assert.match(idempotency_key, /^[0-9a-f-]{36}$/);
+            assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+            saved.push(change);
+            choice = change;
+            return Response.json({ choice });
+          }
+          case "/api/engine/doc/conversations":
+            return Response.json({ conversations: [], next_before: null });
+          case "/api/engine/doc/turns": {
+            const ask = await request.json();
+            assert.deepEqual(choice, { first, second });
+            return Response.json({
+              conversation_id: id,
+              turn: {
+                ...answeredTurn,
+                question: ask.question,
+                idempotency_key: ask.idempotency_key,
+                answered_by: "codex",
+                answer: { ...answeredTurn.answer, sources: [source] },
+              },
+            });
+          }
+          default:
+            return new Response(null, { status: 404 });
+        }
+      },
+      undefined,
+      { viewport: { width, height }, hasTouch },
+    );
+    const url = `${origin}/doc-chats?mode=live`;
+    await page.goto(url);
+    const questionBox = page.getByRole("textbox", { name: "Question for Doc" });
+    await questionBox.fill(question);
+    const picker = page.getByRole("button", { name: "Choose Doc model" });
+    if (hasTouch) {
+      await expect(page.getByText("Choose Codex before asking Doc.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+      await picker.tap({ timeout: 5000 });
+    } else {
+      await picker.click({ timeout: 5000 });
+    }
+    const dialog = page.getByRole("dialog", { name: "Choose Doc model" });
+    await expect(dialog).toBeInViewport();
+    await dialog.getByLabel("First provider").selectOption("codex");
+    await dialog.getByLabel("First model").selectOption("example-codex");
+    await dialog.getByLabel("First effort").selectOption("high");
+    if (second) await dialog.getByLabel("Second provider").selectOption("claude");
+    const save = dialog.getByRole("button", { name: "Save model choices" });
+    if (hasTouch) await save.tap();
+    else await save.click();
+    await expect(dialog).toHaveCount(0);
+    assert.deepEqual(saved, [{ first, second }]);
+    await expect(picker).toHaveText("Example Codex");
+    await expect(picker).toBeFocused();
+    await page.reload();
+    await expect(picker).toHaveText("Example Codex");
+    await questionBox.fill(question);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByText("Answered by Codex")).toBeVisible();
+    await expect(page.getByRole("link", { name: source.label, exact: true })).toHaveAttribute("href", source.href);
+  });
+}
+
+test("Ask Doc shows the exact preference and scope before confirmation", async (t) => {
+  const proposal = {
+    kind: "preference",
+    key: "draft_length",
+    label: "Draft length",
+    scope: "personal",
+    value: "short",
+    value_label: "Short",
+  };
+  const turn = {
+    ...answeredTurn,
+    idempotency_key: "00000000-0000-4000-8000-000000000003",
+    answer: { kind: "answer", text: "Confirm to change your Doc preference.", sources: [], proposal },
+  };
+  const writes: { idempotency_key: string; edits: unknown }[] = [];
+  const result = { kind: "preference" };
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    switch (new URL(request.url).pathname) {
+      case "/api/engine/doc/conversations":
+        return Response.json({ conversations: [conversation], next_before: null });
+      case `/api/engine/doc/conversations/${id}`:
+        return Response.json({ conversation, turns: [{ ...turn, confirmation: writes.length > 1 ? result : null }] });
+      case confirmationPath:
+        writes.push(await request.json());
+        return writes.length === 1 ? Response.json({}, { status: 503 }) : Response.json({ result });
+      default:
+        return Response.json({}, { status: 404 });
+    }
+  });
+
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  await expect(page.getByText("Draft length · Short · Personal")).toBeVisible();
+  assert.equal(writes.length, 0);
+  await page.getByRole("button", { name: "Save preference" }).click();
+  await page.getByRole("button", { name: "Retry save" }).click();
+  await expect(page.getByText("Saved preference · Draft length · Short · Personal")).toBeVisible();
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0], writes[1]);
+  assert.deepEqual(writes[0]?.edits, {});
+  await page.reload();
+  await expect(page.getByText("Saved preference · Draft length · Short · Personal")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save preference" })).toHaveCount(0);
+});
+
+test("Settings saves the shared format and resets it to the named default", async (t) => {
+  const options = [
+    { value: "side_by_side_table", label: "Side-by-side table" },
+    { value: "one_section_per_deal", label: "One section per deal" },
+  ];
+  type Write = { key: string; value: string | null; idempotency_key: string };
+  const writes: Write[] = [];
+  let saved: string | null = null;
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      if (new URL(request.url).pathname !== "/api/engine/doc/preferences") return Response.json({}, { status: 404 });
+      if (request.method === "POST") {
+        assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+        const body: Write = await request.json();
+        writes.push(body);
+        saved = body.value;
+        if (writes.length === 1) return Response.json({}, { status: 503 });
+        return Response.json({ ok: true });
+      }
+      return Response.json({
+        preferences: [
+          {
+            key: "deal_comparison_format",
+            label: "Deal comparison format",
+            scope: "team",
+            value: saved ?? "side_by_side_table",
+            default_value: "side_by_side_table",
+            options,
+            saved: saved !== null,
+          },
+          {
+            key: "draft_length",
+            label: "Draft length",
+            scope: "personal",
+            value: "standard",
+            default_value: "standard",
+            saved: false,
+            options: [
+              { value: "standard", label: "Standard" },
+              { value: "short", label: "Short" },
+              { value: "detailed", label: "Detailed" },
+            ],
+          },
+        ],
+      });
+    },
+    undefined,
+    { settings: true },
+  );
+
+  await page.goto(`${origin}/settings?mode=live`);
+  const section = page.getByRole("region", { name: "Doc preferences" });
+  const format = section.getByRole("combobox", { name: "Deal comparison format" });
+  const length = section.getByRole("combobox", { name: "Draft length" });
+  const save = section.getByRole("button", { name: "Save deal comparison format" });
+  await expect(format).toHaveValue("side_by_side_table");
+  await expect(length).toHaveValue("standard");
+  await expect(length.locator("option")).toHaveText(["Standard", "Short", "Detailed"]);
+  await format.selectOption("one_section_per_deal");
+  assert.equal(writes.length, 0);
+  await save.click();
+  await expect(section.getByRole("status")).toHaveText("Couldn’t save the preference. Try again.");
+  await save.click();
+  await expect(section.getByRole("status")).toHaveText("Preference saved.");
+  assert.deepEqual(writes[0], writes[1]);
+  await page.reload();
+  await expect(format).toHaveValue("one_section_per_deal");
+  await section.getByRole("button", { name: "Reset deal comparison format" }).click();
+  await expect(format).toHaveValue("side_by_side_table");
+  await expect(section.getByRole("status")).toHaveText("Default restored.");
+  await expect(length).toHaveValue("standard");
+  assert.deepEqual(
+    writes.map(({ key, value }) => [key, value]),
+    [
+      ["deal_comparison_format", "one_section_per_deal"],
+      ["deal_comparison_format", "one_section_per_deal"],
+      ["deal_comparison_format", null],
+    ],
+  );
+});
+
+const approval = {
+  id: "00000000-0000-4000-8000-000000000013",
+  capability: "file_write",
+  target: "/fixture/marker.txt",
+  limits: "Later writes may replace the contents of this exact file.",
+  file_write: { byte_count: 12, sha256: "a".repeat(64), text: "DOC-TRACE-OK" },
+};
+
+test("Ask Doc shows the action scope and retries an approval with the same key", async (t) => {
+  const writes: unknown[] = [];
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    switch (new URL(request.url).pathname) {
+      case "/api/engine/doc/conversations":
+        return Response.json({ conversations: [conversation], next_before: null });
+      case `/api/engine/doc/conversations/${id}`:
+        return Response.json({
+          conversation,
+          turns: [
+            {
+              ...answeredTurn,
+              idempotency_key: "00000000-0000-4000-8000-000000000003",
+              state: "working",
+              answer: null,
+              approval: writes.length > 1 ? null : approval,
+            },
+          ],
+        });
+      case `/api/engine/doc/approvals/${approval.id}/decision`:
+        assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+        writes.push(await request.json());
+        return writes.length === 1
+          ? Response.json({}, { status: 503 })
+          : Response.json({ result: { id: approval.id, decision: "approve" } });
+      default:
+        return Response.json({}, { status: 404 });
+    }
+  });
+
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  const card = page.getByRole("region", { name: "Approve Doc action" });
+  await expect(card.getByText("File write")).toBeVisible();
+  await expect(card.getByText(approval.target)).toBeVisible();
+  await expect(card.getByText(approval.limits)).toBeVisible();
+  await expect(card.getByText("Write 12 bytes now.")).toBeVisible();
+  await expect(card.getByText("DOC-TRACE-OK", { exact: true })).toBeVisible();
+  assert.equal(writes.length, 0);
+  await card.getByRole("button", { name: "Approve" }).click();
+  await card.getByRole("button", { name: "Retry approval" }).click();
+  await expect(page.getByRole("region", { name: "Approve Doc action" })).toHaveCount(0);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0], writes[1]);
+  assert.match(JSON.stringify(writes[0]), /"decision":"approve"/);
+});
+
+test("Settings revokes the exact Doc grant", async (t) => {
+  let revoked = false;
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      switch (new URL(request.url).pathname) {
+        case "/api/engine/doc/grants":
+          return Response.json({ grants: revoked ? [] : [approval] });
+        case `/api/engine/doc/grants/${approval.id}/revoke`:
+          assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+          assert.equal(request.method, "POST");
+          assert.match(JSON.stringify(await request.json()), /"idempotency_key":/);
+          revoked = true;
+          return Response.json({ result: { id: approval.id } });
+        default:
+          return Response.json({}, { status: 404 });
+      }
+    },
+    undefined,
+    { settings: true },
+  );
+
+  await page.goto(`${origin}/settings?mode=live`);
+  const grants = page.getByRole("region", { name: "Doc approvals" });
+  await expect(grants.getByText(approval.target)).toBeVisible();
+  await expect(grants.getByText(approval.limits)).toBeVisible();
+  await grants.getByRole("button", { name: "Revoke" }).click();
+  await expect(grants.getByText("No active approvals.")).toBeVisible();
+  assert.ok(revoked);
 });

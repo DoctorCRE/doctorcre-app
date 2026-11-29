@@ -83,6 +83,15 @@
 .doc-chat__turns { display: grid; gap: var(--space-4); inline-size: 100%; max-inline-size: 728px; margin: 0 auto auto; list-style: none; padding: 0; }
 .doc-chat__turns > li { display: grid; gap: var(--space-2); }
 .doc-chat__question, .doc-chat__reply { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.doc-chat__table-scroll { min-inline-size: 0; overflow-x: auto; }
+.doc-chat__table { inline-size: 100%; border-collapse: collapse; table-layout: fixed; }
+.doc-chat__table :is(th, td) {
+  padding: var(--space-2);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  border-block-end: 1px solid var(--surface-2);
+}
 .doc-chat__question {
   justify-self: end;
   max-inline-size: 80%;
@@ -365,3 +374,46 @@
 .doc-chat__saved > span { flex: 1; min-inline-size: 0; }
 .doc-chat__saved[data-tone="ok"] .app-shell-icon { color: var(--status-ok); }
 .doc-chat__saved a:not(.doc-chat__action) { color: inherit; }
+
+.doc-chat__model-trigger {
+  max-inline-size: min(45%, 12rem);
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.doc-chat__model-form {
+  display: grid;
+  gap: var(--space-3);
+  margin-block-start: var(--space-3);
+}
+.doc-chat__model-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+}
+.doc-chat__model-fields label {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+.doc-chat__model-fields select {
+  inline-size: 100%;
+  min-block-size: var(--touch);
+  color: var(--fg);
+  background: var(--surface-1);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+}
+.doc-chat__model-form > button { justify-self: end; }
+@media (max-width: 420px) {
+  .doc-chat__model-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+.doc-chat__approval { overflow-wrap: anywhere; }
+.doc-chat__approval h2 { margin: 0; font-size: var(--font-size-2); }
+.doc-chat__approval-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
