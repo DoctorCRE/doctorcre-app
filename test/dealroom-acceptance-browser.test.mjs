@@ -275,9 +275,10 @@ for (const width of [1440, 390]) {
     const step = { id: crypto.randomUUID(), owner: 'joe', description: 'Send the floor plan', due_on: '2026-11-17' };
     const late = makeDeal('Example Late Deal', { next_step: step.description, next_date: step.due_on, open_actions: [step],
       attention: { reason: 'A next step is late.', since: '2026-11-18' } });
-    const flagged = makeDeal('Example Flagged Deal', { attention: true });
+    const flagged = makeDeal('Example Flagged Deal', { owner: 'dell', attention: true });
     const parked = makeDeal('Example Parked Deal', { phase: 'closing', operating_state: 'parked' });
     const proposalId = crypto.randomUUID();
+    let openMetric = { count: 3, unit: 'deals', revision: 2 };
     let failHistoryRead = false;
     let savesOn = false;
     const env = {
@@ -287,7 +288,7 @@ for (const width of [1440, 390]) {
         if (path === '/api/engine/deals') {
           if (failHistoryRead) return new Response(null, { status: 503 });
           return Response.json({ schema_version: 'local-deals-board.v2', actor: 'joe',
-            deals: [late, flagged, parked], closed_deals: [], lost_deals: [] });
+            deals: [late, flagged, parked], open_deals: openMetric, closed_deals: [], lost_deals: [] });
         }
         assert.equal(path, `/api/engine/deals/${late.id}`);
         return Response.json({ ...late, deal_id: late.id, next_actions: [step], email_follow_ups: [
@@ -313,6 +314,11 @@ for (const width of [1440, 390]) {
     await button(late.name).waitFor({ timeout: 3000 });
     assert.equal(await button(flagged.name).count(), 0, 'a stored flag is not attention');
     assert.equal(await card(late).getByText('Needs attention', { exact: true }).isVisible(), true);
+    assert.match(await page.locator('#boardLive').innerText(), /^1 open deals · 0 parked/);
+
+    await page.goto(`${url}&owner=dell`);
+    await button(flagged.name).waitFor();
+    assert.match(await page.locator('#boardLive').innerText(), /^1 open deals · 0 parked/);
 
     await page.goto(url);
     await card(late).getByRole('button', { name: 'Needs attention: A next step is late.', exact: true }).waitFor();
@@ -326,7 +332,7 @@ for (const width of [1440, 390]) {
     await button('Expand Research').click();
     await button('Parked').click();
     await card(parked).waitFor();
-    assert.match(await page.locator('#boardLive').innerText(), /^2 open deals · 1 parked/);
+    assert.match(await page.locator('#boardLive').innerText(), /^3 open deals · 1 parked/);
     await page.locator('#kanban').screenshot({ path: join(evidence, `phase-attention-${width}-board.png`) });
     await button('List').click();
     await card(late).getByText('Due Nov 17', { exact: true }).waitFor();
@@ -344,7 +350,12 @@ for (const width of [1440, 390]) {
     await page.screenshot({ path: join(evidence, `phase-attention-${width}-detail.png`) });
 
     for (const view of ['closed', 'lost']) {
-      failHistoryRead = true;
+      openMetric = { status: 'unavailable' };
+    await page.goto(url);
+    await card(late).waitFor();
+    assert.match(await page.locator('#boardLive').innerText(), /^Open count unavailable · 1 parked/);
+
+    failHistoryRead = true;
       await page.goto(`${url}&view=${view}`);
       await page.getByText(`Could not load ${view} deals.`, { exact: true }).waitFor({ timeout: 3000 });
       assert.equal(await page.getByText(`No ${view} deals.`, { exact: true }).count(), 0);

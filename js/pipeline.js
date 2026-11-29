@@ -105,6 +105,7 @@ const state = {
   nextDealSaves: false,
   boardFromEngine: false,
   boardRead: false,
+  openDealCount: undefined,
   prospectCount: null,
   unplaced: 0,
 };
@@ -429,7 +430,8 @@ function renderBoardMessage(status = state.boardSync?.status()) {
     return;
   }
   if (!state.boardRead) { say('Updating…'); return; }
-  const headline = boardHeadline(groupByColumn(visibleBoardDeals()));
+  const unfiltered = !state.personalScope && state.filter === 'all' && state.scopeFilter === 'all';
+  const headline = boardHeadline(groupByColumn(visibleBoardDeals()), unfiltered ? state.openDealCount : undefined);
   // Deals without a next step leave prospects out: they are not deals yet.
   const count = state.scopeFilter === 'no-next-step' ? null : state.prospectCount;
   say(typeof count === 'number' ? `${headline} · ${count} prospect${count === 1 ? '' : 's'}` : headline);
@@ -672,6 +674,9 @@ function applyBoardSnapshot(board) {
   const boardFromEngine = board.board_from_engine === true;
   const boardSourceChanged = state.boardFromEngine !== boardFromEngine;
   state.boardFromEngine = boardFromEngine;
+  const count = board.open_deals?.count;
+  // Legacy boards do not return a metric; an unavailable metric must not be recomputed.
+  state.openDealCount = board.open_deals === undefined ? undefined : Number.isSafeInteger(count) && count >= 0 ? count : null;
   $('mondayReviewLink').hidden = board.engine_prospects !== true;
   syncProspects(board.engine_prospects === true);
   if (boardSourceChanged || saveSwitchChanged) renderReceipts();

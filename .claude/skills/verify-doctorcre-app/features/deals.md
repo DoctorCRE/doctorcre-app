@@ -82,3 +82,5 @@ companion at start. If the recording's report is still `awaiting_context`
 when this page next looks at it — the page was closed at start, or the index
 failed — it is supplied again then, and the companion processes the
 transcript it already has.
+
+The unfiltered Local Deals headline uses `board.open_deals.count` when the engine supplies it. Owner and shortcut filters count their own visible board cards. The parked count is independent of whether its lane is open. `test/dealroom-acceptance-browser.test.mjs` covers the headline and filters at phone and desktop widths.
