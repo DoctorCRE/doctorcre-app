@@ -52,8 +52,9 @@ test('the after-hook closes successful browsers even when a cached launch reject
   await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', script], { timeout: 30_000 });
 });
 
-test('routed page close waits for an active fixture response', async () => {
+test('routed page close waits for an active fixture response', async t => {
   const server = await startFixture({ routes: new Map([['/fixture', { body: 'fixture' }]]) });
+  t.after(() => server.close());
   const browser = await chromium.launch();
   try {
     const routed = await browser.newRoutedPage();
@@ -74,7 +75,7 @@ test('routed page close waits for an active fixture response', async () => {
       } catch (error) { routeResult(error); }
     });
     const navigation = routed.page.goto(`${server.origin}/fixture`).catch(() => {});
-    await routeStarted;
+    await Promise.race([routeStarted, routeDone.then(error => { if (error) throw error; })]);
     const closeContext = context.close.bind(context);
     let closingContext = false;
     context.close = async () => {
@@ -88,7 +89,6 @@ test('routed page close waits for an active fixture response', async () => {
     await navigation;
   } finally {
     await browser.close();
-    await server.close();
   }
 });
 
