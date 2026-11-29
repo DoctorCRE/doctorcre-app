@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { codeRuleIssues } from "../scripts/client-lint-rules.mjs";
@@ -73,4 +73,24 @@ test("shared hook injects rules once, reports Biome violations and rejects malfo
   });
   assert.equal(javascript.status, 0);
   assert.equal(javascript.stdout, "");
+});
+
+test("hook works with a read-only Git directory", (t) => {
+  const root = temporaryDirectory("typescript-hook-readonly-", t);
+  execFileSync("git", ["init", "-q", root]);
+  mkdirSync(join(root, "node_modules"));
+  symlinkSync(new URL("../node_modules/.bin", import.meta.url).pathname, join(root, "node_modules/.bin"), "dir");
+  copyFileSync(new URL("../biome.json", import.meta.url), join(root, "biome.json"));
+  writeFileSync(join(root, "good.ts"), "export const value = 1;\n");
+  chmodSync(join(root, ".git"), 0o555);
+
+  const script = new URL("../scripts/agent-typescript-hook.ts", import.meta.url).pathname;
+  const result = spawnSync(process.execPath, [script, "readonly-session", "good.ts"], {
+    cwd: root,
+    env: { ...process.env, TMPDIR: root },
+    encoding: "utf8",
+  });
+  chmodSync(join(root, ".git"), 0o755);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Use unknown/);
 });

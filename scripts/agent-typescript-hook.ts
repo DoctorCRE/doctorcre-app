@@ -1,6 +1,7 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { codeRuleIssues } from "./client-lint-rules.mjs";
 
@@ -20,10 +21,8 @@ const session = args.shift();
 if (!session || args.length === 0) throw Error("Usage: node scripts/agent-typescript-hook.ts SESSION FILE...");
 const files = args.filter((path) => /\.[cm]?tsx?$/.test(path));
 if (files.length) {
-  const digest = createHash("sha256").update(session).digest("hex");
-  const state = execFileSync("git", ["rev-parse", "--git-path", `typescript-hook-${digest}`], {
-    encoding: "utf8",
-  }).trim();
+  const digest = createHash("sha256").update(process.cwd()).update("\0").update(session).digest("hex");
+  const state = resolve(tmpdir(), `typescript-hook-${digest}`);
   try {
     writeFileSync(state, "", { flag: "wx" });
     process.stdout.write(`${rules}\n`);
