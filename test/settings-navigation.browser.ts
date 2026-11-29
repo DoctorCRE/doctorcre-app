@@ -79,6 +79,12 @@ test("Opening page settings work at desktop and phone widths", async (t) => {
       await page.goto(homeLink);
       await page.locator("#homeRoot[data-home-ready]").waitFor({ state: "attached" });
       assert.equal(page.url(), homeLink);
+      await page.goBack();
+      assert.equal(page.url(), link);
+      await page.reload();
+      assert.equal(page.url(), link);
+      await page.goForward();
+      assert.equal(page.url(), homeLink);
 
       await page.goto(`${settings}?actor=dell`);
       assert.equal(await selected(), "Home");
@@ -90,6 +96,63 @@ test("Opening page settings work at desktop and phone widths", async (t) => {
       await page.goto(home);
       await page.locator("#homeRoot[data-home-ready]").waitFor({ state: "attached" });
       assert.equal(page.url(), home);
+
+      await page.evaluate(() => localStorage.setItem("dealroom-open-on-joe", "/invalid"));
+      await page.goto(home);
+      await page.locator("#homeRoot[data-home-ready]").waitFor({ state: "attached" });
+      assert.equal(page.url(), home);
+    });
+  }
+});
+
+test("A fresh launch paints the saved page first even with a delayed session", async (t) => {
+  const server = await (await createQaServer()).start();
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  for (const [width, name, destination] of [
+    [1440, "Deals", "/deals"],
+    [390, "Calendar", "/calendar"],
+  ] as const) {
+    await t.test(`${width}px paints ${name} first`, async (t) => {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      t.after(() => page.close());
+      const origin = "https://app.doctorcre.com";
+      const seeded = await page.request.post(`${server.origin}/api/test/seed`, {
+        data: { namespace: `settings-first-paint-${width}`, viewer: "joe", reset: true },
+      });
+      assert.equal(seeded.ok(), true);
+      const requested = Promise.withResolvers<void>();
+      const releaseSession = Promise.withResolvers<void>();
+      await page.route(`${origin}/**`, async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/auth/session") {
+          requested.resolve();
+          await releaseSession.promise;
+          return route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic" } });
+        }
+        const response = await route.fetch({ url: `${server.origin}${url.pathname}${url.search}` });
+        await route.fulfill({ response });
+      });
+      await page.addInitScript((path) => localStorage.setItem("dealroom-open-on-joe", path), destination);
+
+      try {
+        await page.goto(origin, { waitUntil: "domcontentloaded" });
+        await requested.promise;
+        await page.evaluate(
+          () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+        );
+        const home = page.getByRole("link", { name: "Home", exact: true }).and(page.locator('[aria-current="page"]'));
+        assert.equal(await home.isVisible(), false, "Home painted before the session resolved");
+        assert.equal(await page.getByText("Loading…", { exact: true }).isVisible(), true);
+      } finally {
+        releaseSession.resolve();
+      }
+
+      await page.waitForURL(`${origin}${destination}`);
+      const current = page.getByRole("link", { name, exact: true }).and(page.locator('[aria-current="page"]'));
+      await current.waitFor();
     });
   }
 });
