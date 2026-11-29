@@ -37,11 +37,16 @@ test("a board task reads what to do and its deal, never the name twice", () => {
         open_actions: [
           { id: "a1", item_id: "next_action:a1", description: "Send the floor plan" },
           { id: "a2", item_id: "next_action:a2", description: "example clinic move" },
+          { id: "a3", item_id: "next_action:a3", description: "Call Example Clinic Move about the plans" },
         ],
       },
     ],
   };
-  assert.deepEqual(labels({ board }, "Task"), ["Send the floor plan · Example Clinic Move", "example clinic move"]);
+  assert.deepEqual(labels({ board }, "Task"), [
+    "Send the floor plan · Example Clinic Move",
+    "example clinic move",
+    "Call Example Clinic Move about the plans",
+  ]);
 });
 
 test("a Home task whose title is its record name shows the name once", async () => {
@@ -55,7 +60,7 @@ test("a Home task whose title is its record name shows the name once", async () 
   assert.deepEqual(labels({ inbox }, "Task"), ["Dr. Example Person", "Call the office · Dr. Example Person"]);
 });
 
-test("contacts that share a name each say their role and city", () => {
+test("one party keeps its linked record and separate same-name parties show context", () => {
   const node = (id: string, name: string, kind: string, territory: string | null) => ({
     id: `party:${id}`,
     record_id: id,
@@ -66,8 +71,10 @@ test("contacts that share a name each say their role and city", () => {
   });
   const network = {
     nodes: [
-      node("p1", "Dr. Example Person", "client", "Springfield"),
-      node("p2", "dr. example person", "lead", null),
+      node("p1", "Dr. Example Person", "contact", "Springfield"),
+      { ...node("p1", "Dr. Example Person", "client", "Region One"), city: "Springfield" },
+      { ...node("p2", "dr. example person", "lead", null), company_name: "Example Practice" },
+      node("p3", "Example Vendor Co", "vendor", "Shelbyville"),
       node("p3", "Example Vendor Co", "vendor", "Shelbyville"),
       node("p4", "Dr. Example Person", "contact", "Capital City"),
       { ...node("p5", "Dr. Example Person", "contact", "Ogdenville"), contact_state: "retired" },
@@ -75,8 +82,34 @@ test("contacts that share a name each say their role and city", () => {
   };
   assert.deepEqual(labels({ network }, "Contact"), [
     "Dr. Example Person · Client, Springfield",
-    "dr. example person · Lead",
+    "dr. example person · Lead, Example Practice",
     "Example Vendor Co",
     "Dr. Example Person · Contact, Capital City",
+  ]);
+});
+
+test("legacy Enrich tasks are hidden from both task feeds", async () => {
+  const board = {
+    deals: [
+      {
+        id: "deal-1",
+        name: "Example Clinic",
+        open_actions: [
+          { id: "a1", item_id: "next_action:a1", description: "Enrich: confirm the referral history" },
+          { id: "a2", item_id: "next_action:a2", description: "Send the lease" },
+        ],
+      },
+    ],
+  };
+  const inbox: unknown = await fixtureInboxRpc()("read-home-inbox-v5", {});
+  assert.ok(typeof inbox === "object" && inbox !== null && "items" in inbox && Array.isArray(inbox.items));
+  const [first, second] = inbox.items;
+  inbox.items = [
+    { ...first, title: "Enrich: confirm the employer" },
+    { ...second, title: "Ask about the Enrich program", context_label: "Example Office" },
+  ];
+  assert.deepEqual(labels({ board, inbox }, "Task"), [
+    "Send the lease · Example Clinic",
+    "Ask about the Enrich program · Example Office",
   ]);
 });

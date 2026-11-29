@@ -30,10 +30,18 @@ const recordPages: Record<string, (id: string) => string> = {
   vendor: (id) => `/vendors?record=${encodeURIComponent(id)}`,
 };
 const resultCount = (count: number) => `${count} ${count === 1 ? "result" : "results"}`;
-const nameKey = (name: string) => name.trim().toLocaleLowerCase();
-const taskLabel = (what: string, record: unknown) =>
-  text(record) && nameKey(record) !== nameKey(what) ? `${what} · ${record}` : what;
+const nameKey = (name: string) => name.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+const internalTask = (what: string) => /^\s*enrich\s*:/i.test(what);
+
+function taskLabel(what: string, record: unknown) {
+  if (!text(record)) return what;
+  const name = nameKey(record).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const mention = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])${name}(?![\p{L}\p{M}\p{N}])`, "u");
+  return mention.test(nameKey(what)) ? what : `${what} · ${record}`;
+}
+
 const roleLabels: Record<string, string> = { vendor: "Vendor", client: "Client", lead: "Lead", contact: "Contact" };
+const contactKinds = Object.keys(roleLabels);
 
 function boardDestinations(board: unknown): RecordDestination[] {
   if (!record(board) || !Array.isArray(board.deals)) throw Error("Invalid board");
@@ -61,7 +69,7 @@ function boardDestinations(board: unknown): RecordDestination[] {
     result.push({ id: `deal:${deal.id}`, label: deal.name, kind: "Deal", href });
     if (Array.isArray(deal.open_actions))
       for (const action of deal.open_actions) {
-        if (record(action) && text(action.item_id) && text(action.description))
+        if (record(action) && text(action.item_id) && text(action.description) && !internalTask(action.description))
           result.push({
             id: `task:${action.item_id}`,
             label: taskLabel(action.description, deal.name),
@@ -75,29 +83,36 @@ function boardDestinations(board: unknown): RecordDestination[] {
 
 function contactDestinations(network: unknown): RecordDestination[] {
   if (!record(network) || !Array.isArray(network.nodes)) throw Error("Invalid contacts");
-  const contacts: { id: string; name: string; detail: string; href: string }[] = [];
+  const contacts = new Map<string, { name: string; detail: string; href: string; priority: number }>();
   for (const node of network.nodes) {
     if (
       !record(node) ||
       !text(node.id) ||
       !text(node.name) ||
-      !["vendor", "client", "lead", "contact", "deal"].includes(String(node.kind))
+      !(node.kind === "deal" || contactKinds.includes(String(node.kind)))
     )
       throw Error("Invalid contact");
     if (node.kind === "deal" || node.contact_state === "retired") continue;
-    const page = recordPages[String(node.kind)];
-    contacts.push({
-      id: node.id,
+    const kind = String(node.kind);
+    const page = recordPages[kind];
+    const priority = contactKinds.indexOf(kind);
+    const existing = contacts.get(node.id);
+    if (existing && existing.priority <= priority) continue;
+    contacts.set(node.id, {
       name: node.name,
-      detail: [roleLabels[String(node.kind)], node.territory].filter(text).join(", "),
+      detail: [roleLabels[kind], node.city === undefined ? node.territory : node.city, node.company_name]
+        .filter(text)
+        .join(", "),
       href: page && text(node.record_id) ? page(node.record_id) : `/relationships?node=${encodeURIComponent(node.id)}`,
+      priority,
     });
   }
   const named = new Map<string, number>();
-  for (const { name } of contacts) named.set(nameKey(name), (named.get(nameKey(name)) ?? 0) + 1);
+  for (const { name } of contacts.values()) named.set(nameKey(name), (named.get(nameKey(name)) ?? 0) + 1);
   // Ruling 35(6): people who share a name say which one they are.
-  return contacts.map(({ name, detail, ...contact }) => ({
-    ...contact,
+  return Array.from(contacts, ([id, { name, detail, href }]) => ({
+    id,
+    href,
     kind: "Contact",
     label: (named.get(nameKey(name)) ?? 0) > 1 ? `${name} · ${detail}` : name,
   }));
@@ -127,7 +142,11 @@ export function destinations({
     const snapshot = parseSnapshot(inbox);
     if (snapshot.truncated) inboxNotice = "Some Home tasks are not shown.";
     return snapshot.items
-      .filter((item) => item.source_type === "next_action" || item.source_type === "capture_post_call_action")
+      .filter(
+        (item) =>
+          (item.source_type === "next_action" || item.source_type === "capture_post_call_action") &&
+          !internalTask(item.title),
+      )
       .map((item) => ({
         id: `task:${item.item_id}`,
         label: taskLabel(item.title, item.context_label),
