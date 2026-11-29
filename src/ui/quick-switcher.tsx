@@ -34,10 +34,24 @@ const nameKey = (name: string) => name.trim().replace(/\s+/g, " ").toLocaleLower
 const internalTask = (what: string) => /^\s*enrich\s*:/i.test(what);
 
 function taskLabel(what: string, record: unknown) {
-  if (!text(record)) return what;
-  const name = nameKey(record).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const mention = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])${name}(?![\p{L}\p{M}\p{N}])`, "u");
-  return mention.test(nameKey(what)) ? what : `${what} · ${record}`;
+  const seen = new Set<string>();
+  const parts = what.split(" · ").filter((part) => {
+    const key = nameKey(part);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const label = parts.join(" · ");
+  if (!text(record)) return label;
+  const name = nameKey(record);
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const mention = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])${escapedName}(?![\p{L}\p{M}\p{N}])`, "u");
+  const suffix = parts.at(-1);
+  if (suffix && nameKey(suffix) === name) {
+    const instruction = parts.slice(0, -1).join(" · ");
+    if (mention.test(nameKey(instruction))) return instruction;
+  }
+  return mention.test(nameKey(label)) ? label : `${label} · ${record}`;
 }
 
 const roleLabels: Record<string, string> = { vendor: "Vendor", client: "Client", lead: "Lead", contact: "Contact" };
@@ -81,9 +95,19 @@ function boardDestinations(board: unknown): RecordDestination[] {
   return result;
 }
 
+type ContactRow = {
+  name: string;
+  kind: string;
+  city: string | undefined;
+  territory: string | undefined;
+  company: string | undefined;
+  href: string;
+  priority: number;
+};
+
 function contactDestinations(network: unknown): RecordDestination[] {
   if (!record(network) || !Array.isArray(network.nodes)) throw Error("Invalid contacts");
-  const contacts = new Map<string, { name: string; detail: string; href: string; priority: number }>();
+  const contacts = new Map<string, [ContactRow, ...ContactRow[]]>();
   for (const node of network.nodes) {
     if (
       !record(node) ||
@@ -95,22 +119,35 @@ function contactDestinations(network: unknown): RecordDestination[] {
     if (node.kind === "deal" || node.contact_state === "retired") continue;
     const kind = String(node.kind);
     const page = recordPages[kind];
-    const priority = contactKinds.indexOf(kind);
-    const existing = contacts.get(node.id);
-    if (existing && existing.priority <= priority) continue;
-    contacts.set(node.id, {
+    const row: ContactRow = {
       name: node.name,
-      detail: [roleLabels[kind], node.city === undefined ? node.territory : node.city, node.company_name]
-        .filter(text)
-        .join(", "),
+      kind,
+      city: text(node.city) ? node.city : undefined,
+      territory: node.city === undefined && text(node.territory) ? node.territory : undefined,
+      company: text(node.company_name) ? node.company_name : undefined,
       href: page && text(node.record_id) ? page(node.record_id) : `/relationships?node=${encodeURIComponent(node.id)}`,
-      priority,
-    });
+      priority: contactKinds.indexOf(kind),
+    };
+    const rows = contacts.get(node.id);
+    if (rows) rows.push(row);
+    else contacts.set(node.id, [row]);
   }
+  const parties = Array.from(contacts, ([id, rows]) => {
+    rows.sort((a, b) => a.priority - b.priority);
+    const [preferred] = rows;
+    const city = rows.find((row) => row.city)?.city ?? rows.find((row) => row.territory)?.territory;
+    const company = rows.find((row) => row.company)?.company;
+    return {
+      id,
+      name: preferred.name,
+      href: preferred.href,
+      detail: [roleLabels[preferred.kind], city, company].filter(text).join(", "),
+    };
+  });
   const named = new Map<string, number>();
-  for (const { name } of contacts.values()) named.set(nameKey(name), (named.get(nameKey(name)) ?? 0) + 1);
+  for (const { name } of parties) named.set(nameKey(name), (named.get(nameKey(name)) ?? 0) + 1);
   // Ruling 35(6): people who share a name say which one they are.
-  return Array.from(contacts, ([id, { name, detail, href }]) => ({
+  return parties.map(({ id, name, detail, href }) => ({
     id,
     href,
     kind: "Contact",

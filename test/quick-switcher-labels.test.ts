@@ -19,7 +19,7 @@ const {
   destinations,
   fixtureInboxRpc,
 }: {
-  destinations: (sources: Sources) => { items: { kind: string; label: string }[] };
+  destinations: (sources: Sources) => { items: { kind: string; label: string; href: string }[] };
   fixtureInboxRpc: () => (name: string, args: unknown) => Promise<unknown>;
 } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
@@ -60,6 +60,30 @@ test("a Home task whose title is its record name shows the name once", async () 
   assert.deepEqual(labels({ inbox }, "Task"), ["Dr. Example Person", "Call the office · Dr. Example Person"]);
 });
 
+test("stored task labels show a repeated record name once", async () => {
+  const board = {
+    deals: [
+      {
+        id: "deal-1",
+        name: "Example Clinic",
+        open_actions: [
+          { id: "a1", item_id: "next_action:a1", description: "Example Clinic · Example Clinic" },
+          { id: "a2", item_id: "next_action:a2", description: "Call Example Clinic about the tour · Example Clinic" },
+        ],
+      },
+    ],
+  };
+  const inbox: unknown = await fixtureInboxRpc()("read-home-inbox-v5", {});
+  assert.ok(typeof inbox === "object" && inbox !== null && "items" in inbox && Array.isArray(inbox.items));
+  const [first] = inbox.items;
+  inbox.items = [{ ...first, title: "Example Office · example  office", context_label: null }];
+  assert.deepEqual(labels({ board, inbox }, "Task"), [
+    "Example Clinic",
+    "Call Example Clinic about the tour",
+    "Example Office",
+  ]);
+});
+
 test("one party keeps its linked record and separate same-name parties show context", () => {
   const node = (id: string, name: string, kind: string, territory: string | null) => ({
     id: `party:${id}`,
@@ -86,6 +110,24 @@ test("one party keeps its linked record and separate same-name parties show cont
     "Example Vendor Co",
     "Dr. Example Person · Contact, Capital City",
   ]);
+});
+
+test("same-name leads retain identifying context from their contact rows and open their lead records", () => {
+  const network = {
+    nodes: [
+      { id: "party:sample-one", name: "Sam Example", kind: "lead", record_id: "lead-1", territory: "Region One" },
+      { id: "party:sample-one", name: "Sam Example", kind: "contact", city: "Springfield" },
+      { id: "party:sample-two", name: "Sam Example", kind: "contact", company_name: "Example Practice" },
+      { id: "party:sample-two", name: "Sam Example", kind: "lead", record_id: "lead-2", city: null },
+    ],
+  };
+  assert.deepEqual(
+    destinations({ network }).items.map(({ label, href }) => ({ label, href })),
+    [
+      { label: "Sam Example · Lead, Springfield", href: "/leads?lead=lead-1" },
+      { label: "Sam Example · Lead, Example Practice", href: "/leads?lead=lead-2" },
+    ],
+  );
 });
 
 test("legacy Enrich tasks are hidden from both task feeds", async () => {
