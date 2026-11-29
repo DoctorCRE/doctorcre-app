@@ -65,47 +65,43 @@ export const navigationItems = [
 
 const openingPages = navigationItems.filter(({ href }) => ["/", "/deals", "/calendar"].includes(href));
 
-export function applyOpeningPagePreference(root, partner) {
+export function isOpeningPageLaunch(root) {
   const win = root.defaultView;
-  const select = root.getElementById("openingPage");
   const { href, origin } = win.location;
   const navigation = win.performance.getEntriesByType("navigation")[0];
   // Home links within the app share the launch URL.
-  const launch = href === origin + "/" && !root.referrer.startsWith(origin + "/")
+  return href === origin + "/" && !root.referrer.startsWith(origin + "/")
     && navigation?.type === "navigate" && navigation.redirectCount === 0;
-  if (!select && !launch) return false;
+}
 
-  // A display preference survives sign-out, like the device's theme.
-  const key = `dealroom-open-on-${partner}`;
-  const read = () => {
+// A display preference survives sign-out, like the device's theme.
+const openingPageKey = partner => `dealroom-open-on-${partner}`;
+
+export function openingPagePreference(win, partner) {
+  try {
+    const saved = win.localStorage.getItem(openingPageKey(partner));
+    if (openingPages.some(page => page.href === saved)) return saved;
+  } catch {}
+  return "/";
+}
+
+export function mountOpeningPageSetting(root, partner) {
+  const select = root.getElementById("openingPage");
+  if (!select || !select.disabled) return;
+  const win = root.defaultView;
+  const message = root.getElementById("openingPageMessage");
+  select.replaceChildren(...openingPages.map(({ label, href }) => new win.Option(label, href)));
+  select.value = openingPagePreference(win, partner);
+  select.disabled = false;
+  select.addEventListener("change", () => {
     try {
-      const saved = win.localStorage.getItem(key);
-      if (openingPages.some(page => page.href === saved)) return saved;
-    } catch {}
-    return "/";
-  };
-
-  if (select) {
-    const message = root.getElementById("openingPageMessage");
-    select.replaceChildren(...openingPages.map(({ label, href }) => new win.Option(label, href)));
-    select.value = read();
-    select.disabled = false;
-    select.addEventListener("change", () => {
-      try {
-        win.localStorage.setItem(key, select.value);
-        message.textContent = "";
-      } catch {
-        select.value = read();
-        message.textContent = "Couldn’t save on this device.";
-      }
-    });
-    return false;
-  }
-
-  const destination = read();
-  if (destination === "/") return false;
-  win.location.replace(destination);
-  return true;
+      win.localStorage.setItem(openingPageKey(partner), select.value);
+      message.textContent = "";
+    } catch {
+      select.value = openingPagePreference(win, partner);
+      message.textContent = "Couldn’t save on this device.";
+    }
+  });
 }
 
 export const toursDestination = { label: "Tours", href: "/tours" };
