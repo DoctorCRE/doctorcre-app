@@ -236,6 +236,7 @@ for (const first of ['board', 'contacts']) test(`shell full source reads run in 
 
 test('shell keeps pages and Retry when both sources fail, empty is successful', async () => {
   const browser = await chromium.launch();
+  const releaseBoard = Promise.withResolvers();
   try {
     const page = await browser.newPage();
     const modes = { board: 'http', contacts: 'network' };
@@ -243,10 +244,23 @@ test('shell keeps pages and Retry when both sources fail, empty is successful', 
     await status(page, messages.none);
     await page.getByRole('option', { name: 'Calendar Page', exact: true }).waitFor();
     modes.board = 'empty';
+    const boardRequest = request => new URL(request.url()).pathname === '/mcp'
+      && request.postDataJSON()?.params?.name === 'deal-room-board';
+    await page.route('**/mcp', async route => {
+      if (boardRequest(route.request())) await releaseBoard.promise;
+      return route.fallback();
+    });
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    // The contacts failure can show this status while the board read is pending.
     await status(page, messages.board);
+    const boardResponse = page.waitForResponse(response => response.ok() && boardRequest(response.request()));
+    releaseBoard.resolve();
+    await boardResponse;
     assert.deepEqual(reads, { board: 2, contacts: 2 });
-  } finally { await browser.close(); }
+  } finally {
+    releaseBoard.resolve();
+    await browser.close();
+  }
 });
 
 test('shell Retry replaces partial results with current results and removes inaccessible recents', async () => {
