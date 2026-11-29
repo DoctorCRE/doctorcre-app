@@ -104,7 +104,9 @@ const dimensions = [
 );
 
 async function visibleDealRows(page: Page) {
-  return page.locator(".deal-list .deal-row").evaluateAll((rows) => {
+  return page.locator(".deal-list .deal-row").evaluateAll(async (rows) => {
+    // Today resizes the top bar, whose observer can move the view controls to a separate row.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
     const area = document.querySelector("#kanban")?.getBoundingClientRect();
     return rows.filter((row) => {
       const box = row.getBoundingClientRect();

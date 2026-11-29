@@ -498,14 +498,15 @@ function renderBoard() {
   $('boardTimeline').hidden = !timeline;
   $('boardTimelineTools').hidden = !timeline;
   const heading = $('boardHeading');
+  const summary = $('boardSummary');
   if (timeline) {
     const topbar = $('appTopbar');
     if (topbar && heading.parentElement !== topbar) topbar.append(heading);
-  } else if (heading.parentElement !== $('main')) {
-    $('boardSummary').before(heading);
+  } else if (heading.parentElement !== summary.parentElement) {
+    summary.before(heading);
   }
   board.hidden = timeline || ['closed','lost'].includes(state.view);
-  $('boardSummary').hidden = timeline || ['closed','lost'].includes(state.view);
+  summary.hidden = timeline || ['closed','lost'].includes(state.view);
   $('closedDealsView').hidden = !['closed','lost'].includes(state.view);
   $('parkedToggle').hidden = timeline || ['closed','lost'].includes(state.view);
   if (['closed','lost'].includes(state.view)) { renderClosedDeals(); return; }

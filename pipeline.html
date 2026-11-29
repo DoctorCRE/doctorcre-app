@@ -60,7 +60,9 @@
     </div>
 
     <div class="app-section-tabs" data-layout-slot="title"><nav aria-label="Deals pages"><a href="/deals" aria-current="page">Local Deals</a><a href="/deals?view=national" aria-label="National Accounts"><span>National<span class="wide-only"> Accounts</span></span></a></nav><h1 id="pageTitle" class="sr-only" tabindex="-1">Local Deals</h1><div class="deal-crumb"><button id="panelClose" type="button" aria-label="Back to deals">Deals</button><h1 id="panelTitle" tabindex="-1">Deal</h1></div></div>
-    <div id="boardHeading" class="dealroom-heading"><div class="deal-heading-actions"><button class="btn" type="button" id="receiptsOpen" aria-controls="appToday">Recent changes <span id="receiptsCount">0</span></button><a class="btn" id="mondayReviewLink" href="/deals?view=review" hidden>Monday review</a></div>
+    <div class="board-header">
+      <div id="boardHeading" class="dealroom-heading">
+        <div class="deal-heading-actions"><button class="btn" type="button" id="receiptsOpen" aria-controls="appToday">Recent changes <span id="receiptsCount">0</span></button><a class="btn" id="mondayReviewLink" href="/deals?view=review" hidden>Monday review</a></div>
         <div data-layout-slot="status" class="hero-meta">
           <span id="deploymentBadge" class="small"></span>
           <span id="syncStatus"><span class="as-of" id="boardAsOf"></span></span>
@@ -69,11 +71,12 @@
           <button class="btn icon-btn" type="button" data-layout-refresh id="retryRead" aria-label="Refresh" title="Refresh">↻</button>
         </div>
         <button class="btn btn-primary" type="button" id="addDealOpen" aria-haspopup="dialog">Add deal</button>
-    </div>
+      </div>
 
-    <div id="boardSummary">
-      <p id="boardLive" aria-live="polite" role="status">Updating…</p>
-      <button class="btn" id="openDealsDefinitionOpen" type="button" aria-haspopup="dialog" aria-controls="openDealsDefinition" hidden>What counts?</button>
+      <div id="boardSummary">
+        <p id="boardLive" aria-live="polite" role="status">Updating…</p>
+        <button class="btn" id="openDealsDefinitionOpen" type="button" aria-haspopup="dialog" aria-controls="openDealsDefinition" hidden>What counts?</button>
+      </div>
     </div>
     <p class="sr-only" id="dragLive" aria-live="assertive"></p>
 
