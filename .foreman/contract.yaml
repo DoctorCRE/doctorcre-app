@@ -17,11 +17,17 @@ start:
 # The fixture preview starts with no secrets.
 secrets: []
 verify_skill: .claude/skills/verify-doctorcre-app/SKILL.md
+# Foreman pins this YAML at admission. Blob IDs keep the commands on the reviewed code.
 mutation:
-  command: node .foreman/mutate.ts
+  command: >-
+    adapter=$(git --no-replace-objects cat-file blob eff37e02f7a447fba24759052aadf8609351405b) || exit 126;
+    exec node --input-type=module-typescript --eval "$adapter"
   sample_cap: 10
 production_check:
   # Production publication starts after the main-push CI run finishes.
-  command: node .foreman/production-check.ts "$1" 3000
+  command: >-
+    adapter=$(git --no-replace-objects cat-file blob 78ec59c12217a623512172f7dae1d2a14b4a130a) &&
+    reader=$(git --no-replace-objects cat-file blob 5d7461f9a728e35b50beadcdb0c5d17614632aa8) || exit 3;
+    exec node --input-type=module-typescript --eval "$adapter" -- "$1" 3000 "$reader"
   not_deployed_exit: 3
   timeout_seconds: 3005

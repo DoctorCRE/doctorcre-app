@@ -1,13 +1,20 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, globSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import {
+  constants,
+  cpSync,
+  existsSync,
+  globSync,
+  mkdtempDisposableSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
-const stop = new AbortController();
-process.once("SIGINT", () => stop.abort(130));
-process.once("SIGTERM", () => stop.abort(143));
 
 function replacement(statement: string): string | undefined {
   const condition = /^if \((.+)\) \{$/u.exec(statement);
@@ -16,11 +23,11 @@ function replacement(statement: string): string | undefined {
   if (statement === "return true;") return "return false;";
 }
 
-async function runTests(tests: string[]) {
+async function runTests(tests: string[], cwd: string) {
   try {
     await exec(process.execPath, ["--test", "--test-concurrency=4", ...tests], {
       env: { ...process.env, NODE_TEST_CONTEXT: undefined },
-      signal: stop.signal,
+      cwd,
       timeout: 75_000,
       maxBuffer: 4 * 1024 * 1024,
     });
@@ -32,14 +39,12 @@ async function runTests(tests: string[]) {
   }
 }
 
-async function mutate(samples: string[]) {
-  if (!samples.some(Boolean)) return;
-  const tests = globSync(["{test,src}/**/*.test.ts", "test/*-check.test.mjs"])
+async function mutate(samples: string[], cwd: string) {
+  const tests = globSync(["{test,src}/**/*.test.ts", "test/*-check.test.mjs"], { cwd })
     .sort()
-    .map((file) => ({ file, source: readFileSync(file, "utf8") }));
+    .map((file) => ({ file, source: readFileSync(join(cwd, file), "utf8") }));
   const baselines = new Set<string>();
   for (const line of samples) {
-    stop.signal.throwIfAborted();
     const match = /^((?:js|src)\/[\w./-]+\.(?:js|mjs|ts|tsx)):([1-9]\d*)$/u.exec(line);
     const [, file, number] = match ?? [];
     if (
@@ -49,9 +54,10 @@ async function mutate(samples: string[]) {
       /\.(?:d|test|spec|generated|browser)\.[^.]+$/u.test(file)
     )
       continue;
-    if (!existsSync(file) || realpathSync(file) !== resolve(file)) continue;
+    const path = resolve(cwd, file);
+    if (!existsSync(path) || realpathSync(path) !== path) continue;
 
-    const original = readFileSync(file, "utf8");
+    const original = readFileSync(path, "utf8");
     const lines = original.split("\n");
     const index = Number(number) - 1;
     const content = lines[index];
@@ -72,7 +78,7 @@ async function mutate(samples: string[]) {
       .map((test) => test.file);
     if (!matching.length) continue;
     if (!baselines.has(file)) {
-      const failure = await runTests(matching);
+      const failure = await runTests(matching, cwd);
       if (failure) throw Error(`Tests failed before mutating ${file}\n${failure}`);
       baselines.add(file);
     }
@@ -80,26 +86,37 @@ async function mutate(samples: string[]) {
     const occurrence = lines.slice(0, index).filter((prior) => prior.trim() === statement).length;
     const id = createHash("sha256").update(`${file}\n${statement}\n${occurrence}`).digest("hex").slice(0, 12);
     lines[index] = content.replace(statement, () => changed);
-    stop.signal.throwIfAborted();
     let failed: string | undefined;
     try {
-      writeFileSync(file, lines.join("\n"));
-      failed = await runTests(matching);
+      writeFileSync(path, lines.join("\n"));
+      failed = await runTests(matching, cwd);
     } finally {
-      writeFileSync(file, original);
+      writeFileSync(path, original);
     }
-    stop.signal.throwIfAborted();
     console.log(JSON.stringify({ line, id: `${file}:${id}`, result: failed ? "killed" : "survived" }));
   }
 }
 
-try {
-  await mutate(readFileSync(0, "utf8").split(/\r?\n/u));
-} catch (error) {
-  const reason: unknown = stop.signal.reason;
-  if (typeof reason === "number") process.exitCode = reason;
-  else {
-    console.error(error instanceof Error ? error.message : error);
-    process.exitCode = 126;
+async function run(samples: string[]) {
+  if (!samples.some(Boolean)) return;
+  const checkout = realpathSync(process.cwd());
+  const temp = realpathSync(tmpdir());
+  if (temp === checkout || temp.startsWith(`${checkout}${sep}`)) {
+    throw Error("Mutation tests need a temporary directory outside the checkout");
   }
+  using copy = mkdtempDisposableSync(join(temp, "foreman-mutation-"));
+  cpSync(checkout, copy.path, {
+    recursive: true,
+    verbatimSymlinks: true,
+    mode: constants.COPYFILE_FICLONE,
+    filter: (path) => path !== join(checkout, ".git"),
+  });
+  await mutate(samples, copy.path);
+}
+
+try {
+  await run(readFileSync(0, "utf8").split(/\r?\n/u));
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 126;
 }
