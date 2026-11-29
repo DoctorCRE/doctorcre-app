@@ -194,13 +194,13 @@ test("A chosen day opens on screen from every entry point and closing it returns
           await expect(chip).toBeFocused();
         });
 
-        await t.test("closing an empty day on a phone moves focus to a day still shown", async () => {
+        await t.test("closing an empty day opened by its link focuses that date", async () => {
           await page.goto(`${app}/calendar?${month}&day=2026-10-21`);
           await expect(page.locator("#dayPanelTitle")).toContainText("Oct 21");
           await page.getByRole("button", { name: "Close day" }).click();
           const focused = page.locator(".cal-day-open:focus");
           await expect(focused).toBeVisible();
-          await expect(focused).toHaveAttribute("data-select-day", "2026-10-20");
+          await expect(focused).toHaveAttribute("data-select-day", "2026-10-21");
         });
 
         await t.test("an empty day in the phone week is one short row", async () => {

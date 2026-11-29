@@ -206,7 +206,7 @@
   .cal-week { display: block; }
   .cal-week + .cal-week { border-top: 0; }
   .cal-grid[data-view] .cal-day { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: start; gap: var(--space-2); height: auto; min-height: var(--touch); overflow: visible; padding: var(--space-1) var(--space-2); border-left: 0; border-bottom: var(--hairline-width) solid var(--hairline); }
-  .cal-grid[data-view="month"] .cal-day:is([data-out-month="true"], [data-empty="true"]:not([data-today="true"], [aria-selected="true"])) { display: none; }
+  .cal-grid[data-view="month"] .cal-day[data-out-month="true"] { display: none; }
   .cal-day-open { flex-direction: column; justify-content: center; align-self: start; gap: 2px; }
   .cal-grid[data-view="month"] .cal-day-weekday { display: inline; font-weight: var(--font-weight-regular); }
   .cal-day { --cal-chip: var(--touch); }

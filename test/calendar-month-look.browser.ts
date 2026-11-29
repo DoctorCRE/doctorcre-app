@@ -201,13 +201,12 @@ test("Calendar month grid marks today, marks chips by kind, folds overflow and t
               await expect(more).toBeFocused();
             });
           } else {
-            await t.test("the phone agenda lists only days with items and today, every chip shown", async () => {
+            await t.test("the phone month lists every day and shows every chip", async () => {
               await expect(grid.getByRole("columnheader").filter({ visible: true })).toHaveCount(0);
-              const shown = await grid
-                .locator(".cal-day")
-                .filter({ visible: true })
-                .evaluateAll((cells) => cells.map((cell) => cell.getAttribute("data-day")));
-              assert.deepEqual(shown, [busyDay, "2026-10-17", "2026-10-20", "2026-10-22", "2026-10-27"]);
+              const shown = grid.locator(".cal-day").filter({ visible: true });
+              await expect(shown).toHaveCount(31);
+              await expect(shown.first()).toHaveAttribute("data-day", "2026-10-01");
+              await expect(shown.last()).toHaveAttribute("data-day", "2026-10-31");
               await expect(page.locator("#dayPanel")).toBeHidden();
               await expect(chips.filter({ visible: true })).toHaveCount(6);
               await expect(busy.locator(".cal-more")).toBeHidden();
