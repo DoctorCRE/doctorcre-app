@@ -34,6 +34,7 @@ test("W16 the By phase chart draws its bars in proportion to the board", async (
         phase: row.querySelector("th")?.textContent?.trim() ?? "",
         count,
         width: bar?.getBoundingClientRect().width ?? 0,
+        height: bar?.getBoundingClientRect().height ?? 0,
         cellWidth: cell
           ? cell.getBoundingClientRect().width -
             parseFloat(getComputedStyle(cell).paddingLeft) -
@@ -59,6 +60,7 @@ test("W16 the By phase chart draws its bars in proportion to the board", async (
   const largest = Math.max(...rows.map((row) => row.count));
   assert.ok(largest > 0);
   for (const row of rows) {
+    assert.ok(row.width > 0 && row.height > 0, `${row.phase}: bar ${row.width} x ${row.height}`);
     const expected = Math.max(2, (row.cellWidth * Math.round((row.count / largest) * 100)) / 100);
     assert.ok(Math.abs(row.width - expected) < 1, `count ${row.count}: width ${row.width}, expected ${expected}`);
   }
