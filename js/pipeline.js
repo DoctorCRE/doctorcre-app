@@ -1584,8 +1584,9 @@ function workspaceFacts(detail) {
   const parked = fromEngine && !isClosedDeal(d) && d.operating_state === 'parked';
   const phase = fromEngine && d.outcome === 'lost' ? 'Lost' : columnByValue(d.phase)?.label || d.phase || 'Not recorded';
   const national = d.workspace_kind === 'national_account' || d.account_client_id;
-  const market = fromEngine && national ? nationalMarketLabel(d.market) : d.market;
   const marketId = d.closing_market_id ?? d.market_id;
+  const recordedMarket = fromEngine && national ? nationalMarketLabel(d.market) : d.market;
+  const market = (marketId === d.market_id && recordedMarket) || (d.closing_market_id ? 'Closing market' : '');
   return [
     client && (fromEngine || client !== dealTitle(d))
       ? { label: 'Client', value: client, href: fromEngine && d.client_id ? `/clients?record=${encodeURIComponent(d.client_id)}` : '' } : null,

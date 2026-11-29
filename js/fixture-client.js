@@ -239,7 +239,7 @@ function fixtureKnowledge(actor) {
     async getKnowledge(id, version) {
       const revision = exact(id, version);
       if (!revision) throw Object.assign(new Error('Revision unavailable'), { status: 404 });
-      return { revision: structuredClone(revision) };
+      return { revision: structuredClone({ ...revision, latest_version: latest(id) }) };
     },
     async getStaleKnowledge() {
       return { revisions: structuredClone(revisions.filter((row) => visible(row) && row.current && row.stale_reasons.length)), town_confirmations: [structuredClone(exampleTown.knowledge_review)] };

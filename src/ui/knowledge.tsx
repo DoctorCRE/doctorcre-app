@@ -111,6 +111,7 @@ type Revision = RevisionKey &
       notes?: string | null;
     }[];
   };
+type ExactRevision = Revision & { latest_version: number };
 type Town = {
   property_id: string;
   market_id: string;
@@ -128,7 +129,7 @@ type TownReviewCard = {
 };
 type Client = {
   listKnowledge: (filters: Record<string, string>) => Promise<List>;
-  getKnowledge: (itemId: string, version: number) => Promise<{ revision: Revision }>;
+  getKnowledge: (itemId: string, version: number) => Promise<{ revision: ExactRevision }>;
   getStaleKnowledge: () => Promise<List>;
   getTownConfirmation: (id: string) => Promise<TownReviewCard>;
   decideKnowledge: (itemId: string, version: number, args: object) => Promise<unknown>;
@@ -136,6 +137,26 @@ type Client = {
 };
 const partnerName = (slug: "joe" | "dell") => (slug === "joe" ? "Joe" : "Dell");
 type Read<T> = { state: "loading" | "failed" } | { state: "ready"; data: T };
+async function readRevision(client: Client, { item_id, version }: RevisionKey) {
+  const { revision } = await client.getKnowledge(item_id, version);
+  if (
+    revision?.item_id !== item_id ||
+    revision.version !== version ||
+    !Array.isArray(revision.sources) ||
+    !Array.isArray(revision.topics) ||
+    !Array.isArray(revision.scopes)
+  )
+    throw new Error("Revision unavailable");
+  return revision;
+}
+
+function editAction(revision: Revision) {
+  if (revision.status === "draft") return "Edit draft";
+  if (revision.status === "approved" && !revision.private && revision.kind === "market_observation")
+    return "Start revision";
+  if (revision.current && revision.kind === "lender_term") return "Propose term edit";
+}
+
 type Decision = "submit" | "reference" | "approve" | "decline" | "retire";
 const statusOf = (revision: Revision) => (revision.current ? "Current" : words(revision.status));
 const revisionLabel = (revision: Revision) => `Version ${revision.version} · ${statusOf(revision)}`;
@@ -464,13 +485,16 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
   const [selected, setSelected] = useState<RevisionKey | null>(
     itemId && version > 0 ? { item_id: itemId, version } : null,
   );
-  const [detail, setDetail] = useState<Read<Revision>>({ state: "loading" });
-  const [editing, setEditing] = useState(params.get("edit") === "1");
+  const [detail, setDetail] = useState<Read<ExactRevision>>({ state: "loading" });
+  const [editor, setEditor] = useState<Read<Revision> | null>(params.get("edit") === "1" ? { state: "loading" } : null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [expired, setExpired] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef<HTMLButtonElement>(null);
+  const revision = detail.state === "ready" ? detail.data : null;
+  const editLabel = revision && editAction(revision);
+  const openingEditor = editor?.state === "loading" && Boolean(editLabel);
 
   useEffect(() => {
     const end = () => setExpired(true);
@@ -501,19 +525,9 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
   useEffect(() => {
     if (!selected || expired) return;
     let active = true;
-    setDetail({ state: "loading" });
-    void client.getKnowledge(selected.item_id, selected.version).then(
-      ({ revision }) => {
-        if (active)
-          setDetail(
-            revision?.item_id === selected.item_id &&
-              revision.version === selected.version &&
-              Array.isArray(revision.sources) &&
-              Array.isArray(revision.topics) &&
-              Array.isArray(revision.scopes)
-              ? { state: "ready", data: revision }
-              : { state: "failed" },
-          );
+    void readRevision(client, selected).then(
+      (data) => {
+        if (active) setDetail({ state: "ready", data });
       },
       () => {
         if (active) setDetail({ state: "failed" });
@@ -525,13 +539,43 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
   }, [client, selected, expired]);
 
   useEffect(() => {
+    if (!openingEditor || !revision || expired) return;
+    let active = true;
+    const { item_id, latest_version } = revision;
+    if (!Number.isInteger(latest_version) || latest_version < 1) {
+      setEditor({ state: "failed" });
+      return;
+    }
+    if (latest_version === revision.version) {
+      setEditor({ state: "ready", data: revision });
+      return;
+    }
+    void readRevision(client, { item_id, version: latest_version }).then(
+      (data) => {
+        if (active) setEditor({ state: "ready", data });
+      },
+      () => {
+        if (active) setEditor({ state: "failed" });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client, revision, openingEditor, expired]);
+
+  useEffect(() => {
     if (selected && detail.state === "ready") heading.current?.focus();
     if (!selected && list.state === "ready") returnFocus.current?.focus();
   }, [selected, detail.state, list.state]);
 
-  const update = () => (selected ? setSelected({ ...selected }) : setFilters({ ...filters }));
+  const update = () => {
+    if (selected) {
+      setDetail({ state: "loading" });
+      setSelected({ ...selected });
+    } else setFilters({ ...filters });
+  };
   const open = (key: RevisionKey | null) => {
-    setEditing(false);
+    setEditor(null);
     setMessage("");
     setDetail({ state: "loading" });
     setSelected(key);
@@ -566,12 +610,8 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
     );
   if (confirmation) return <TownReview id={confirmation} client={client} close={() => open(null)} />;
   if (selected) {
-    const revision = detail.state === "ready" ? detail.data : null;
     const buttons = revision ? actions(revision.status, revision.kind) : [];
-    const canStartObservation =
-      revision?.status === "approved" && !revision.private && revision.kind === "market_observation";
-    const canEdit =
-      revision?.status === "draft" || (revision?.current && revision.kind === "lender_term") || canStartObservation;
+    const editorRevision = editor?.state === "ready" ? editor.data : null;
     function decide(event: FormEvent<HTMLFormElement>) {
       event.preventDefault();
       const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null;
@@ -604,18 +644,18 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
         {revision && (
           <>
             <h2 ref={heading} tabIndex={-1}>
-              {revision.title}
+              {(editorRevision ?? revision).title}
             </h2>
-            <RevisionView revision={revision} />
-            {editing && canEdit ? (
+            <RevisionView revision={editorRevision ?? revision} />
+            {editorRevision ? (
               <DraftEditor
-                key={revision.version}
-                revision={revision}
+                key={editorRevision.version}
+                revision={editorRevision}
                 busy={busy}
-                cancel={() => setEditing(false)}
+                cancel={() => setEditor(null)}
                 save={(args) =>
                   void submit(async () => {
-                    const next = await client.saveKnowledgeDraft(revision.item_id, args);
+                    const next = await client.saveKnowledgeDraft(editorRevision.item_id, args);
                     open(next);
                     setMessage("Draft saved.");
                   })
@@ -623,13 +663,18 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
               />
             ) : (
               <>
-                {canEdit && (
-                  <button className="btn" type="button" disabled={busy} onClick={() => setEditing(true)}>
-                    {revision.status === "draft"
-                      ? "Edit draft"
-                      : canStartObservation
-                        ? "Start revision"
-                        : "Propose term edit"}
+                {editLabel && (
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={busy || openingEditor}
+                    onClick={() => {
+                      setMessage("");
+                      setEditor({ state: "loading" });
+                      update();
+                    }}
+                  >
+                    {editLabel}
                   </button>
                 )}
                 {buttons.length > 0 && (
@@ -653,7 +698,7 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
                           key={action}
                           type="submit"
                           value={action}
-                          disabled={busy}
+                          disabled={busy || openingEditor}
                           formNoValidate={!dated.has(action)}
                         >
                           {decisionLabels[action]}
@@ -666,6 +711,8 @@ function Knowledge({ client, today }: { client: Client; today: string }) {
             )}
           </>
         )}
+        {openingEditor && <p role="status">Opening editor…</p>}
+        {editor?.state === "failed" && <p role="status">The latest revision is unavailable.</p>}
         {message && <p role="status">{message}</p>}
       </div>
     );

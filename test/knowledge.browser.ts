@@ -334,16 +334,24 @@ for (const theme of ["light", "dark"] as const) {
         steps: [],
       };
       let versionTwo: typeof revision | null = null;
+      let versionThree: typeof revision | null = null;
       await page.route(`**${observationReviewPath}`, (route) =>
-        route.fulfill({ json: { revision: { ...revision, current: versionTwo?.status !== "approved" } } }),
-      );
-      await page.route("**/api/engine/knowledge?kind=market_observation", (route) =>
-        route.fulfill({ json: { revisions: versionTwo ? [versionTwo, revision] : [revision] } }),
+        route.fulfill({
+          json: {
+            revision: { ...revision, current: versionTwo?.status !== "approved", latest_version: versionTwo ? 2 : 1 },
+          },
+        }),
       );
       await page.route(`**/api/engine/knowledge/${observationId}/revisions`, (route) => {
         const body = route.request().postDataJSON();
-        assert.equal(body.version, 1);
-        if (versionTwo) return route.fulfill({ status: 409, json: { error: "version_conflict" } });
+        assert.equal(body.version, versionTwo ? 2 : 1);
+        if (versionTwo?.status === "proposed")
+          return route.fulfill({ status: 409, json: { error: "version_conflict" } });
+        if (versionTwo?.status === "approved") {
+          assert.equal(body.revision.amount, 1500);
+          versionThree = { ...versionTwo, version: 3, current: false, status: "draft" };
+          return route.fulfill({ status: 201, json: { item_id: observationId, version: 3 } });
+        }
         assert.equal(body.revision.amount, 1500);
         assert.equal("steps" in body, false);
         assert.deepEqual(body.sources, [{ locator: "Example November survey", observed_on: "2026-11-24" }]);
@@ -359,9 +367,14 @@ for (const theme of ["light", "dark"] as const) {
         };
         return route.fulfill({ status: 201, json: { item_id: observationId, version: 2 } });
       });
-      await page.route(`**/api/engine/knowledge/${observationId}/2`, (route) =>
-        route.fulfill({ json: { revision: versionTwo } }),
-      );
+      await page.route(`**/api/engine/knowledge/${observationId}/2`, (route) => {
+        assert.ok(versionTwo);
+        return route.fulfill({ json: { revision: { ...versionTwo, latest_version: 2 } } });
+      });
+      await page.route(`**/api/engine/knowledge/${observationId}/3`, (route) => {
+        assert.ok(versionThree);
+        return route.fulfill({ json: { revision: { ...versionThree, latest_version: 3 } } });
+      });
       await page.route(`**/api/engine/knowledge/${observationId}/2/decision`, (route) => {
         assert.ok(versionTwo);
         const { decision } = route.request().postDataJSON();
@@ -395,6 +408,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.goto(`${origin}${liveObservation}`);
       await page.getByRole("button", { name: "Start revision" }).click();
       const editor = page.getByRole("group", { name: "Edit draft" });
+      assert.equal(await editor.getByLabel("Amount", { exact: true }).inputValue(), "1500");
       await editor.getByRole("button", { name: "Save draft" }).click();
       await page
         .getByRole("status")
@@ -411,6 +425,9 @@ for (const theme of ["light", "dark"] as const) {
       assert.equal(await recheck.count(), 0);
       await page.goto(`${origin}${liveObservation}`);
       await page.getByText("Version 1 · Approved").waitFor();
+      await page.getByRole("button", { name: "Start revision" }).click();
+      await editor.getByRole("button", { name: "Save draft" }).click();
+      await page.getByText("Version 3 · Draft").waitFor();
     }
   });
 
@@ -452,7 +469,7 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
-test("the latest approved observation can start a draft before its effective date", async (t) => {
+test("an older review starts a draft from the latest future-effective approval", async (t) => {
   const { page, origin } = await openApp(t);
   await page.clock.setFixedTime(new Date("2026-11-25T17:00:00Z"));
   await page.route("**/auth/session", (route) =>
@@ -461,6 +478,7 @@ test("the latest approved observation can start a draft before its effective dat
   const revision = {
     item_id: observationId,
     version: 2,
+    latest_version: 2,
     kind: "market_observation",
     title: observationTitle,
     status: "approved",
@@ -478,23 +496,55 @@ test("the latest approved observation can start a draft before its effective dat
     steps: [],
   };
   const listRequests: string[] = [];
+  let latestVersion = 1;
+  let latestVisible = false;
   await page.route(/\/api\/engine\/knowledge(?:\?|$)/, (route) => {
     listRequests.push(route.request().url());
     return route.fulfill({ status: 503 });
   });
-  await page.route(`**/api/engine/knowledge/${observationId}/2`, (route) => route.fulfill({ json: { revision } }));
+  await page.route(`**${observationReviewPath}`, (route) =>
+    route.fulfill({
+      json: {
+        revision: {
+          ...revision,
+          version: 1,
+          latest_version: latestVersion,
+          current: true,
+          amount: "2000",
+          effective_on: checkedOn,
+        },
+      },
+    }),
+  );
+  await page.route(`**/api/engine/knowledge/${observationId}/2`, (route) =>
+    route.fulfill(latestVisible ? { json: { revision } } : { status: 404, json: { error: "not_found" } }),
+  );
   await page.route(`**/api/engine/knowledge/${observationId}/revisions`, (route) => {
     assert.equal(route.request().postDataJSON().version, 2);
     return route.fulfill({ status: 201, json: { item_id: observationId, version: 3 } });
   });
   await page.route(`**/api/engine/knowledge/${observationId}/3`, (route) =>
-    route.fulfill({ json: { revision: { ...revision, version: 3, status: "draft", effective_on: null } } }),
+    route.fulfill({
+      json: { revision: { ...revision, version: 3, latest_version: 3, status: "draft", effective_on: null } },
+    }),
   );
 
-  await page.goto(`${origin}/knowledge?item=${observationId}&version=2&mode=live`);
-  await page.getByText("Version 2 · Approved").waitFor();
-  await page.getByRole("button", { name: "Start revision" }).click();
+  const exact = `${origin}${observationPath}&mode=live`;
+  await page.goto(exact);
+  await page.getByText("Version 1 · Current").waitFor();
+  latestVersion = 2;
   const editor = page.getByRole("group", { name: "Edit draft" });
+  await page.getByRole("button", { name: "Start revision" }).click();
+  await page.getByText("The latest revision is unavailable.").waitFor();
+  assert.equal(await editor.count(), 0);
+  await page.getByText("Version 1 · Current").waitFor();
+
+  latestVisible = true;
+  await page.getByRole("button", { name: "Start revision" }).click();
+  assert.equal(await editor.getByLabel("Amount", { exact: true }).inputValue(), "1500");
+  await editor.getByRole("button", { name: "Cancel" }).click();
+  await page.getByText("Version 1 · Current").waitFor();
+  await page.goto(`${exact}&edit=1`);
   assert.equal(await editor.getByLabel("Amount", { exact: true }).inputValue(), "1500");
   await editor.getByRole("button", { name: "Save draft" }).click();
   await page.getByText("Version 3 · Draft").waitFor();
@@ -635,6 +685,7 @@ test("a lender edit omits empty steps and preserves version and hidden-row confl
         revision: {
           item_id: item,
           version: 1,
+          latest_version: 1,
           title: "Example equipment amount",
           kind: "lender_term",
           status,
@@ -684,6 +735,7 @@ test("a lender edit omits empty steps and preserves version and hidden-row confl
         revision: {
           item_id: item,
           version: 2,
+          latest_version: 2,
           title: "Example equipment amount",
           kind: "lender_term",
           status: "draft",

@@ -435,7 +435,7 @@ for (const [name, closed, recordedMarket, expectedMarket] of [
 ] as const) {
   test(`the market link for ${name} asks for that exact deal`, async (t) => {
     const { page } = await openPortal(t, { closed, recordedMarket });
-    const market = page.getByRole("link", { name: recordedMarket ? "Example City" : "Market knowledge", exact: true });
+    const market = page.getByRole("link", { name: closed ? "Closing market" : "Example City", exact: true });
     await market.waitFor({ timeout: 4000 });
     const read = page.waitForResponse((response) => response.url().includes("/knowledge?deal_id="));
     await market.click();
