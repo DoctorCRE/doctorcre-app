@@ -2,6 +2,17 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <script>
+    (() => {
+      const navigation = performance.getEntriesByType("navigation")[0];
+      if (location.href !== location.origin + "/" || document.referrer.startsWith(location.origin + "/")
+        || navigation?.type !== "navigate" || navigation.redirectCount !== 0) return;
+      try {
+        const page = localStorage.getItem("dealroom-open-on");
+        if (page === "/deals" || page === "/calendar") location.replace(page);
+      } catch {}
+    })();
+  </script>
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="description" content="DoctorCRE Home">
   <title>Home · DoctorCRE</title>

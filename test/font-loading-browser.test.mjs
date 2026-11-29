@@ -54,18 +54,19 @@ test('Home applies available font CSS before the application modules finish down
   const server = await fixtureServer(); t.after(() => server.close());
   let release;
   const modules = new Promise(resolve => { release = resolve; });
-  await page.route(/\/js\/(?:home-boot|app-shell|workspace-command-center)\.js$/, async route => {
+  await page.route(/\/js\/(?:app-shell|ui-inbox\.generated)\.js$/, async route => {
     await modules;
     await route.continue();
   });
   await page.route('https://fonts.googleapis.com/**', route => route.fulfill({
     contentType: 'text/css', body: ':root { --synthetic-font-loaded: yes; }',
   }));
-  await page.goto(server.origin + '/review-workflows', { waitUntil: 'commit' });
+  await page.goto(server.origin + '/', { waitUntil: 'commit' });
   try {
     await page.waitForFunction(() => getComputedStyle(document.documentElement)
       .getPropertyValue('--synthetic-font-loaded').trim() === 'yes', null, { timeout: 3000 });
-    assert.ok(await page.getByRole('heading', { name: 'Call follow-ups to review', exact: true }).isVisible());
+    assert.ok(await page.getByRole('heading', { name: 'Home', exact: true }).count());
+    assert.equal(await page.locator('#homeRoot[data-home-ready]').count(), 0);
   } finally { release(); }
-  await page.locator('#dealFlags .home-flag').first().waitFor();
+  await page.locator('.home-slice [data-inbox-row] h3 a').first().waitFor();
 });

@@ -56,6 +56,8 @@ label.setting-row { cursor: pointer; transition: background-color var(--duration
 
 
 #docLinkSettings:not(:empty) { display: grid; gap: var(--space-6); }
-.doc-preference-settings select { min-height: var(--touch); max-width: 100%; padding-inline: var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-1); color: var(--fg); font: inherit; }
+.settings .setting-row select { min-height: var(--touch); max-width: 100%; padding-inline: var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-1); color: var(--fg); font: inherit; }
+@media (hover: hover) { .settings .setting-row select:enabled:hover { border-color: var(--fg-quiet); } }
+.settings .setting-row select:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 1px; }
 .doc-preference-settings .pref-act { flex-basis: 100%; padding-top: 0; }
 .doc-preference-settings [role="status"]:empty { display: none; }

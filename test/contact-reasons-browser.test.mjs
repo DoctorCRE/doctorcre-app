@@ -5,7 +5,7 @@ import {chromium} from './browser-harness.mjs';
 import {routeLeads} from './leads-browser-fixture.mjs';
 import {practiceOriginationFixture} from '../data/fixtures/practice-origination.mjs';
 
-for (const width of [1280,390]) for (const theme of ['light','dark']) test(`contact reasons on Leads and Home at ${width}px ${theme}`,async t=>{
+for (const width of [1280,390]) for (const theme of ['light','dark']) test(`contact reasons on Leads at ${width}px ${theme}`,async t=>{
   const browser = await chromium.launch();
   t.after(()=>browser.close());
   const page = await browser.newPage({viewport:{width,height:1000},reducedMotion:'reduce'});
@@ -32,21 +32,5 @@ for (const width of [1280,390]) for (const theme of ['light','dark']) test(`cont
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.equal(reads.length,1);
   assert.deepEqual(writes,[]);
-  await page.goto('http://localhost/review-workflows');
-  const home = page.locator('#homeContactReasons');
-  await page.locator('.home-grid').scrollIntoViewIfNeeded();
-  await home.locator('.work-card').first().waitFor();
-  assert.equal(await home.locator('.work-card').count(),width === 390 ? 1 : 2);
-  assert.equal(await home.getByRole('searchbox').count(),0);
-  assert.equal(await home.getByRole('combobox').count(),0);
-  await home.scrollIntoViewIfNeeded();
-  await home.screenshot({path:`out/test-artifacts/contact-reasons/home-${width}-${theme}.png`});
-  await home.getByRole('button',{name:`Show ${width === 390 ? 3 : 2} more`}).click();
-  assert.equal(await home.locator('.work-card').count(),4);
-  assert.equal(await home.getByRole('link',{name:'Follow up with DEMO-CLIENT',exact:true}).count(),0);
-  assert.equal(await home.locator('h3 a[href="/leads#contactReasons"]').count(),4);
-  await home.scrollIntoViewIfNeeded();
-  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.equal(reads.length,1);
   assert.deepEqual(errors,[]);
 });

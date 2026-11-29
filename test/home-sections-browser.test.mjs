@@ -980,7 +980,7 @@ for (const fragment of ['homeCallTasks', 'homeEmailFollowups', 'homeOverdueRevie
   const { page } = run;
   await run.open(`/?review=2#${fragment}`);
   await page.waitForURL(`**/review-workflows?review=2#${fragment}`, { timeout: 5000 });
-  await page.locator(`#${fragment}`).waitFor({ state: 'attached' });
+  await page.getByRole('main').getByRole('link', { name: 'Home', exact: true }).waitFor();
 });
 
 test('Calendar rail stays empty with no Page tools at narrow desktop sizes', async t => {
@@ -2771,20 +2771,37 @@ for (const width of [390, 1440]) {
     assert.equal(await page.getByRole('link', { name: 'Back to Home' }).getAttribute('href'), '/');
   });
 
-  test(`An older filing link opens the current Home decision at ${width}px`, async t => {
+  test(`An older filing link keeps the exact proposal and the leader's waiting state at ${width}px`, async t => {
     const { page, open, state } = await dashboard(t, width, 'light');
-    const requested_item_id = `suggestion:${id(44)}`;
-    state.linkedDisposition = {
+    const proposalId = id(44);
+    const requested_item_id = `suggestion:${proposalId}`;
+    const leading = {
       ...mailCard, item_id: `suggestion:${id(41)}`, source_id: id(41),
-      suggestions: [{ id: id(41) }], requested_item_id,
+      suggestions: [{ id: id(41), kind: 'possible_new_deal' }], requested_item_id,
     };
     state.filingChoices = [dealChoice, vendorChoice];
+    state.proposals = {
+      [proposalId]: { kind: 'possible_new_deal', filing_choices: state.filingChoices },
+    };
     state.filingChecks = [];
     state.filingWrites = [];
     state.filingConflict = true;
     state.filingReasonHint = 'This email is already filed to another deal. Explain why you are moving it.';
-    await open(`/inbox/card/${encodeURIComponent(requested_item_id)}?mode=live`);
+    const path = `/inbox/card/${encodeURIComponent(requested_item_id)}?mode=live`;
     const filing = page.getByRole('region', { name: 'File this email', exact: true });
+    state.linkedDisposition = {
+      ...leading, disposition: 'snoozed', section: 'snoozed',
+      snoozed_until: '2026-11-04T16:00:00Z', waiting_reason: 'Snoozed',
+    };
+    await open(path);
+    await filing.waitFor();
+    await page.getByText('Snoozed until Nov 4, 2026, 10:00 AM', { exact: true }).waitFor();
+    assert.equal(await filing.getByRole('button', { name: /^(Choose deal|Choose vendor|Drop)$/ }).count(), 0);
+    assert.deepEqual(state.filingChecks, []);
+    assert.deepEqual(state.filingWrites, []);
+
+    state.linkedDisposition = leading;
+    await open(path);
     await filing.getByRole('button', { name: 'Choose vendor', exact: true }).waitFor();
     await page.getByRole('region', { name: 'Email thread' }).getByText(mailThread[0].body, { exact: true }).waitFor();
     await filing.getByRole('button', { name: 'Choose deal', exact: true }).click();
@@ -2792,7 +2809,7 @@ for (const width of [390, 1440]) {
     await filing.getByText(state.filingReasonHint, { exact: true }).waitFor();
     const file = filing.getByRole('button', { name: 'File email', exact: true });
     assert.equal(await file.isDisabled(), true);
-    assert.deepEqual(state.filingChecks, [{ id: id(41), deal_id: id(61) }]);
+    assert.deepEqual(state.filingChecks, [{ id: proposalId, deal_id: id(61) }]);
     assert.deepEqual(state.filingWrites, []);
     const reason = 'The sender confirmed this is the right deal.';
     await filing.getByRole('textbox', { name: 'Reason for filing', exact: true }).fill(reason);
@@ -2801,7 +2818,7 @@ for (const width of [390, 1440]) {
     assert.equal(await page.getByText('Suggestion accepted.', { exact: true }).count(), 0);
     assert.equal(state.filingWrites.length, 1);
     const [{ id: proposal, deal_id: deal, reason: savedReason }] = state.filingWrites;
-    assert.deepEqual([proposal, deal, savedReason], [id(41), id(61), reason]);
+    assert.deepEqual([proposal, deal, savedReason], [proposalId, id(61), reason]);
   });
 }
 

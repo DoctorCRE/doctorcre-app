@@ -196,11 +196,7 @@ test('R8 page environment capture and freshness feedback stays visible in the st
   await page.evaluate(()=>{const n=document.querySelector('#captureStatus');n.hidden=false;n.textContent='Capture active';});assert.equal(await page.locator('#captureStatus').isVisible(),true);
   assert.match(await page.locator('.dealroom-heading').textContent(), /Updated /);
   await page.screenshot({animations:'disabled',path:new URL(`out/test-artifacts/w1b/environment-${width}.png`,root).pathname});
-  await goto('/review-workflows');assert.equal(await page.locator('#observedAt').isVisible(),true);
  }
- await page.route('**/mcp',route=>route.request().postDataJSON().params.name==='deal-room-board'?route.fulfill({status:503,body:'Unavailable'}):route.fallback());
- await page.goto('http://localhost/review-workflows?mode=live');await page.waitForFunction(()=>/Partial|Unavailable/.test(document.querySelector('#observedAt').textContent));
- assert.equal(await page.locator('#observedAt').isVisible(),true);
 });
 test('R9 Recent changes transfers phone focus into Today and keeps its keyboard trap',async t=>{
  const {page,goto}=await open(t,{width:390});await goto('/deals?view=board');await page.locator('#receiptsOpen').click();

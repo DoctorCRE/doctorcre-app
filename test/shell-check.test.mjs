@@ -207,7 +207,6 @@ const PAGES_WITH_BADGE_JS = [
   ["notifications.html", "js/notifications.js"],
   ["conversations.html", "js/conversations.js"],
   ["business.html", "js/workspace-business.js"],
-  ["review-workflows.html", "js/workspace-command-center.js"],
   ["calendar.html", "js/calendar.js"],
 ];
 
