@@ -178,19 +178,13 @@ test("Calendar shows both partners' meetings and tours on their Central day with
           };
           await openDay("2026-10-21");
           await expect(panel).toHaveText("Meeting · Joe Late dinner 11:30 PM");
-          if (width === 390) {
-            await expect(
-              page.locator('#calGrid .cal-day[data-day="2026-10-22"]'),
-              "the phone agenda skips an empty day",
-            ).toBeHidden();
-          } else {
-            const empty = page.locator('#calGrid .cal-day[data-day="2026-10-22"]');
-            const box = await empty.boundingBox();
-            assert.ok(box, "the empty day is on screen");
-            await empty.click({ position: { x: box.width / 2, y: box.height - 8 } });
-            await expect(panel).toHaveText("No events scheduled.");
-            await expect(page.locator("#dayPanelTitle")).toHaveText(/Oct 22/);
-          }
+          await closeOnPhone();
+          const empty = page.locator('#calGrid .cal-day[data-day="2026-10-22"]');
+          const box = await empty.boundingBox();
+          assert.ok(box, "the empty day is available to select");
+          await empty.click({ position: { x: box.width / 2, y: box.height - 8 } });
+          await expect(panel).toHaveText("No events scheduled.");
+          await expect(page.locator("#dayPanelTitle")).toHaveText(/Oct 22/);
           await openDay("2026-10-23");
           await expect(panel.locator(".cal-day-entry")).toHaveText("Tour · Dell 3 stops Deal Example expansion");
           await expect(panel.getByRole("link", { name: "Example expansion" })).toHaveAttribute(

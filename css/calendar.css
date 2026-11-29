@@ -19,8 +19,8 @@
  * beside the day's number. A week fills the same height and each day scrolls
  * inside itself, every chip a name over its record.
  *
- * On a phone the month becomes an agenda: only days with items (plus today
- * and the selected day), one row each, every chip shown.
+ * On a phone the month becomes an agenda: every day has a row, with every
+ * chip shown.
  *
  * The Day view fills the screen at every width: the day's untimed items in a
  * band, then an hour-by-hour timeline that scrolls inside itself. A meeting's
@@ -206,7 +206,7 @@
   .cal-week { display: block; }
   .cal-week + .cal-week { border-top: 0; }
   .cal-grid[data-view] .cal-day { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: start; gap: var(--space-2); height: auto; min-height: var(--touch); overflow: visible; padding: var(--space-1) var(--space-2); border-left: 0; border-bottom: var(--hairline-width) solid var(--hairline); }
-  .cal-grid[data-view="month"] .cal-day:is([data-out-month="true"], [data-empty="true"]:not([data-today="true"], [aria-selected="true"])) { display: none; }
+  .cal-grid[data-view="month"] .cal-day[data-out-month="true"] { display: none; }
   .cal-day-open { flex-direction: column; justify-content: center; align-self: start; gap: 2px; }
   .cal-grid[data-view="month"] .cal-day-weekday { display: inline; font-weight: var(--font-weight-regular); }
   .cal-day { --cal-chip: var(--touch); }
