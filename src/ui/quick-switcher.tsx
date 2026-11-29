@@ -96,11 +96,19 @@ type ContactRow = {
   company: string | undefined;
   href: string;
   priority: number;
+  keys: string[];
 };
+
+function pageName(href: string) {
+  if (href.startsWith("/leads?")) return "Leads";
+  if (href.startsWith("/clients?")) return "Clients";
+  if (href.startsWith("/vendors?")) return "Vendors";
+  return "Relationships";
+}
 
 function contactDestinations(network: unknown): RecordDestination[] {
   if (!record(network) || !Array.isArray(network.nodes)) throw Error("Invalid contacts");
-  const contacts = new Map<string, [ContactRow, ...ContactRow[]]>();
+  const contacts: { id: string; rows: [ContactRow, ...ContactRow[]] }[] = [];
   for (const node of network.nodes) {
     if (
       !record(node) ||
@@ -120,12 +128,25 @@ function contactDestinations(network: unknown): RecordDestination[] {
       company: text(node.company_name) ? node.company_name : undefined,
       href: page && text(node.record_id) ? page(node.record_id) : `/relationships?node=${encodeURIComponent(node.id)}`,
       priority: contactKinds.indexOf(kind),
+      keys: [
+        node.id,
+        ...(text(node.record_id) ? [node.record_id] : []),
+        ...(text(node.party_id) ? [node.party_id] : []),
+      ],
     };
-    const rows = contacts.get(node.id);
-    if (rows) rows.push(row);
-    else contacts.set(node.id, [row]);
+    const matches = contacts.filter((group) =>
+      group.rows.some((existing) => existing.keys.some((key) => row.keys.includes(key))),
+    );
+    const first = matches[0];
+    if (first) {
+      first.rows.push(row);
+      for (const group of matches.slice(1)) {
+        first.rows.push(...group.rows);
+        contacts.splice(contacts.indexOf(group), 1);
+      }
+    } else contacts.push({ id: node.id, rows: [row] });
   }
-  const parties = Array.from(contacts, ([id, rows]) => {
+  const parties = contacts.map(({ id, rows }) => {
     rows.sort((a, b) => a.priority - b.priority);
     const [preferred] = rows;
     const city = rows.find((row) => row.city)?.city ?? rows.find((row) => row.territory)?.territory;
@@ -134,17 +155,20 @@ function contactDestinations(network: unknown): RecordDestination[] {
       id,
       name: preferred.name,
       href: preferred.href,
-      detail: [roleLabels[preferred.kind], city, company].filter(text).join(", "),
+      detail: [company, city, preferred.kind === "contact" ? undefined : roleLabels[preferred.kind]]
+        .filter(text)
+        .join(", "),
+      place: pageName(preferred.href),
     };
   });
   const named = new Map<string, number>();
   for (const { name } of parties) named.set(nameKey(name), (named.get(nameKey(name)) ?? 0) + 1);
   // Ruling 35(6): people who share a name say which one they are.
-  return parties.map(({ id, name, detail, href }) => ({
+  return parties.map(({ id, name, detail, href, place }) => ({
     id,
     href,
     kind: "Contact",
-    label: (named.get(nameKey(name)) ?? 0) > 1 ? `${name} · ${detail}` : name,
+    label: (named.get(nameKey(name)) ?? 0) > 1 ? `${name} · ${detail || `in ${place}`}` : name,
   }));
 }
 

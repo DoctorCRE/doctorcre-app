@@ -53,8 +53,9 @@ instant filtering over existing navigable reads without a new server contract.
 The board and Home supply task destinations and exclude cancelled tasks. The
 switcher skips legacy Enrich tasks. A task shows the instruction and its record
 name, adding the name only when the instruction omits it. Each party ID appears
-once. Contacts that share a name show their role and any recorded city or
-company (ruling 35(6)). Leads open their drawer on Leads, clients and vendors
+once. Contacts that share a name show their company, city and role when available
+(ruling 35(6)). When no detail is available, the label names the destination.
+Nodes sharing a record or party appear once. Leads open their drawer on Leads, clients and vendors
 open their directory record, and other contacts open their relationship node.
 The model excludes transport and destination authorization checks, which remain
 with the authenticated adapters and destination pages.

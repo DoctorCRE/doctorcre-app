@@ -134,10 +134,10 @@ test("one party keeps its linked record and separate same-name parties show cont
     ],
   };
   assert.deepEqual(labels({ network }, "Contact"), [
-    "Dr. Example Person · Client, Springfield",
-    "dr. example person · Lead, Example Practice",
+    "Dr. Example Person · Springfield, Client",
+    "dr. example person · Example Practice, Lead",
     "Example Vendor Co",
-    "Dr. Example Person · Contact, Capital City",
+    "Dr. Example Person · Capital City",
   ]);
 });
 
@@ -153,8 +153,8 @@ test("same-name leads retain identifying context from their contact rows and ope
   assert.deepEqual(
     destinations({ network }).items.map(({ label, href }) => ({ label, href })),
     [
-      { label: "Sam Example · Lead, Springfield", href: "/leads?lead=lead-1" },
-      { label: "Sam Example · Lead, Example Practice", href: "/leads?lead=lead-2" },
+      { label: "Sam Example · Springfield, Lead", href: "/leads?lead=lead-1" },
+      { label: "Sam Example · Example Practice, Lead", href: "/leads?lead=lead-2" },
     ],
   );
 });
@@ -183,4 +183,34 @@ test("legacy Enrich tasks are hidden from both task feeds", async () => {
     "Send the lease · Example Clinic",
     "Ask about the Enrich program · Example Office",
   ]);
+});
+
+test("same-name contacts without territories show their company or city", () => {
+  const network = {
+    nodes: [
+      { id: "party:one", name: "Alex Example", kind: "contact", company_name: "Example Group" },
+      { id: "party:two", name: "Alex Example", kind: "contact", city: "Springfield" },
+    ],
+  };
+  assert.deepEqual(labels({ network }, "Contact"), ["Alex Example · Example Group", "Alex Example · Springfield"]);
+});
+
+test("network nodes for the same record appear once", () => {
+  const network = {
+    nodes: [
+      { id: "node:one", record_id: "person-1", name: "Alex Example", kind: "contact" },
+      { id: "node:two", record_id: "person-1", name: "Alex Example", kind: "contact" },
+    ],
+  };
+  assert.deepEqual(labels({ network }, "Contact"), ["Alex Example"]);
+});
+
+test("same-name contacts without details show where they open", () => {
+  const network = {
+    nodes: [
+      { id: "one", name: "Alex Example", kind: "contact" },
+      { id: "two", name: "Alex Example", kind: "lead", record_id: "lead-2" },
+    ],
+  };
+  assert.deepEqual(labels({ network }, "Contact"), ["Alex Example · in Relationships", "Alex Example · Lead"]);
 });

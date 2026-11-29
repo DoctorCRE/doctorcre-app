@@ -270,8 +270,8 @@ test('quick switcher shows each party once and hides internal tasks', async t =>
   await dialog.getByRole('combobox').fill('Sam Example');
   await dialog.getByRole('option', { name: /Sam Example/ }).first().waitFor();
   assert.deepEqual(await options.locator('span').allTextContents(), [
-    'Sam Example · Contact, Springfield',
-    'Sam Example · Contact, Sample Design',
+    'Sam Example · Springfield',
+    'Sam Example · Sample Design',
   ]);
   await dialog.getByRole('button', { name: 'Tasks', exact: true }).click();
   await dialog.getByRole('combobox').clear();
