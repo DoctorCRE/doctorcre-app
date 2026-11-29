@@ -962,8 +962,7 @@ for (const width of [1440, 390]) {
         const flaggedCard = page.locator(`article[data-id="${flagged.id}"]`);
         assert.equal((await flaggedCard.innerText()).replace(/\s+/g, ' '), `${flagged.name} D Owner: Dell`, 'a stored flag is not attention');
       } else {
-        assert.match(visibleText, /Send the floor plan.*Due Nov 18/s);
-        if (width === 390) assert.match(visibleText, /Due Nov 18.*1 day late/s);
+        assert.match(visibleText, /Send the floor plan.*Due Nov 18.*1 day late/s);
         assert.doesNotMatch(visibleText, /Call the architect|\d+ days late|overdue|Still needed|Last:/);
         assert.equal(await card.locator('.auto-move time').innerText(), 'Mon, Nov 16, 2026');
         assert.equal(await card.getByRole('button', { name: 'Undo', exact: true }).count(), 0);

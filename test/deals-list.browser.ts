@@ -79,6 +79,21 @@ const parked = {
   client_portal_url: "https://example.invalid/client",
 };
 
+const crowdedParkedDeals = [
+  { count: 4, company: "Example Finance Company", contact: "Example Finance Representative for North Region" },
+  { count: 6, company: vendor.company.name, contact: vendor.contact.name },
+].map(({ count, company, contact }) => ({
+  ...parked,
+  id: `00000000-0000-4000-8000-00000000002${count}`,
+  name: `Example Practice with ${count} Vendors`,
+  vendors: Array.from({ length: count }, (_, index) => ({
+    ...vendor,
+    party_id: `00000000-0000-4000-9000-00000000000${index + 1}`,
+    company: { name: `${company} ${index + 1}` },
+    contact: { ...vendor.contact, name: contact },
+  })),
+}));
+
 const dimensions = [
   { width: 1280, height: 599 },
   { width: 1280, height: 640 },
@@ -136,7 +151,7 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
           : Response.json({
               schema_version: "local-deals-board.v2",
               actor: "joe",
-              deals: [...deals, parked],
+              deals: [...deals, parked, ...crowdedParkedDeals],
               closed_deals: [],
               lost_deals: [],
             }),
@@ -156,7 +171,7 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
       const counts = phases.map(([slug, name]) => `${name} ${deals.filter((deal) => deal.phase === slug).length}`);
       assert.deepEqual(
         (await headings.allTextContents()).map((name) => name.trim().replace(/\s+/g, " ")),
-        [...counts, "Parked 1"],
+        [...counts, "Parked 3"],
       );
       assert.equal(await list.locator(".deal-row").count(), deals.length);
       const plain = list
@@ -270,6 +285,40 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
       assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
       if (density) {
         assert.ok(density.closed >= 11 && density.open >= 11, `only ${density.closed}/${density.open} full rows fit`);
+      }
+      for (const deal of crowdedParkedDeals) {
+        await t.test(`${deal.vendors.length} vendors fit without overlap`, async (t) => {
+          const row = list.locator(".deal-row").filter({ hasText: deal.name });
+          const vendorCount = deal.vendors.length;
+          assert.equal(await row.getByRole("link", { name: /Example Finance/ }).count(), vendorCount);
+          assert.equal(await row.getByText("Contact details", { exact: true }).count(), vendorCount);
+          const { overflow, overlaps, controlCount } = await row.evaluate((row) => {
+            const { left, right } = row.getBoundingClientRect();
+            const controls = Array.from(row.querySelectorAll(".work-card-actions :is(a, button, summary)"))
+              .filter((control) => control.getClientRects().length > 0)
+              .map((control) => control.getBoundingClientRect());
+            const overflow = Math.max(
+              0,
+              row.scrollWidth - row.clientWidth,
+              ...controls.map((control) => Math.max(left - control.left, control.right - right)),
+            );
+            const overlaps = controls.flatMap((control, index) =>
+              controls
+                .slice(index + 1)
+                .filter(
+                  (other) =>
+                    control.left < other.right &&
+                    other.left < control.right &&
+                    control.top < other.bottom &&
+                    other.top < control.bottom,
+                ),
+            ).length;
+            return { overflow, overlaps, controlCount: controls.length };
+          });
+          assert.equal(controlCount, vendorCount * 2 + 2);
+          t.diagnostic(`${overflow}px horizontal overflow, ${overlaps} overlapping pairs`);
+          assert.deepEqual({ overflow, overlaps }, { overflow: 0, overlaps: 0 });
+        });
       }
     });
   }
