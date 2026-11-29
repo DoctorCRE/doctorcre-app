@@ -205,7 +205,7 @@ async function showPlan(page, options={}) {
  return page.getByRole('tabpanel',{name:'Plan'});
 }
 
-for(const [width,height] of [[1280,640],[1440,900]]) {
+for(const [width,height] of [[1280,599],[1280,640],[1440,779],[1440,900]]) {
  test(`Plan keeps the chart on screen at ${width} × ${height}`,async t=>{
   const {page,errors}=await open(t,{width,height});
   const tab=await showPlan(page);
@@ -345,8 +345,9 @@ for (const view of ['Next two weeks','At risk']) test('a filtered date edit keep
  assert.deepEqual(saves.map(({target_on})=>target_on),[day]);
 });
 
-for (const width of [390,1440]) test(`consecutive dates from a single open step panel use the last saved version at ${width}`,async t=>{
- const {page}=await open(t,{width,height:900,touch:width===390});
+for (const width of [320,390,1440]) for (const theme of ['light','dark']) test(`consecutive dates from a single open step panel use the last saved version at ${width} ${theme}`,async t=>{
+ const {page}=await open(t,{width,height:width===320?568:width===390?844:900,touch:width<1280});
+ await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
  const saves=[];
  await page.route('**/api/engine/next-steps/sample/changes',async route=>{
   const body=route.request().postDataJSON();
@@ -355,20 +356,22 @@ for (const width of [390,1440]) test(`consecutive dates from a single open step 
   await route.fulfill({json:{change_id:12+saves.length}});
  });
  const tab=await showPlan(page,{canSave:true});
- const items=width===390?tab.getByRole('list',{name:'Plan items'}):tab.locator('[data-row="step:sample"] .timeline-label');
+ const items=width<1280?tab.getByRole('list',{name:'Plan items'}):tab.locator('[data-row="step:sample"] .timeline-label');
  await items.getByRole('button',{name:'Call about the lease',exact:true}).click();
  const detail=tab.getByRole('region',{name:'Call about the lease'});
  for (const day of ['08','09']) {
   await detail.getByRole('button',{name:'Change date',exact:true}).click();
   await detail.getByLabel('New date').fill('2026-10-'+day);
+  if (width===390) await page.evaluate(()=>window.scrollTo(0,100));
   await detail.getByRole('button',{name:'Save date',exact:true}).click();
   await detail.getByText('Oct '+Number(day),{exact:true}).waitFor({timeout:2500});
   const receipt=page.locator('#workspacePlanStatus').getByRole('status');
   await receipt.getByText('Call about the lease moved to Oct '+Number(day)+'.',{exact:true}).waitFor();
   assert.ok(await receipt.evaluate(node=>{
-   const {top,bottom}=node.getBoundingClientRect();
-   return top>=document.getElementById('appTopbar').getBoundingClientRect().bottom-1 && bottom<=innerHeight;
+   const {top,bottom,left,right}=node.getBoundingClientRect();
+   return left>=0 && right<=innerWidth && top>=document.getElementById('appTopbar').getBoundingClientRect().bottom-1 && bottom<=innerHeight;
   }),'save receipt stays in view');
+  assert.ok(await page.getByRole('tab',{name:'Overview'}).evaluate(el=>el.getBoundingClientRect().top>=document.getElementById('appTopbar').getBoundingClientRect().bottom-1),'tabs stay in view');
 
  }
  assert.deepEqual(saves.map(({seen_change_id})=>seen_change_id),[12,13]);
@@ -409,12 +412,14 @@ for (const receipt of ['written','crossed-again','old-engine']) test('a rebased 
 });
 
 for (const {width,height,dismiss} of [
+ {width:320,height:568,dismiss:'Close item'},
  {width:390,height:844,dismiss:'Close item'},
  {width:1280,height:844,dismiss:'Close item'},
  {width:1024,height:768,dismiss:'Typical lengths'},
  {width:1280,height:599,dismiss:'Typical lengths'},
-]) test(`${dismiss} cancels Drop and leaves Reset to typical working at ${width}x${height}`,async t=>{
- const {page}=await open(t,{width,height,touch:width===390});
+]) for (const theme of ['light','dark']) test(`${dismiss} cancels Drop and leaves Reset to typical working at ${width}x${height} ${theme}`,async t=>{
+ const {page}=await open(t,{width,height,touch:width===320||width===390});
+ await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
  const writes=[];
  await page.route('**/api/engine/deals/d14/plan-dates',async route=>{
   writes.push(route.request().postDataJSON());
@@ -428,8 +433,24 @@ for (const {width,height,dismiss} of [
  const items=width<1280?tab.getByRole('list',{name:'Plan items'}):tab.locator('.timeline-scroll');
  await items.getByRole('button',{name:'Example deadline',exact:true}).first().click();
  const detail=tab.getByRole('region',{name:'Example deadline'});
+ if (width===390) await page.evaluate(()=>window.scrollTo(0,100));
  await detail.getByRole('button',{name:'Drop',exact:true}).click();
  await status.getByRole('button',{name:'Drop date',exact:true}).waitFor();
+ const controls=page.locator('#appTopbar, .workspace-header').locator('button:visible, a[href]:visible, input:visible, select:visible, summary:visible');
+ assert.ok(await controls.count()>0);
+ for (const node of await controls.all()) {
+  assert.ok(await node.evaluate(el=>{
+   const r=el.getBoundingClientRect();
+   const top=el.closest('.workspace-header') ? document.getElementById('appTopbar').getBoundingClientRect().bottom : 0;
+   if (r.left<0 || r.right>innerWidth || r.top<top-1 || r.bottom>innerHeight) return false;
+   for (let parent=el.parentElement;parent;parent=parent.parentElement) {
+    const b=parent.getBoundingClientRect(), css=getComputedStyle(parent);
+    if (css.overflowX!=='visible' && (r.left<b.left-1 || r.right>b.right+1)) return false;
+    if (css.overflowY!=='visible' && (r.top<b.top-1 || r.bottom>b.bottom+1)) return false;
+   }
+   return true;
+  }), await node.evaluate(el=>el.outerHTML));
+ }
  if (dismiss==='Typical lengths') {
   await page.route('**/api/engine/typical-lengths?*',route=>route.fulfill({json:{items:[]}}));
   await tab.getByRole('button',{name:'Typical lengths',exact:true}).click({timeout:3000});
