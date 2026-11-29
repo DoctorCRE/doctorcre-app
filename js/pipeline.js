@@ -1490,31 +1490,31 @@ async function saveUpdate(id) {
   } finally { draft.sending = false; }
 }
 let activityNoteSending = false;
-// Overview and Activity share a draft for the same deal.
+function writeActivityNoteDraft(id, draft) {
+  if (draft === undefined) activityNoteDrafts.delete(id);
+  else activityNoteDrafts.set(id, draft);
+  if (state.panelDeal !== id) return;
+  const value = draft ?? '';
+  for (const field of [$('overviewNote'), $('activityNote')]) {
+    if (field && field.value !== value) field.value = value;
+  }
+}
 async function saveActivityNote(id, formId) {
-  const field = $(formId)?.elements.text;
-  const draft = field?.value ?? '';
+  const drafts = activityNoteDrafts;
+  const draft = drafts.get(id) ?? '';
   const text = draft.trim();
   if (!text || !state.selfActor || activityNoteSending) {
     const status = $(formId)?.querySelector('[role="status"]');
     if (status && !text) status.textContent = 'Enter a note';
     return;
   }
-  const drafts = activityNoteDrafts;
   activityNoteSending = true;
-  drafts.delete(id);
-  field.value = '';
+  writeActivityNoteDraft(id, undefined);
   try {
     const result = await runFollowUp(`activity-note:${id}`, { verb: 'add-deal-note', args: { deal: id, text }, summary: 'Deal note' });
     if (drafts !== activityNoteDrafts) return;
     if (result?.status !== 'ok') {
-      if (!drafts.has(id)) {
-        drafts.set(id, draft);
-        if (state.panelDeal === id) {
-          const current = $(formId)?.elements.text;
-          if (current) current.value = draft;
-        }
-      }
+      if (!drafts.has(id)) writeActivityNoteDraft(id, draft);
       if (state.panelDeal === id) {
         const status = $(formId)?.querySelector('[role="status"]');
         if (status) status.textContent = result?.message || 'Note not confirmed';
@@ -3315,7 +3315,7 @@ function wire() {
       requirementDrafts.set(state.panelDeal, draft);
     }
     if (state.panelDeal && state.selfActor && ['activityNote', 'overviewNote'].includes(e.target.id))
-      activityNoteDrafts.set(state.panelDeal, e.target.value);
+      writeActivityNoteDraft(state.panelDeal, e.target.value);
     if (e.target.closest('#detailUpdateForm') && updateDraft && ['text','step','date'].includes(e.target.name)) {
       updateDraft[e.target.name] = e.target.value;
       if (e.target.name === 'text') updateTextDraft(updateDraft.id).write(updateDraft.text);

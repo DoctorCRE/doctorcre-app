@@ -80,7 +80,11 @@ async function openDeal(
   height: number,
   planned: { id: string; planned_on: string }[] = [],
   dates = fourDates(),
-  extra: { thread?: Record<string, unknown>[]; rejectNote?: () => Promise<Response>; [fact: string]: unknown } = {},
+  extra: {
+    thread?: Record<string, unknown>[];
+    rejectNote?: () => Promise<Response | undefined>;
+    [fact: string]: unknown;
+  } = {},
   engineSignIn = false,
 ) {
   const server = await startWorkerFixture({
@@ -166,7 +170,8 @@ async function openDeal(
         if (request.method === "POST" && path === "/api/engine/activities") {
           const body = await request.json();
           writes.push([path, body.summary]);
-          if (rejectNote) return rejectNote();
+          const refusal = await rejectNote?.();
+          if (refusal) return refusal;
           const id = `00000000-0000-4000-8000-0000000ee${String(notes.length).padStart(3, "0")}`;
           notes.push({ id, kind: "note", text: body.summary, actor: "joe", created_at: body.happened_at });
           return Response.json({ activity_id: id }, { status: 201 });
@@ -213,11 +218,13 @@ async function openDeal(
 
 for (const width of [390, 1440]) {
   test(`a failed note save restores only its original deal draft at ${width}`, async (t) => {
+    let refuseSave = true;
     const requestStarted = Promise.withResolvers<void>();
     const finishSave = Promise.withResolvers<void>();
     t.after(() => finishSave.resolve());
     const { page, writes } = await openDeal(t, width, 820, [], [], {
       async rejectNote() {
+        if (!refuseSave) return;
         requestStarted.resolve();
         await finishSave.promise;
         return Response.json({ error: "invalid_field_value" }, { status: 422 });
@@ -239,6 +246,26 @@ for (const width of [390, 1440]) {
     await page.getByRole("button", { name: "Example Cedar Dental Relocation", exact: true }).click();
     await note.waitFor();
     assert.equal(await note.inputValue(), "Unsent cedar note");
+
+    await t.test("Activity resubmits the restored note as edited in Overview", async () => {
+      const revised = "Revised cedar note";
+      refuseSave = false;
+      await note.fill(revised);
+      await page.getByRole("tab", { name: "Activity" }).click();
+      const activityNote = page.getByRole("textbox", { name: "Note", exact: true });
+      const displayed = await activityNote.inputValue();
+      const saved = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/mcp" &&
+          response.request().postData()?.includes('"add-deal-note"') === true,
+      );
+      await page.getByRole("button", { name: "Add note", exact: true }).click();
+      await saved;
+      assert.deepEqual(writes.at(-1), ["/api/engine/activities", revised]);
+      assert.equal(displayed, revised);
+      await page.getByRole("button", { name: new RegExp(revised) }).waitFor();
+      assert.equal(await activityNote.inputValue(), "");
+    });
   });
 }
 

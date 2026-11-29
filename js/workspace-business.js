@@ -774,7 +774,10 @@ function renderTableFilters(payload) {
   dom.list.toggleAttribute("data-in-category", clients ? Boolean(view.query.practice_type || view.query.not_set) : Boolean(view.query.category || view.query.no_category));
   const counts = clients && payload && view.place ? placeCounts(directoryTileCounts(), view.query, view.accounts.list) : null;
   dom.tableFilters.hidden = !payload || (clients && !counts);
-  if (!dom.tableFilters.hidden) dom.tableFilters.innerHTML = clients ? clientFiltersHtml(counts) : vendorFiltersHtml(payload);
+  if (dom.tableFilters.hidden) return;
+  const focusedStatus = document.activeElement?.dataset.statusFilter;
+  dom.tableFilters.innerHTML = clients ? clientFiltersHtml(counts) : vendorFiltersHtml(payload);
+  if (focusedStatus) focusWithoutScrolling(dom.tableFilters.querySelector(`[data-status-filter="${CSS.escape(focusedStatus)}"]`));
 }
 
 /** Reuse the opening tile counts until the list refreshes. */

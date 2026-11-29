@@ -37,7 +37,7 @@ async function openClients(
   width: number,
   height: number,
   theme = "dark",
-  tiles: (owner: string | null) => TilesAnswer = tilesFor,
+  tiles: (owner: string | null) => TilesAnswer | Promise<TilesAnswer> = tilesFor,
 ) {
   const server = await startFixtureServer();
   t.after(() => server.stop());
@@ -47,13 +47,13 @@ async function openClients(
   await page.addInitScript((saved) => localStorage.setItem("dealroom-theme", saved), theme);
   const asked: URL[] = [];
   await page.route("https://**", (r) => r.abort());
-  await page.route("**/api/v1/business/**", (r) => {
+  await page.route("**/api/v1/business/**", async (r) => {
     const url = new URL(r.request().url());
     if (url.pathname === "/api/v1/business/clients") asked.push(url);
     // The fixture is declared as a loose record; the tiles ride beside its list answer.
     const payload = directoryFixture(url.href) as Record<string, unknown>;
     if (url.searchParams.get("tiles") === "true") {
-      const answer = tiles(url.searchParams.get("owner"));
+      const answer = await tiles(url.searchParams.get("owner"));
       if (answer === "refused") return r.fulfill({ status: 503, json: { error: { code: "DEPENDENCY_UNAVAILABLE" } } });
       payload.tiles = answer;
     }
@@ -196,9 +196,13 @@ for (const [width, height] of [
 ] as const) {
   test(`Clients status chips refresh with the list at ${width}px`, async (t) => {
     let parked = false;
-    const { page, asked } = await openClients(t, width, height, "light", (owner) => {
+    const finishCounts = Promise.withResolvers<void>();
+    t.after(() => finishCounts.resolve());
+    const { page, asked } = await openClients(t, width, height, "light", async (owner) => {
       const tiles = tilesFor(owner);
-      return { ...tiles, all: parked ? mix(120, 11, 30) : tiles.all };
+      if (!parked) return tiles;
+      await finishCounts.promise;
+      return { ...tiles, all: mix(120, 11, 30) };
     });
     await page.route("**/api/v1/business/clients?**", (route) => {
       const url = new URL(route.request().url());
@@ -231,7 +235,17 @@ for (const [width, height] of [
     parked = true;
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await rowStatus.getByText("No deal yet", { exact: true }).waitFor();
-    await chips.getByRole("button", { name: "Open deal 11", exact: true }).waitFor({ timeout: 5000 });
+    await t.test("keyboard focus stays on the status chip after delayed counts arrive", async () => {
+      await chips.getByRole("button", { name: "Past client 30", exact: true }).focus();
+      await page.keyboard.press("Shift+Tab");
+      const previous = chips.getByRole("button", { name: "Open deal 12", exact: true });
+      assert.equal(await previous.evaluate((chip) => chip === document.activeElement), true);
+
+      finishCounts.resolve();
+      const refreshed = chips.getByRole("button", { name: "Open deal 11", exact: true });
+      await refreshed.waitFor();
+      assert.equal(await refreshed.evaluate((chip) => chip === document.activeElement), true);
+    });
     assert.equal(await chips.getByRole("button", { name: "No deal yet 79", exact: true }).count(), 1);
     assert.equal(
       asked
