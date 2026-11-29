@@ -23,11 +23,6 @@ export const screens = [
 ];
 
 export const tasks = [
-  { id: 'task-agenda', route: '/review-workflows', fixture: 'agenda', conditions: '40 active synthetic deals; agenda snapshot delayed 75ms',
-    ready: '#homeBrief a',
-    async verify(page) {
-      await page.waitForFunction(() => document.querySelectorAll('#homeBrief a').length >= 40);
-    } },
   { id: 'task-leads', route: '/leads', fixture: 'leads', conditions: '375 synthetic leads; board and detail reads delayed 75ms; intercepted telephone link and return to the visible tab',
     ready: '#leadBoard .lead-open',
     async verify(page) {
@@ -139,9 +134,8 @@ export async function runTaskScenario({ page, context, origin, task, cdp }) {
         if (typeof read !== 'function') return read;
         return async function(...args) {
           await window.__recordTaskCall(name);
-          if (name === 'getDeal' || name === 'getHomeAgenda') await new Promise(resolve => setTimeout(resolve, 75));
+          if (name === 'getDeal') await new Promise(resolve => setTimeout(resolve, 75));
           const result = await read.apply(this, args);
-          ${task.fixture === 'agenda' ? "if (name === 'getHomeAgenda') return { ...result, deals: result.deals.map(deal => ({ ...deal, critical_dates: [], next_actions: [{ id: 'synthetic-task-' + deal.id, description: 'Synthetic follow-up', status: 'open', owner: 'joe', due_on: null }] })) };" : ''}
           return result;
         };
       };
@@ -153,12 +147,6 @@ export async function runTaskScenario({ page, context, origin, task, cdp }) {
       });
     }`;
     await route.fulfill({ response, body: source });
-  });
-  if (task.fixture === 'agenda') await page.route('**/data/board-seed.json', async route => {
-    const response = await route.fetch(), seed = await response.json();
-    const base = seed.deals.find(deal => deal.id === 'd23');
-    seed.deals = Array.from({ length: 40 }, (_, index) => ({ ...base, id: `synthetic-deal-${index}`, name: `Synthetic practice ${index + 1}`, owner: 'joe', operating_state: 'active' }));
-    await route.fulfill({ response, json: seed });
   });
   if (task.fixture === 'leads' || task.fixture === 'tours') {
     const [{ workspace, lead, detail: leadDetail, emptyQuietFollowUps }, { detail: tourDetail }] = await Promise.all([

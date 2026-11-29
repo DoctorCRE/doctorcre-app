@@ -17,7 +17,7 @@ test("workspace routes share navigation while the client portal stays outside th
       continue;
     }
     assert.match(html, /<link rel="stylesheet" href="\/css\/app-shell\.css">/, `${page}: shared shell styles`);
-    assert.match(html, /<div id="appShell"><\/div><script type="module" src="\/js\/app-shell\.js"><\/script>/, `${page}: shared shell mount`);
+    assert.match(html, /<div id="appShell"><\/div>\s*<script type="module" src="\/js\/app-shell\.js"><\/script>/, `${page}: shared shell mount`);
     assert.equal((html.match(/id="appShell"/g) || []).length, 1, `${page}: exactly one shell`);
     assert.doesNotMatch(html, /class="(?:primary-nav|mobile-nav|leads-nav|room-nav|workspaces|system-work-session)"/, `${page}: no second global navigation`);
   }

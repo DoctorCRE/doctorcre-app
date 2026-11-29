@@ -6,7 +6,7 @@ import { chromium } from './browser-harness.mjs';
 import { createInvoiceFixture, invoiceTrackerFixture } from '../js/invoice-tracker-fixture.js';
 import worker from '../src/worker.js';
 const root = new URL('../', import.meta.url), today = '2026-10-02';
-async function open(t, { width = 1440, theme = 'dark', reducedMotion = 'no-preference', query = '', home = false, receipt = 'ok', engine, carr } = {}) {
+async function open(t, { width = 1440, theme = 'dark', reducedMotion = 'no-preference', query = '', receipt = 'ok', engine, carr } = {}) {
   const browser = await chromium.launch({ args: [...CHROMIUM_SAFETY_ARGS] }); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height: 960 }, timezoneId: 'UTC', reducedMotion });
   await page.addInitScript(theme => localStorage.setItem('dealroom-theme', theme), theme);
@@ -58,8 +58,8 @@ async function open(t, { width = 1440, theme = 'dark', reducedMotion = 'no-prefe
     try { return route.fulfill({ body: await readFile(new URL(file, root)), contentType: /\.m?js$/.test(file) ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.json') ? 'application/json' : 'text/html' }); }
     catch { return route.fulfill({ status: 404, body: '' }); }
   });
-  await page.goto(`http://localhost/${home ? 'review-workflows' : 'invoices'}?mode=live${query}`);
-  await page.waitForFunction(home ? () => document.querySelector('#homeInvoices a[data-home-key]') : () => document.querySelector('[data-invoice], #invoiceNotice:not([hidden])'));
+  await page.goto(`http://localhost/invoices?mode=live${query}`);
+  await page.waitForFunction(() => document.querySelector('[data-invoice], #invoiceNotice:not([hidden])'));
   return { page, errors, attempts, signInDestinations, setReceipt(value) { receipt = value; }, get reads() { return reads; }, get writes() { return writes; }, setFailed(value) { failed = value; }, setDenied(value) { denied = value; }, update(fn) { fn(data); } };
 }
 test('phone invoice keeps its title and actions in view while details scroll', async t => {
@@ -124,13 +124,6 @@ test('Mark paid clears the pending attempt when the engine refuses its fields', 
   assert.equal(await page.locator('#invoicePaymentNotice').innerText(), 'Check the payment details and try again.');
   assert.equal(await page.locator('#invoicePaidDate').isEnabled(), true);
   assert.equal(await page.locator('#invoicePaidDate').inputValue(), '2026-09-30');
-});
-test('Home attention shares invoice identity, scope and refreshed paid state', async t => {
-  const h = await open(t, { home: true }), page = h.page; assert.equal(await page.locator('#homeInvoices [data-home-key]').count(), 3);
-  await page.locator('[data-scope="mine"]').click(); assert.equal(await page.locator('#homeInvoices [data-home-key]').count(), 2);
-  h.update(data => { for (const row of data.entries) if (row.owner === 'joe' && row.status === 'invoiced') { row.status = 'received'; row.received_on = today; } });
-  await page.clock.runFor(61000); await page.waitForFunction(() => document.querySelector('#homeInvoices').hidden); await page.locator('[data-scope="team"]').click(); assert.equal(await page.locator('#homeInvoices [data-home-key]').count(), 1); assert.deepEqual(h.errors, []);
-  await page.screenshot({ path: new URL('out/test-artifacts/w15/home-attention-1440.png', root).pathname });
 });
 test('pending receipt confirmations remain attached to each invoice across popup changes', async t => {
   const h = await open(t, { receipt: 'pending' }), page = h.page;

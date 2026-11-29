@@ -1222,8 +1222,6 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
     }
     if (route === '/calls' && engineSignIn(env))
       return gatedResponse(gate, await assetResponse(request, env, '/phone-capture-retired.html', switches), env);
-    if (routeAsset === 'review-workflows.html' && switches.homeToday)
-      return gatedResponse(gate, await assetResponse(request, env, '/review-workflows-moved.html', switches), env);
     if (routeAsset === 'client-portal.html' && (engineSignIn(env) || switches.dealSavesFromEngine)) {
       const deal = url.searchParams.get('deal');
       if (deal) {

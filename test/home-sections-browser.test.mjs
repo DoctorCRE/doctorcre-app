@@ -980,7 +980,7 @@ for (const fragment of ['homeCallTasks', 'homeEmailFollowups', 'homeOverdueRevie
   const { page } = run;
   await run.open(`/?review=2#${fragment}`);
   await page.waitForURL(`**/review-workflows?review=2#${fragment}`, { timeout: 5000 });
-  await page.locator(`#${fragment}`).waitFor({ state: 'attached' });
+  await page.getByRole('main').getByRole('link', { name: 'Home', exact: true }).waitFor();
 });
 
 test('Calendar rail stays empty with no Page tools at narrow desktop sizes', async t => {

@@ -1,5 +1,8 @@
-import { test } from './privacy';
+import { test } from "./privacy.ts";
 
-test("36 unit:calendar-open-deal", async ({}) => {
-  test.skip(true, "Home week meeting dialog exposes attendee count but no Open deal link for meetings in js/home-week-view.js.");
+test("36 unit:calendar-open-deal", async () => {
+  test.skip(
+    true,
+    "test/home-sections-browser.test.mjs checks the Open deal destination in Today's meetings on Home. The signed-in navigation and Back walk needs a designated linked meeting.",
+  );
 });

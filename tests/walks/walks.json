@@ -334,13 +334,13 @@
     "number": 36,
     "title": "calendar open deal",
     "work_request": "unit:calendar-open-deal",
-    "steps": "Open Home calendar, choose a linked meeting by ID and activate Open deal. Verify the matching deal workspace opens and browser Back restores the calendar position.",
+    "steps": "Open a linked meeting by ID in Today's meetings on Home and activate Open deal. Verify the matching deal workspace opens and browser Back restores the Home position.",
     "prs": [
       "https://github.com/jbookout/doctorcre-app/pull/606"
     ],
     "spec": "36-unit-calendar-open-deal.spec.ts",
     "coverage": "skipped-by-design",
-    "skip_reason": "Home week meeting dialog exposes attendee count but no Open deal link for meetings in js/home-week-view.js."
+    "skip_reason": "test/home-sections-browser.test.mjs checks the Open deal destination in Today's meetings on Home. The signed-in navigation and Back walk needs a designated linked meeting."
   },
   {
     "number": 37,
