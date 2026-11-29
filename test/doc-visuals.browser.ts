@@ -101,7 +101,15 @@ for (const width of [390, 1440]) {
       html: '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><p>Both suites have measurements.</p><div id="visuals"></div>',
     });
     await page.addScriptTag({ content: script });
-    const show = (visuals?: unknown[]) => page.evaluate((answer) => window.showAnswer(answer), { visuals });
+    const show = (visuals?: unknown[]) =>
+      page.evaluate(
+        (answer) => {
+          if (!("showAnswer" in window) || typeof window.showAnswer !== "function")
+            throw new Error("Missing answer fixture");
+          window.showAnswer(answer);
+        },
+        { visuals },
+      );
     const host = page.locator("#visuals");
     await show();
     assert.equal(await host.getByRole("heading").count(), 0, "an old answer has no typed blocks");

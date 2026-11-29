@@ -127,7 +127,10 @@ for (const width of [390, 1440]) {
     assert.equal(await navigate.evaluate((node) => node === document.activeElement), true);
 
     await plus.click();
-    await navigate.evaluate((node) => node.click());
+    await navigate.evaluate((node) => {
+      if (!(node instanceof HTMLElement)) throw new Error("Expected an HTML element");
+      node.click();
+    });
     await picker.waitFor({ state: "detached" });
     assert.equal(await plus.evaluate((node) => node === document.activeElement), true);
   });

@@ -5,7 +5,7 @@ export declare const chromium: {
 export function componentDocument(
   page: Page,
   origin: string,
-  options: { headers?: Record<string, string>; html: string; dispose: (page: Page) => Promise<void> },
+  options: { headers?: Record<string, string>; html?: string; owner?: string; dispose?: (page: Page) => Promise<void> },
 ): Promise<void>;
 
 export function fixtureServer(

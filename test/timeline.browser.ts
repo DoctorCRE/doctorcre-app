@@ -21,6 +21,8 @@ import type {
 } from "../src/ui/timeline.tsx";
 import { chromium } from "./browser-harness.mjs";
 
+declare const PlanModel: typeof import("../src/ui/deal-plan-model.ts");
+
 // A made-up lease deal's plan: phases folding over to-dos, steps and critical dates.
 const doneTodo = (
   id: string,
@@ -1131,7 +1133,8 @@ for (const width of [390, 1440]) {
       };
       const result = await page.evaluate(
         async ({ plan, kind, closed, today }) => {
-          const { mountDealPlan } = await import("/js/ui-deal-plan.generated.js");
+          const modulePath = "/js/ui-deal-plan.generated.js";
+          const { mountDealPlan }: typeof import("../src/ui/deal-plan.tsx") = await import(modulePath);
           const old = document.querySelector("#plan-fixture");
           old?.remove();
           const host = document.createElement("main");
