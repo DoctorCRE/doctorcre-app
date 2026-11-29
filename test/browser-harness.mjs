@@ -120,7 +120,7 @@ function browserEngine(engine) {
             async close() {
               // Unrouting can resume a request while its handler is still running.
               while (pendingRoutes.size) await Promise.allSettled(pendingRoutes);
-              await page.close();
+              await page.context().close();
             },
           };
         },
