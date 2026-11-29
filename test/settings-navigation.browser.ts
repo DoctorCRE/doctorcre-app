@@ -41,7 +41,10 @@ test("A bare launch opens saved Deals before Home paints", async (t) => {
       await page.waitForURL(deals);
       assert.equal(await page.evaluate(() => sessionStorage.getItem("home-paints")), "0", "Home painted before Deals");
       const primary = page.getByRole("navigation", { name: "Primary navigation" });
-      await primary.getByRole("link", { name: "Deals", exact: true }).and(page.locator('[aria-current="page"]')).waitFor();
+      await primary
+        .getByRole("link", { name: "Deals", exact: true })
+        .and(page.locator('[aria-current="page"]'))
+        .waitFor();
       await page.goBack();
       assert.notEqual(page.url(), home, "A launch redirect replaces the Home history entry");
     });
@@ -54,7 +57,10 @@ test("Opening page settings work at desktop and phone widths", async (t) => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
 
-  for (const [width, launchPage] of [[1440, "Deals"], [390, "Calendar"]] as const) {
+  for (const [width, launchPage] of [
+    [1440, "Deals"],
+    [390, "Calendar"],
+  ] as const) {
     await t.test(`${width}px saves ${launchPage} for this device`, async (t) => {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       t.after(() => page.close());
@@ -82,8 +88,11 @@ test("Opening page settings work at desktop and phone widths", async (t) => {
       assert.equal(
         await openingPage.evaluate((control) => {
           const bounds = control.getBoundingClientRect();
-          return bounds.left >= 0 && bounds.right <= innerWidth
-            && bounds.height >= (matchMedia("(pointer: coarse)").matches ? 44 : 28);
+          return (
+            bounds.left >= 0 &&
+            bounds.right <= innerWidth &&
+            bounds.height >= (matchMedia("(pointer: coarse)").matches ? 44 : 28)
+          );
         }),
         true,
       );
@@ -93,7 +102,10 @@ test("Opening page settings work at desktop and phone widths", async (t) => {
       assert.equal(await selected(), launchPage);
       await page.goto(home, { waitUntil: "commit" });
       await page.waitForURL(destination);
-      await primary.getByRole("link", { name: launchPage, exact: true }).and(page.locator('[aria-current="page"]')).waitFor();
+      await primary
+        .getByRole("link", { name: launchPage, exact: true })
+        .and(page.locator('[aria-current="page"]'))
+        .waitFor();
       await primary.getByRole("link", { name: "Home", exact: true }).click();
       await homeReady.waitFor({ state: "attached" });
       assert.equal(page.url(), home);
