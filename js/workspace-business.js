@@ -1,3 +1,5 @@
+import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
+import { privateSession } from "./private-session.js";
 import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
 import { directoryTilePlaceholderHtml } from "./ui-page-placeholders.generated.js";
 import { BUSINESS_TIME_ZONE } from './business-date.js';
@@ -98,8 +100,10 @@ phoneWidth.addEventListener("change", event => {
 });
 
 const directoryViews = [...document.querySelectorAll("[data-directory-view]")];
+let savedViewsTrigger;
 function showDirectoryView(name) {
   document.body.dataset.directoryView = name;
+  if (savedViewsTrigger) savedViewsTrigger.hidden = name !== "list";
   if (name === "meetings") renderVendorTerritories();
   for (const button of directoryViews) button.setAttribute("aria-pressed", String(button.dataset.directoryView === name));
 }
@@ -1933,6 +1937,37 @@ function start() {
   });
   wireControls();
   const searchDock = document.querySelector('.search-dock');
+  savedViewsTrigger = mountSavedListViews(document.getElementById("appTabsSlot") || searchDock, {
+    feedbackAfter: dom.notices,
+    list: () => view.dataset,
+    actor: async () => {
+      if (view.signedOut) return null;
+      if (initialBootMode.mode === "fixture") return initialBootMode.options.selfActor || "joe";
+      return (await privateSession().verify()).actor.slug;
+    },
+    capture: () => viewHref({ ...view.query, q: (dom.search?.value || "").trim().slice(0, MAX_QUERY_LENGTH), page: 1 }),
+    apply: saved => {
+      const search = saved.split("?")[1] || "";
+      const { query } = parseViewState(DATASET_ROUTE[view.dataset], search);
+      let omitted = viewHref(query) !== saved;
+      if (query.category && view.facets.categories && !view.facets.categories.some(option => option.slug === query.category)) {
+        query.category = "";
+        omitted = true;
+      }
+      const practiceTypes = view.tiles.key === `${view.dataset}:${query.owner}` && view.tiles.payload?.practice_types;
+      if (query.practice_type && practiceTypes && !practiceTypes.some(tile => tile.practice_type === query.practice_type)) {
+        query.practice_type = "";
+        omitted = true;
+      }
+      if (query.status && view.dataset === "clients" && !CLIENT_STATUS_CHIPS.some(chip => chip.status === query.status)) {
+        query.status = "";
+        omitted = true;
+      }
+      navigate(viewHref(query, view.recordId));
+      return omitted;
+    },
+  });
+
   if (document.documentElement.hasAttribute("data-vendor-territory-tiles")) {
     const wide = matchMedia("(min-width: 1024px) and (pointer: fine)");
     const field = dom.search.closest(".field-search");

@@ -457,6 +457,7 @@ export function screenFor(
             ["All", "Joe", "Dell"].map((label) => button(label, (owner ?? "all") === label.toLowerCase())),
             { name: "Record scope" },
           ),
+          ...(!meetings ? [button("Views")] : []),
         ],
         { name: "Vendors views" },
       ),

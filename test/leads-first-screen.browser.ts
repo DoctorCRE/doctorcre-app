@@ -510,3 +510,41 @@ for (const width of [1440, 390])
     });
     assert.ok(sizes.length <= 3, `heading, body and caption only: ${JSON.stringify(sizes)}`);
   });
+
+test("Lead views restore filters and omit a market that went away", async (t) => {
+  const { browser, page } = await openBoard(1440, 900);
+  t.after(() => browser.close());
+  const views = page.getByRole("button", { name: "Views", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Views" });
+  for (const { market, stage, name } of [
+    { market: "Mobile, AL", stage: "new", name: "New in Mobile" },
+    { market: "Pensacola, FL", stage: "qualified", name: "Qualified in Pensacola" },
+  ]) {
+    await page.locator("#marketFilter").selectOption(market);
+    await page.locator("#stageFilter").selectOption(stage);
+    await views.click({ timeout: 5000 });
+    await dialog.getByRole("textbox", { name: "View name" }).fill(name);
+    await dialog.getByRole("button", { name: "Save current view" }).click();
+    await dialog.getByRole("button", { name }).waitFor();
+    await dialog.getByRole("button", { name: "Close views" }).click();
+  }
+  await page.unrouteAll({ behavior: "wait" });
+  await routeLeads(page, {
+    getBoard: () => {
+      const board = fullBoard();
+      board.leads = board.leads.filter((row) => !("city" in row) || row.city !== "Mobile");
+      return board;
+    },
+  });
+  await page.reload();
+  await page.locator(".lead-card").first().waitFor();
+  await views.click();
+  await dialog.getByRole("button", { name: "New in Mobile" }).click();
+  assert.equal(await page.locator("#stageFilter").inputValue(), "new");
+  assert.equal(await page.locator("#marketFilter").inputValue(), "");
+  await page.getByText("Some saved filters are unavailable.").waitFor();
+  await views.click();
+  await dialog.getByRole("button", { name: "Qualified in Pensacola" }).click();
+  assert.equal(await page.locator("#stageFilter").inputValue(), "qualified");
+  assert.equal(await page.locator("#marketFilter").inputValue(), "Pensacola, FL");
+});
