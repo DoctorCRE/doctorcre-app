@@ -466,19 +466,19 @@ for (const width of [390, 1440]) for (const theme of ['light','dark']) test(`dea
  await page.screenshot({path:`out/test-artifacts/WR572.S6.J1/deals-list-${width}-${theme}.png`});
 });
 
-test('a late Deals List date retains its overdue age in the title', async t => {
+test('deal list shows overdue age in its rows', async t => {
  const {page}=await open(t,390,{showDetail:false});
  await page.getByRole('button',{name:'List',exact:true}).click();
  const row=page.locator('.deal-row[data-id="d14"]');
- assert.match(await row.locator('.attention-flag').getAttribute('title'), /\d+ days overdue/);
+ assert.match(await row.textContent(), /\d+ days overdue/);
 });
 
-test('only the list shows the late date as a tappable flag', async t => {
+test('only the list shows overdue age as a tappable flag', async t => {
  const {page}=await open(t,390,{showDetail:false});
  assert.equal(await page.locator('.kanban-card .attention-flag').count(), 0);
  await page.getByRole('button',{name:'List',exact:true}).click();
  const rowFlag=page.locator('.deal-row .attention-flag').first();
- assert.match(await rowFlag.innerText(), /^Due /);
+ assert.match(await rowFlag.innerText(), /^\d+ days? overdue$/);
  assert.equal(await rowFlag.evaluate(n=>n.tagName), 'BUTTON');
  const box=await rowFlag.boundingBox(); assert.ok(box.width>=44 && box.height>=44);
 });

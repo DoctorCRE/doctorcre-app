@@ -197,7 +197,10 @@ function listNextStepHtml(deal) {
     : text ? '<span>No due date</span>' : '';
   const legacyToday = state.boardFromEngine ? null : todayIso();
   const overdue = legacyToday && overdueLabel(overdueSince(deal, legacyToday), legacyToday);
-  const caption = overdue ? renderOverdueFlag(deal.id, dealTitle(deal), overdue, due?.text, label) : label;
+  const late = state.boardFromEngine && due?.tone === 'late' && dealDueDate(day, today)?.late;
+  const age = overdue ? renderOverdueFlag(deal.id, dealTitle(deal), overdue)
+    : late ? `<span> · </span><span>${esc(late)}</span>` : '';
+  const caption = label ? `<span class="deal-row-due" data-tone="${due?.tone || ''}">${label}${age}</span>` : age;
   const missing = state.boardFromEngine ? 'No next step set' : 'Next step missing';
   return `<div class="deal-row-next"><p class="next-line deal-list-next-step"${text ? ` title="${esc(text)}"` : ''}>${esc(text || missing)}</p>${caption}</div>`;
 }
@@ -236,7 +239,7 @@ function rowHtml(deal) {
   const vendors = renderDealVendors(deal.vendors, { linkRecords: true });
   return workCard({ variant: 'row', className: `kanban-card deal-row${parked && !state.boardFromEngine ? ' parked-card' : ''}`, heading: 'h4', attributes: `data-id="${esc(deal.id)}" data-shortcut-card tabindex="0" data-attention="${attention}"`,
     title: `<button class="card-open" type="button" data-open="${esc(deal.id)}" data-shortcut-open>${esc(dealTitle(deal))}</button>`,
-    meta: `${dealAttentionHtml(deal)}${ownerMarkHtml(actorName(deal.owner))}`,
+    meta: `${ownerMarkHtml(actorName(deal.owner))}${dealAttentionHtml(deal)}`,
     body: listNextStepHtml(deal),
     actions: `${receipt}${parking}${website}${revive}${vendors}` });
 }
@@ -452,7 +455,7 @@ function dealListHtml({ columns, parked, unplaced }) {
     { slug: 'unplaced', label: 'Deals that need a phase', deals: unplaced }, !state.collapsedColumns.has('unplaced'),
   ));
   phases.push(dealListGroupHtml({ slug: 'parked', label: 'Parked', deals: parked }, state.parkedOpen));
-  return `<div class="deal-list">${phases.join('')}</div>`;
+  return `<div class="deal-list"><div class="deal-list-head" aria-hidden="true"><span>Deal</span><span>Next step</span><span>Owner</span></div>${phases.join('')}</div>`;
 }
 
 const placeholderLines = '<span class="skeleton-line"></span><span class="skeleton-line short"></span>';

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
 import { chromium } from "./browser-harness.mjs";
@@ -18,7 +18,7 @@ const phases = [
   ["closing", "Closing"],
 ] satisfies [string, string][];
 
-const dealPhases = [...Array<string>(12).fill("pending"), ...phases.map(([phase]) => phase), "pending"];
+const dealPhases = phases.flatMap(([phase]) => Array<string>(phase === "closing" ? 2 : 3).fill(phase));
 const deals = dealPhases.map((phase, n) => ({
   id: `00000000-0000-4000-8000-${String(n + 1).padStart(12, "0")}`,
   name: `Example Practice ${n + 1}`,
@@ -35,13 +35,13 @@ const deals = dealPhases.map((phase, n) => ({
       due_on: n === 0 ? "2026-11-17" : "2026-11-18",
     },
   ],
-  ...(n === 11 && {
+  ...(n === 19 && {
     phase_change: {
       automatic: true,
       source: "call_capture",
       event_id: "example-phase-move",
       prior_phase: "research",
-      phase: "pending",
+      phase,
       evidence_date: "2026-11-16",
       call: { happened_at: "2026-11-16T16:00:00Z" },
     },
@@ -54,6 +54,13 @@ assert.ok(plainDeal && movedDeal);
 const [plainStep] = plainDeal.open_actions;
 assert.ok(plainStep);
 
+const vendor = {
+  party_id: "00000000-0000-4000-9000-000000000001",
+  role: "lender",
+  company: { name: "Example Finance" },
+  contact: { name: "Example Representative", email: "example@example.invalid" },
+};
+
 const parked = {
   id: "00000000-0000-4000-8000-000000000021",
   name: "Example Parked Practice",
@@ -62,24 +69,47 @@ const parked = {
   operating_state: "parked",
   parking_reason: "client_paused",
   parking_note: "Waiting for the example lease.",
+  phase_change: {
+    ...movedDeal.phase_change,
+    event_id: "example-parked-move",
+    prior_phase: "pending",
+    phase: "research",
+  },
+  vendors: [vendor],
   client_portal_url: "https://example.invalid/client",
 };
 
-const vendor = {
-  party_id: "00000000-0000-4000-9000-000000000001",
-  role: "lender",
-  company: { name: "Example Finance" },
-  contact: { name: "Example Representative", email: "example@example.invalid" },
-};
-
 const dimensions = [
-  { width: 1280, height: 599, hasTouch: false },
-  { width: 1280, height: 640, hasTouch: false },
-  { width: 1280, height: 640, hasTouch: true },
-  { width: 1440, height: 779, hasTouch: false },
-  { width: 390, height: 844, hasTouch: false },
-  { width: 390, height: 844, hasTouch: true },
-].flatMap((viewport) => ["light", "dark"].map((theme) => ({ ...viewport, theme })));
+  { width: 1280, height: 599 },
+  { width: 1280, height: 640 },
+  { width: 1440, height: 779 },
+  { width: 390, height: 844 },
+].flatMap((viewport) =>
+  ["light", "dark"].flatMap((theme) => [false, true].map((hasTouch) => ({ ...viewport, theme, hasTouch }))),
+);
+
+async function visibleDealRows(page: Page) {
+  return page.locator(".deal-list .deal-row").evaluateAll((rows) => {
+    const area = document.querySelector("#kanban")?.getBoundingClientRect();
+    return rows.filter((row) => {
+      const box = row.getBoundingClientRect();
+      return area && box.top >= area.top && box.bottom <= area.bottom;
+    }).length;
+  });
+}
+
+async function parkedExtrasHeight(row: Locator) {
+  const [rowBox, reviveBox, vendorBox] = await Promise.all([
+    row.boundingBox(),
+    row.getByRole("button", { name: "Revive" }).boundingBox(),
+    row.getByRole("link", { name: /Example Finance/ }).boundingBox(),
+  ]);
+  assert.ok(rowBox && reviveBox && vendorBox);
+  assert.ok(rowBox.height <= 64, `the parked row is ${rowBox.height}px tall`);
+  assert.ok(Math.abs(reviveBox.y - vendorBox.y) < 1, "vendor and Revive share the extras line");
+  assert.ok(await row.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  return rowBox.height;
+}
 
 async function openList(page: Page, origin: string, theme: string, mode = "live") {
   await page.addInitScript(
@@ -162,16 +192,22 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
       const nameBox = await plain.getByRole("button", { name: plainDeal.name, exact: true }).boundingBox();
       assert.ok(nextBox && nameBox);
       if (width === 390) assert.ok(nextBox.y >= nameBox.y + nameBox.height);
-      else assert.ok(Math.abs(nextBox.y + nextBox.height / 2 - nameBox.y - nameBox.height / 2) < 1);
+      else {
+        assert.ok(Math.abs(nextBox.y + nextBox.height / 2 - nameBox.y - nameBox.height / 2) < 1);
+        const owner = list.locator(".deal-list-head").getByText("Owner", { exact: true });
+        const [ownerBox, markBox] = await Promise.all([owner.boundingBox(), moved.locator(".owner").boundingBox()]);
+        assert.ok(ownerBox && markBox);
+        assert.equal(markBox.x, ownerBox.x, "unflagged deals align with the Owner column");
+      }
+      const today = page.getByRole("button", { name: "Today sidebar", exact: true });
+      let density: { closed: number; open: number } | undefined;
       if (width === 1280 && height === 640 && !hasTouch) {
-        const visible = await list.locator(".deal-row").evaluateAll((rows) => {
-          const area = rows[0]?.closest("#kanban")?.getBoundingClientRect();
-          return rows.filter((row) => {
-            const box = row.getBoundingClientRect();
-            return area && box.top >= area.top && box.bottom <= area.bottom;
-          }).length;
-        });
-        assert.ok(visible >= 11, `${visible} rows fit`);
+        const closed = await visibleDealRows(page);
+        await today.click();
+        const open = await visibleDealRows(page);
+        await today.click();
+        t.diagnostic(`full rows with Today closed/open: ${closed}/${open}`);
+        density = { closed, open };
       }
 
       const phase = headings.first().getByRole("button");
@@ -187,6 +223,11 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
       const parkedRow = list.locator(".deal-row").filter({ hasText: parked.name });
       assert.equal(await parkedRow.getByText(parked.parking_note, { exact: true }).isVisible(), true);
       assert.equal(await parkedRow.getByRole("button", { name: "Revive" }).isVisible(), true);
+      assert.equal(await parkedRow.getByRole("button", { name: /Client website/ }).isVisible(), true);
+      assert.equal(await parkedRow.getByText("Moved automatically", { exact: true }).isVisible(), true);
+      const parkedVendor = parkedRow.getByRole("link", { name: /Example Finance/ });
+      assert.equal(await parkedVendor.isVisible(), true);
+      const parkedHeight = width >= 1024 && !hasTouch ? await parkedExtrasHeight(parkedRow) : undefined;
       if (!hasTouch && width === 390) {
         await parkedRow.getByRole("button", { name: parked.name, exact: true }).click({ button: "right" });
         const menu = page.getByRole("menu", { name: `Actions for ${parked.name}` });
@@ -195,10 +236,13 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
       }
 
       assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), hasTouch);
-      const targets = await list.getByRole("button").evaluateAll((buttons) =>
-        buttons.map((button) => {
-          const { width, height } = button.getBoundingClientRect();
-          return { name: button.textContent, width, height };
+      const controls = hasTouch
+        ? list.locator("button, a, summary").filter({ visible: true })
+        : list.getByRole("button");
+      const targets = await controls.evaluateAll((elements) =>
+        elements.map((element) => {
+          const { width, height } = element.getBoundingClientRect();
+          return { name: element.textContent, width, height };
         }),
       );
       assert.deepEqual(
@@ -214,18 +258,26 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
       assert.equal(fit.horizontal, true);
       if (width >= 1024) {
         assert.equal(fit.pageFits, true);
-        const today = page.getByRole("button", { name: "Today sidebar", exact: true });
         assert.equal(await today.getAttribute("aria-expanded"), "false");
         await today.click();
         assert.equal(await today.getAttribute("aria-expanded"), "true");
         assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true);
+        if (parkedHeight !== undefined) {
+          const openHeight = await parkedExtrasHeight(parkedRow);
+          t.diagnostic(`parked row height with Today closed/open: ${parkedHeight}/${openHeight}px`);
+        }
       }
       assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+      if (density) {
+        assert.ok(density.closed >= 11 && density.open >= 11, `only ${density.closed}/${density.open} full rows fit`);
+      }
     });
   }
 });
 
 test("Deals List shows copied moves and vendor links on the same row", async (t) => {
+  const firstVendor = { ...vendor, contact: undefined };
+  const secondVendor = { ...firstVendor, party_id: "00000000-0000-4000-9000-000000000002" };
   const seed = JSON.parse(await readFile("data/board-seed.json", "utf8"));
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
@@ -235,6 +287,7 @@ test("Deals List shows copied moves and vendor links on the same row", async (t)
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  t.after(() => page.close());
   await page.route("**/data/board-seed.json", (route) =>
     route.fulfill({
       json: {
@@ -260,7 +313,7 @@ test("Deals List shows copied moves and vendor links on the same row", async (t)
           deal.id === "d14"
             ? { ...deal, phase: "Negotiation", vendors: [vendor] }
             : deal.id === "d06"
-              ? { ...deal, vendors: [vendor] }
+              ? { ...deal, vendors: [firstVendor, secondVendor] }
               : deal,
         ),
       },
@@ -278,9 +331,12 @@ test("Deals List shows copied moves and vendor links on the same row", async (t)
   assert.equal(await row.getByRole("link", { name: vendor.contact.email }).isVisible(), true);
   assert.equal(await page.locator("#recordPanel").isVisible(), false);
   await page.getByRole("button", { name: "Parked", exact: true }).click();
-  assert.equal(
-    await list.locator('[data-id="d06"]').getByRole("link", { name: vendor.company.name }).isVisible(),
-    true,
+  const parkedLinks = list.locator('[data-id="d06"]').getByRole("link", { name: vendor.company.name });
+  assert.deepEqual(
+    await parkedLinks.evaluateAll((links) =>
+      links.map((link) => new URL(link.getAttribute("href") ?? "", location.href).searchParams.get("record")),
+    ),
+    [firstVendor.party_id, secondVendor.party_id],
   );
   await page.route("**/vendors?*", (route) => route.fulfill({ body: "Example vendor" }));
   await vendorLink.click();

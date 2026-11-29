@@ -14,7 +14,10 @@ export function renderDealVendors(vendors = [], { linkRecords = false } = {}) {
     const role = (vendor.role || '').trim();
     const company = (vendor.company?.name || '').trim();
     const contact = (vendor.contact?.name || '').trim();
-    const key = JSON.stringify([role.toLowerCase(), company.toLowerCase(), contact.toLowerCase()]);
+    const roleKey = role.toLowerCase();
+    const key = JSON.stringify(linkRecords && vendor.party_id
+      ? [roleKey, vendor.party_id]
+      : [roleKey, company.toLowerCase(), contact.toLowerCase()]);
     const matches = seen.get(key) || [];
     const existing = matches.find(row => ['email', 'phone'].every(field => {
       const a = row.contact?.[field]?.trim().toLowerCase();
@@ -34,7 +37,6 @@ export function renderDealVendors(vendors = [], { linkRecords = false } = {}) {
     const row = { ...vendor, contact: vendor.contact && { ...vendor.contact } };
     matches.push(row);
     seen.set(key, matches);
-    const roleKey = role.toLowerCase();
     if (!roles.has(roleKey)) roles.set(roleKey, { role, rows: [] });
     roles.get(roleKey).rows.push(row);
   }

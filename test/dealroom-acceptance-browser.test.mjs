@@ -330,6 +330,7 @@ for (const width of [1440, 390]) {
     await page.locator('#kanban').screenshot({ path: join(evidence, `phase-attention-${width}-board.png`) });
     await button('List').click();
     await card(late).getByText('Due Nov 17', { exact: true }).waitFor();
+    if (width === 390) await card(late).getByText('1 day late', { exact: true }).waitFor();
     await button(late.name).click();
     await panel.getByRole('list', { name: 'Open steps' }).getByText(date, { exact: false }).waitFor();
     await panel.getByRole('list', { name: 'Suggested steps' }).getByText(date, { exact: false }).waitFor();
@@ -962,6 +963,7 @@ for (const width of [1440, 390]) {
         assert.equal((await flaggedCard.innerText()).replace(/\s+/g, ' '), `${flagged.name} D Owner: Dell`, 'a stored flag is not attention');
       } else {
         assert.match(visibleText, /Send the floor plan.*Due Nov 18/s);
+        if (width === 390) assert.match(visibleText, /Due Nov 18.*1 day late/s);
         assert.doesNotMatch(visibleText, /Call the architect|\d+ days late|overdue|Still needed|Last:/);
         assert.equal(await card.locator('.auto-move time').innerText(), 'Mon, Nov 16, 2026');
         assert.equal(await card.getByRole('button', { name: 'Undo', exact: true }).count(), 0);

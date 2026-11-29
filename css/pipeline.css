@@ -170,6 +170,7 @@
 .board-placeholder-row { border-top: var(--hairline-width) solid var(--hairline); }
 .deal-placeholder .panel-section { gap: var(--space-3); padding-block: var(--space-4); }
 .deal-list { display: grid; grid-column: 1/-1; gap: var(--space-2); }
+.deal-list-head { display: none; }
 .deal-list-phase { min-width: 0; }
 .deal-list-phase > h3 { margin: 0; font-size: var(--font-size-2); }
 .deal-list .deal-list-phase > h3 button {
@@ -197,9 +198,9 @@
 .deal-list .deal-row :is(button, summary, a) { min-width: var(--touch); min-height: var(--touch); }
 .deal-list .deal-row .work-card-body { display: contents; }
 .deal-list .deal-row .work-card-meta {
-  grid-area: meta; display: flex; justify-content: end; align-items: center; gap: var(--space-2);
+  grid-area: meta; display: flex; flex-direction: row-reverse; justify-content: start; align-items: center; gap: var(--space-2);
 }
-.deal-list .deal-row .owner { margin-inline-start: 0; }
+.deal-list .deal-row .work-card-meta .owner { margin-inline-start: 0; }
 .deal-list .deal-row .deal-row-next {
   grid-area: step; display: flex; min-width: 0; align-items: center; gap: var(--space-2);
   color: var(--fg-muted); font-size: var(--font-size-1);
@@ -208,14 +209,14 @@
 .deal-row-next > :not(p) { flex: none; white-space: nowrap; }
 .deal-row-next [data-tone="today"] { color: var(--status-warn-ink); }
 .deal-row-next [data-tone="late"] { color: var(--status-danger-ink); }
-.deal-list .deal-row-next .attention-flag { padding-inline: 0; }
+.deal-row-due .attention-flag { margin-inline-start: var(--space-1); padding-inline: 0; }
 .deal-attention-label {
   padding: 2px var(--space-1); border-radius: var(--radius-1);
   background: color-mix(in srgb, var(--status-warn) 12%, var(--surface-2)); color: var(--status-warn-ink);
   white-space: nowrap;
 }
 .deal-list .work-card-actions {
-  grid-column: 1 / -1; min-width: 0; padding-block-end: var(--space-1);
+  grid-column: 1 / -1; min-width: 0; gap: var(--space-1) var(--space-2);
   color: var(--fg-muted); font-size: var(--font-size-1);
 }
 .deal-list .work-card-actions > :is(.client-portal-link, [data-revive]) { padding: 0 var(--space-1); }
@@ -230,14 +231,44 @@
   display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); text-underline-offset: 3px;
 }
 @media (pointer: fine) and (width < 1024px) {
-  .deal-list .deal-row-next .attention-flag { min-height: calc(var(--touch) - 2px); }
+  .deal-list .attention-flag { min-height: calc(var(--touch) - 2px); }
 }
 @media (min-width: 1024px) {
-  .deal-list .deal-row {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(8rem, max-content);
-    grid-template-areas: "name step meta";
-    min-height: 36px;
+  .kanban:has(.deal-list) {
+    --deal-list-columns: minmax(0, 1fr) minmax(0, 1.6fr) 8rem;
   }
+  .deal-list-head, .deal-list .deal-row, .deal-list + #prospectsLane .work-card--row {
+    display: grid; grid-template-columns: var(--deal-list-columns);
+    column-gap: var(--space-2);
+  }
+  .deal-list-head { padding-inline: var(--space-3); color: var(--fg-muted); font-size: var(--font-size-1); }
+  .deal-list .deal-row { grid-template-areas: "name step meta"; }
+  .deal-list .deal-row .work-card-meta { flex-direction: row; }
+  .deal-list + #prospectsLane .work-card--row .work-card-body { grid-area: 1 / 2; }
+  .deal-list + #prospectsLane .work-card--row .work-card-meta { grid-area: 1 / 3; }
+  .deal-list .work-card-actions { column-gap: var(--space-1); line-height: var(--line-height-heading); }
+  .deal-list .work-card-actions:not(:has(.deal-vendor-details[open])) { --deal-extras-wrap: nowrap; }
+  .deal-list :is(.work-card-actions, .deal-vendors, .deal-vendor-group, .deal-vendor-group li) {
+    flex-wrap: var(--deal-extras-wrap, wrap);
+  }
+  .deal-list .work-card-actions > :is(.client-portal-link, [data-revive]) { flex: none; }
+  .deal-list .work-card-actions > button.client-portal-link { white-space: nowrap; }
+  .deal-list .deal-vendors { flex-shrink: 0.65; }
+  .deal-list :is(.deal-vendors, .deal-vendor-group, .deal-vendor-group li) {
+    align-items: center; gap: var(--space-1);
+  }
+  .deal-list .deal-vendors:not(:has(.deal-vendor-details[open])) ul { display: flex; }
+  .deal-list .deal-vendors dd { min-width: 0; }
+  .deal-list .deal-vendor-details > summary { white-space: nowrap; }
+}
+@media (min-width: 1024px) and (pointer: fine) {
+  #appMainSlot:has(.deal-list) { padding-block: var(--space-1); }
+  #main:has(.deal-list) #boardHeading { margin-block-end: var(--space-1); }
+  #main:has(.deal-list) .pipeline-layout { margin-block-start: 0; }
+  .deal-list { gap: 0; }
+  .deal-list .work-card-actions { --touch: calc(var(--space-6) - 2px); }
+  .deal-list .deal-list-phase > h3 button { min-height: calc(var(--space-5) + var(--space-1)); }
+  .deal-list .deal-row { min-height: calc(var(--space-6) + 2px); }
 }
 @media (hover: hover) {
   .deal-list .deal-row:hover { background: var(--surface-2); }
