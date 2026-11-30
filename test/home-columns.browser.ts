@@ -414,7 +414,7 @@ for (const [width, height] of [
         .waitFor();
       await strip.getByRole("region", { name: "Critical Dates (14d)" }).getByText("Today", { exact: true }).waitFor();
       const pulse = strip.getByRole("region", { name: "Pipeline Pulse" });
-      assert.match((await pulse.textContent()) ?? "", /3\s*Active deals/);
+      await pulse.getByRole("link", { name: /^3\s*Active deals$/ }).waitFor();
       assert.match((await pulse.textContent()) ?? "", /2\s*New leads/);
       await pulse.getByTitle("Sent today unavailable").waitFor();
 
@@ -851,6 +851,7 @@ test("Deals shows the engine count and the board's phases, and Coming up lists t
   assert.equal(await link("1 has no next step"), "/deals?view=list&filter=no-next-step");
   assert.equal(await link(/^Monday review 1 of 8.*includes 1 closed or lost this week/), "/deals?view=review");
   const comingUp = page.getByRole("region", { name: "Critical Dates (14d)", exact: true });
+  await comingUp.getByRole("link").nth(2).waitFor();
   assert.deepEqual(await comingUp.getByRole("link").allTextContents(), [
     "Calendar",
     "Wed, Nov 25Due diligence endsExample Deal 1Today",
@@ -961,6 +962,7 @@ for (const width of [1440, 500] as const)
   test(`At ${width} each Needs attention reason sits closer to its own deal than to the next`, async (t) => {
     const page = await openHome(t, width, 900);
     const list = page.locator(".home-deals-attention");
+    await list.getByRole("button").nth(1).waitFor();
     await list.scrollIntoViewIfNeeded();
     const [first, second] = await list.evaluate((ul) =>
       [...ul.querySelectorAll("button")].map((link) => {
@@ -1090,6 +1092,16 @@ for (const [width, height, touch, classicScrollbars, startWidth = width] of [
         openDealCount: 37,
       },
     );
+    await page
+      .getByRole("list", { name: "Upcoming critical dates" })
+      .getByRole("link")
+      .nth(dates.length - 1)
+      .waitFor();
+    await page
+      .getByRole("region", { name: "Deals Needing Attention" })
+      .getByRole("button")
+      .nth(attention.length - 1)
+      .waitFor();
     if (classicScrollbars) await page.addStyleTag({ content: ".home-slice::-webkit-scrollbar { width: 15px; }" });
     if (startWidth !== width) await page.setViewportSize({ width, height });
     const scrolls = await page.locator(".home-executive .home-slice").evaluateAll((tiles) =>
