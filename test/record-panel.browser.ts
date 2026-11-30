@@ -317,6 +317,38 @@ for (const width of [390, 1440]) {
   });
 
   for (const historyMode of ["entry keys", "legacy history"]) {
+    for (const scenario of ["discarding an edit", "reloading the Board"]) {
+      test(`${width}px Forward from beside to a host-owned Board leaves Reopen hidden after ${scenario} (${historyMode})`, async (t) => {
+        const page = await open(t, width);
+        if (historyMode === "legacy history") {
+          await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
+          await page.reload();
+        }
+        await click(page, "deal");
+        await expect(title(page)).toHaveText("Example deal");
+        const beside = page.url();
+        await fixture(page, "leaveForBoard");
+        await expect(page).toHaveURL(origin + board);
+        await fixture(page, "unmanageHost");
+        if (scenario === "reloading the Board") await page.reload();
+
+        await page.goBack();
+        await expect(page).toHaveURL(beside);
+        await expect(title(page)).toHaveText("Example deal");
+        if (scenario === "discarding an edit") {
+          await page.getByRole("textbox", { name: "Record draft" }).fill("Discard this edit");
+          await fixture(page, "discard");
+        }
+        await fixture(page, "movePosition");
+
+        await page.goForward();
+        await expect(page).toHaveURL(origin + board);
+        await expect(title(page)).toBeHidden();
+        assert.equal(await reopen(page).count(), 0, "Forward must leave Reopen last record hidden");
+        assert.deepEqual(await fixture(page, "position"), { folds: [], loadedExtent: 5, scroll: 0 });
+      });
+    }
+
     test(`${width}px restores the expanded deal after discarding a dirty Forward and reloading Board (${historyMode})`, async (t) => {
       const page = await open(t, width);
       if (historyMode === "legacy history") {
