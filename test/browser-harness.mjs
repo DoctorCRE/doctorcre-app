@@ -256,15 +256,27 @@ export async function animationsSettled(page) {
 // script below, registered after Playwright's own, cancels the tick so the
 // replayed log alone decides whether time moves. test-harness.test.mjs fails
 // if a Playwright upgrade renames these internals.
+const pausedContexts = new WeakSet();
+
 export async function pausedClock(page, time) {
-  await page.clock.install({ time: 0 });
-  await page.clock.pauseAt(time);
-  await page.context().addInitScript(() => {
-    const clock = globalThis.__pwClock?.controller;
-    if (!clock?._currentRealTimeTimer) return;
-    clock._currentRealTimeTimer.cancel();
-    clock._currentRealTimeTimer = undefined;
-  });
+  const context = page.context();
+  if (pausedContexts.has(context)) {
+    throw new Error('pausedClock is context-wide; install it once before opening additional tabs');
+  }
+  pausedContexts.add(context);
+  try {
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(time);
+    await context.addInitScript(() => {
+      const clock = globalThis.__pwClock?.controller;
+      if (!clock?._currentRealTimeTimer) return;
+      clock._currentRealTimeTimer.cancel();
+      clock._currentRealTimeTimer = undefined;
+    });
+  } catch (error) {
+    pausedContexts.delete(context);
+    throw error;
+  }
 }
 
 export { componentDocument } from './component-document.mjs';

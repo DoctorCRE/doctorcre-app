@@ -4884,8 +4884,8 @@ test("A Doc poll unlocks Send when a second tab removes the waiting question", a
   const box = page.getByRole("textbox", { name: "Question for Doc" });
   const send = page.getByRole("button", { name: "Send", exact: true });
   const waitingLine = page.getByText("Sends when Doc finishes", { exact: true });
+  await expect(box).toBeEnabled();
   const otherTab = await page.context().newPage();
-  await pausedClock(otherTab, new Date(created_at));
   await otherTab.goto(url);
   const otherBox = otherTab.getByRole("textbox", { name: "Question for Doc" });
   await otherBox.fill("Check the roof from the second tab.");
