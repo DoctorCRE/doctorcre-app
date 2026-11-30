@@ -6,6 +6,12 @@ import { buildArtifact } from "../scripts/artifact.mjs";
 import { temporaryDirectory } from "../scripts/temp-directory.mjs";
 import { chromium } from "./browser-harness.mjs";
 import { ownedFixtureServer } from "./fixture-probe.ts";
+import {
+  stepItemProgressFixture,
+  verifyStepEnded,
+  verifyStepItemLayout,
+  verifyStepItemSaves,
+} from "./step-item-progress-fixture.ts";
 
 let fixtureRoot: string;
 before(async () => {
@@ -2339,3 +2345,118 @@ for (const [width, theme, actor] of [
     await waitForHome(page);
   });
 }
+
+for (const view of ["row", "detail"] as const)
+  test(`Home shows snoozed checklist progress read-only in the Waiting ${view}`, async (t) => {
+    const progress = stepItemProgressFixture(id(179));
+    const title = "Prepare the sample packet";
+    const home = {
+      ...dashboard,
+      waiting: group([
+        card(179, title, {
+          ...progress.read(),
+          action_version: progress.version,
+          section: "snoozed",
+          disposition: "snoozed",
+          snoozed_until: "2026-12-01T15:00:00Z",
+          primary_action: null,
+        }),
+      ]),
+    };
+    const page = await openHome(t, 1440, 900, [], [], home, undefined, {
+      configure: async (page) => {
+        await page.route(`**${progress.path}*/progress`, async (route) => {
+          const item = new URL(route.request().url()).pathname.split("/").at(-2) ?? "";
+          const response = progress.save(item, route.request().postDataJSON());
+          await route.fulfill({ status: response.status, json: await response.json() });
+        });
+      },
+    });
+    const waiting = page.getByRole("region", { name: "In motion and waiting" });
+    const row = waiting.getByRole("article").filter({ hasText: title });
+    let scope = row;
+    if (view === "detail") {
+      await row.getByRole("link", { name: title, exact: true }).click();
+      scope = page.getByRole("region", { name: `Details for ${title}` });
+    }
+    await scope.getByText("0 of 3 done", { exact: true }).waitFor();
+    const item = scope.getByRole("checkbox", { name: "Send the sample plan", exact: true }).first();
+    assert.equal(await item.isDisabled(), true, `The snoozed item is read-only in its ${view}`);
+    await item.press("Space");
+    assert.equal(await item.isChecked(), false);
+    assert.deepEqual(progress.writes, []);
+  });
+
+for (const [width, height] of [
+  [1440, 900],
+  [1280, 640],
+  [390, 844],
+] as const)
+  for (const theme of ["light", "dark"] as const)
+    test(`Home step items fit at ${width}x${height} in ${theme}`, async (t) => {
+      const stepId = id(179);
+      const progress = stepItemProgressFixture(stepId);
+      let done = false;
+      const title = "Prepare the sample packet";
+      const readStep = () =>
+        card(179, title, {
+          ...progress.read(),
+          due_on: today,
+          action_version: progress.version + Number(done),
+          ...(done && { source_state: "done", section: "done", completed_at: "2026-11-25T18:00:00Z" }),
+        });
+      const page = await openHome(t, width, height, [], [], dashboard, undefined, {
+        theme,
+        configure: async (page) => {
+          await page.route(ownDashboardUrl, (route) =>
+            route.fulfill({
+              json: { ...dashboard, reminders: group(done || progress.ended ? [] : [readStep()]), waiting: group([]) },
+            }),
+          );
+          await page.route(`**${progress.path}*/progress`, async (route) => {
+            const item = new URL(route.request().url()).pathname.split("/").at(-2) ?? "";
+            const response = progress.save(item, route.request().postDataJSON());
+            await route.fulfill({ status: response.status, json: await response.json() });
+          });
+          await page.route("**/mcp", async (route) => {
+            const request = route.request().postDataJSON();
+            const { name, arguments: args } = request.params;
+            let payload: unknown;
+            if (name === "end-engine-home-step") {
+              assert.equal(args.id, stepId);
+              assert.equal(args.base_version, progress.version);
+              assert.equal(args.resolution, "done");
+              done = true;
+              payload = { next_step_id: stepId, status: "done", change_id: progress.version + 1 };
+            } else if (name === "read-home-inbox-v5") {
+              payload = {
+                ok: true,
+                schema_version: "home-inbox.v5",
+                truncated: false,
+                limit: 1000,
+                working_collapsed: true,
+                engine_marks: true,
+                items: [readStep()],
+              };
+            } else return route.fallback();
+            await route.fulfill({
+              json: {
+                jsonrpc: "2.0",
+                id: request.id,
+                result: { content: [{ type: "text", text: JSON.stringify(payload) }] },
+              },
+            });
+          });
+        },
+      });
+      const row = page.getByRole("region", { name: "Your Moves" }).getByRole("article").filter({ hasText: title });
+      await verifyStepItemLayout(page, row, width, theme);
+      if (width === 1440 && theme === "light")
+        await verifyStepItemSaves(page, row, progress, async () => {
+          assert.equal(done, false);
+          await row.getByRole("checkbox", { name: "Mark done", exact: true }).click();
+          await row.waitFor({ state: "hidden" });
+          assert.equal(done, true);
+        });
+      if (width === 1440 && theme === "dark") await verifyStepEnded(page, row, progress);
+    });
