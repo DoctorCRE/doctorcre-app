@@ -1,6 +1,5 @@
-# The package.json check, with each `node --test` run also writing JUnit to its own file (out/junit-1.xml, out/junit-2.xml, ...), so the script stays the only definition of the check.
-check: >-
-  mkdir -p out && PATH="$PWD/node_modules/.bin:$PATH" sh -c "$(node -p "let n = 0; require('./package.json').scripts.check.replace(/node --test /g, () => 'node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=out/junit-' + (++n) + '.xml ')")"
+# Kept as a literal path for delivery-31; delivery-30 can still execute it as a shell command.
+check: .foreman/check.sh
 test_report: [out/junit-1.xml, out/junit-2.xml]
 # The image's Node, Chromium and WebKit match the locked @playwright/test version; bump them together.
 image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
@@ -17,17 +16,11 @@ start:
 # The fixture preview starts with no secrets.
 secrets: []
 verify_skill: .claude/skills/verify-doctorcre-app/SKILL.md
-# Foreman pins this YAML at admission. Blob IDs keep the commands on the reviewed code.
 mutation:
-  command: >-
-    adapter=$(git --no-replace-objects cat-file blob bc145413298a19898c1c942bb4620a6e6fc91039) || exit 126;
-    exec node --input-type=module-typescript --eval "$adapter"
+  command: .foreman/mutate.sh
   sample_cap: 10
 production_check:
   # Production publication starts after the main-push CI run finishes.
-  command: >-
-    adapter=$(git --no-replace-objects cat-file blob 78ec59c12217a623512172f7dae1d2a14b4a130a) &&
-    reader=$(git --no-replace-objects cat-file blob 5d7461f9a728e35b50beadcdb0c5d17614632aa8) || exit 3;
-    exec node --input-type=module-typescript --eval "$adapter" -- "$1" 3000 "$reader"
+  command: .foreman/production-check.sh "$1"
   not_deployed_exit: 3
   timeout_seconds: 3005

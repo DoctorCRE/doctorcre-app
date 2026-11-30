@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,17 +11,27 @@ import { temporaryDirectory } from "../scripts/temp-directory.mjs";
 const mutation = z.object({ line: z.string(), id: z.string().min(1), result: z.enum(["killed", "survived"]) });
 const shellCommand = z.object({ command: z.string() });
 const contract = z
-  .object({ mutation: shellCommand, production_check: shellCommand })
+  .object({ check: z.string(), mutation: shellCommand, production_check: shellCommand })
   .parse(parse(readFileSync(new URL("../.foreman/contract.yaml", import.meta.url), "utf8")));
+
+test("the Foreman commands are literal tracked launchers", () => {
+  assert.equal(contract.check, ".foreman/check.sh");
+  assert.equal(contract.mutation.command, ".foreman/mutate.sh");
+  assert.equal(contract.production_check.command, '.foreman/production-check.sh "$1"');
+});
 
 function candidateCheckout(t: TestContext) {
   const scratch = temporaryDirectory("foreman-candidate-", t);
   execFileSync("git", ["init", "-q", "--template="], { cwd: scratch });
-  for (const path of [".foreman/mutate.ts", ".foreman/production-check.ts", "scripts/app-release-reader.mjs"]) {
-    const reviewed = readFileSync(new URL(`../${path}`, import.meta.url));
-    execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: scratch, input: reviewed });
+  for (const path of [
+    ".foreman/mutate.sh",
+    ".foreman/mutate.ts",
+    ".foreman/production-check.sh",
+    ".foreman/production-check.ts",
+    ".foreman/app-release-reader.mjs",
+  ]) {
     mkdirSync(join(scratch, dirname(path)), { recursive: true });
-    writeFileSync(join(scratch, path), 'throw new Error("Candidate code ran");\n');
+    cpSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), join(scratch, path));
   }
   return scratch;
 }
@@ -44,7 +54,7 @@ function commitFixture(cwd: string) {
   );
 }
 
-test("the pinned mutation command runs Git-dependent tests with read-only candidate Git metadata", (t) => {
+test("the mutation launcher runs Git-dependent tests with read-only candidate Git metadata", (t) => {
   const scratch = candidateCheckout(t);
   const source = "export function allowed(value) {\n  if (value) {\n    return true;\n  }\n  return false;\n}\n";
   const file = join(scratch, "js/allowed.mjs");
@@ -138,7 +148,7 @@ test("signal once the mutant runs", () => {
   assert.equal(git("status", "--porcelain"), "");
 });
 
-test("the production command uses the reviewed adapter and reader to confirm the exact release", (t) => {
+test("the production launcher passes the merge SHA to the adapter", (t) => {
   const cwd = candidateCheckout(t);
   const requested = "a".repeat(40);
   function check(observed: string, status: number) {
