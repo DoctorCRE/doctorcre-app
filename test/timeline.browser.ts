@@ -1115,7 +1115,9 @@ for (const width of [390, 1440]) {
           rows: [
             { ...recordedExpiry, at_risk: isCovered },
             ...(isCovered || partial ? [coveredTodo] : []),
-            { ...savedTarget, expected_to_on: isCovered ? planFixture.own_dates.move_in : null },
+            isCovered
+              ? { ...savedTarget, expected_to_on: planFixture.own_dates.move_in }
+              : { ...savedTarget, state: "undated" },
           ],
         } satisfies Plan;
         await page.evaluate(
@@ -1133,10 +1135,11 @@ for (const width of [390, 1440]) {
               viewer: "joe",
               deal: "example-lease",
               phase: closed ? "closed" : "negotiation",
+              ended: closed,
               kind,
               plan,
               steps: [],
-              canSave: false,
+              canSave: true,
               statusHost,
               request: () => {
                 throw Error("Plan rendering should never write");
@@ -1181,6 +1184,14 @@ for (const width of [390, 1440]) {
           assert.match((await milestones.textContent()) ?? "", /Lease signing.*Mar 10/);
           assert.equal(await host.locator(".timeline-link[data-at-risk]").count(), 1);
         }
+        if (!isCovered) {
+          if (width === 1440 && "closed" in fixture)
+            await host.locator('[data-group="closing"]').getByRole("button").click();
+          await host.getByRole("button", { name: "Move-in", exact: true }).first().click();
+          const item = host.getByRole("region", { name: "Move-in" });
+          await item.waitFor();
+          assert.equal(await item.getByRole("button", { name: "Set your own date" }).count(), 0);
+        }
         if (isCovered || partial) {
           await host.getByRole("button", { name: "Recorded only" }).click();
           assert.doesNotMatch((await host.textContent()) ?? "", /Dec 11|Jun 15/);
@@ -1193,6 +1204,123 @@ for (const width of [390, 1440]) {
         }
         await page.reload();
       }
+    });
+  }
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [1280, 640],
+  [390, 844],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    test(`Move-in target can be set, edited and undone at ${width}x${height} in ${theme}`, async (t) => {
+      const { page } = await open(t, { width, height, mountChart: false });
+      const writes: { todo: string; base_version: number; target_on: string | null }[] = [];
+      const planPath = "/api/engine/deals/example-lease";
+      let base_version = 17;
+      let target: string | null = null;
+      await page.route(`**${planPath}/plan-dates`, async (route) => {
+        const { todo, base_version: seenVersion, target_on } = route.request().postDataJSON();
+        writes.push({ todo, base_version: seenVersion, target_on });
+        if (todo !== "move_in" || seenVersion !== base_version)
+          return route.fulfill({ status: 409, json: { error: "version_conflict" } });
+        const previous_on = target;
+        target = target_on;
+        await route.fulfill({ json: { base_version: ++base_version, previous_on } });
+      });
+      await page.route(`**${planPath}`, (route) =>
+        route.fulfill({
+          json: {
+            plan: {
+              ...planFixture,
+              base_version,
+              forecast_gap: null,
+              expected_signing_on: "2027-03-10",
+              own_dates: target ? { move_in: target } : {},
+              rows: [
+                recordedExpiry,
+                coveredTodo,
+                target ? { ...savedTarget, expected_to_on: target } : { ...savedTarget, state: "undated" },
+                { ...savedTarget, id: "check_in_90_day", label: "90-day check-in", state: "undated" },
+              ],
+            } satisfies Plan,
+          },
+        }),
+      );
+      await page.evaluate(
+        async ({ planPath, theme }) => {
+          document.documentElement.dataset.theme = theme;
+          const modulePath = "/js/ui-deal-plan.generated.js";
+          const { mountDealPlan }: typeof import("../src/ui/deal-plan.tsx") = await import(modulePath);
+          const host = document.querySelector<HTMLElement>("#host");
+          if (!host) throw Error("The page has no Plan host");
+          const statusHost = document.createElement("div");
+          const mounted = mountDealPlan(host);
+          statusHost.id = "plan-status";
+          host.after(statusHost);
+          const reload = async () => {
+            const { plan } = await (await fetch(planPath)).json();
+            mounted.update({
+              mode: "plan",
+              today: "2026-11-29",
+              viewer: "joe",
+              deal: "example-lease",
+              phase: "negotiation",
+              ended: false,
+              kind: "lease",
+              plan,
+              steps: [],
+              canSave: true,
+              statusHost,
+              request: fetch,
+              reload,
+            });
+          };
+          await reload();
+        },
+        { planPath, theme },
+      );
+
+      const host = page.locator("#host");
+      const items = width < 1280 ? host.getByRole("list", { name: "Plan items" }) : host.locator(".timeline-label");
+      await items.getByRole("button", { name: "90-day check-in", exact: true }).click();
+      const checkIn = host.getByRole("region", { name: "90-day check-in" });
+      await checkIn.waitFor();
+      assert.equal(await checkIn.getByRole("button", { name: "Set your own date" }).count(), 0);
+
+      await items.getByRole("button", { name: "Move-in", exact: true }).click();
+      const moveIn = host.getByRole("region", { name: "Move-in" });
+      const edit = moveIn.getByRole("button", { name: "Set your own date", exact: true });
+      const status = page.locator("#plan-status");
+      const save = async (date: string) => {
+        await moveIn.waitFor();
+        assert.ok(await edit.isVisible(), "unfinished Move-in offers Set your own date");
+        await edit.click();
+        await moveIn.getByLabel("New date", { exact: true }).fill(date);
+        await moveIn.getByRole("button", { name: "Save date", exact: true }).click();
+      };
+
+      await save("2027-06-15");
+      await status.getByText("Move-in expected by Jun 15, 2027.", { exact: true }).waitFor();
+      await moveIn.getByText("exp. Jun 15, 2027", { exact: true }).waitFor();
+      await status.getByRole("button", { name: "Undo", exact: true }).click();
+      await moveIn.getByText("exp. Jun 15, 2027", { exact: true }).waitFor({ state: "hidden" });
+      await edit.waitFor();
+
+      await save("2027-06-15");
+      await moveIn.getByText("exp. Jun 15, 2027", { exact: true }).waitFor();
+      await save("2027-06-14");
+      await moveIn.getByText("exp. Jun 14, 2027", { exact: true }).waitFor();
+      await status.getByRole("button", { name: "Undo", exact: true }).click();
+      await moveIn.getByText("exp. Jun 15, 2027", { exact: true }).waitFor();
+      assert.deepEqual(writes, [
+        { todo: "move_in", target_on: "2027-06-15", base_version: 17 },
+        { todo: "move_in", target_on: null, base_version: 18 },
+        { todo: "move_in", target_on: "2027-06-15", base_version: 19 },
+        { todo: "move_in", target_on: "2027-06-14", base_version: 20 },
+        { todo: "move_in", target_on: "2027-06-15", base_version: 21 },
+      ]);
     });
   }
 }

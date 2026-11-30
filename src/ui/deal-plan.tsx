@@ -50,6 +50,7 @@ type Inputs = { today: string; viewer: string; request: typeof fetch; reload: ()
       mode: "plan";
       deal: string;
       phase: keyof typeof PHASES;
+      ended: boolean;
       plan: Plan;
       steps: SourceStep[];
       canSave: boolean;
@@ -504,7 +505,7 @@ function PlanScreen(props: Inputs) {
       saved = await update(
         planPath,
         { todo: id, target_on: day, base_version: version },
-        `${row.name} expected by ${dayText(day, today)}. What follows moved with it.`,
+        `${row.name} expected by ${dayText(day, today)}.${id === "move_in" ? "" : " What follows moved with it."}`,
         (body) =>
           body.base_version == null
             ? undefined
@@ -561,10 +562,16 @@ function PlanScreen(props: Inputs) {
       selectedFacts?.kind === "step" &&
       selectedFacts.state !== "done" &&
       stepVersion != null) ||
-    (selected?.kind === "todo" &&
-      selected.state === "expected" &&
+    (props.mode === "plan" &&
       version != null &&
-      Boolean(selectedFacts?.kind === "todo" && selectedFacts.state === "expected" && selectedFacts.expected_from_on));
+      selected?.kind === "todo" &&
+      selectedFacts?.kind === "todo" &&
+      (selected.id === "move_in"
+        ? !props.ended &&
+          !props.plan.forecast_gap &&
+          !props.plan.stale &&
+          (selectedFacts.state === "undated" || selectedFacts.state === "expected")
+        : selected.state === "expected" && selectedFacts.state === "expected" && selectedFacts.expected_from_on));
   function openItem(id: string) {
     setPanel({ kind: "item", id });
   }
@@ -757,7 +764,7 @@ function PlanScreen(props: Inputs) {
             label="New date"
             required
             disabled={busy}
-            min={"start" in selected && selected.start > today ? selected.start : today}
+            min={selected.id !== "move_in" && "start" in selected && selected.start > today ? selected.start : today}
             value={rowDay(selected)}
           />
           <button className="btn" type="submit" disabled={busy}>

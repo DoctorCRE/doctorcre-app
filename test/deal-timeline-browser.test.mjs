@@ -188,8 +188,8 @@ const planRows=[
  {id:'step:sample',kind:'step',phase:'legal',owner:'dell',state:'open',from_on:'2026-10-04',to_on:'2026-10-07',done_on:null,label:'Call about the lease',change_id:12},
 ];
 const plan={phases:[planPhase],rows:planRows,arrows:[{from:'review',to:'sign',at_risk:false}],expected_signing_on:'2026-10-17',stale:null,own_dates:{},base_version:0};
-async function providePlan(page, plan, {canSave=false}={}) {
- await page.evaluate(async ({plan,canSave})=>{
+async function providePlan(page, plan, {canSave=false,dealFields={}}={}) {
+ await page.evaluate(async ({plan,canSave,dealFields})=>{
   const {state}=await import('/js/pipeline.js');
   const get=state.client.getDeal.bind(state.client);
   state.nextDealSaves=canSave;
@@ -199,9 +199,10 @@ async function providePlan(page, plan, {canSave=false}={}) {
    const rows=plan.rows.map(row=>row.id==='step:sample' && step?{...row,to_on:step.due_on,change_id:step.change_id}:row.id==='sign' && todoEnd?{...row,expected_to_on:todoEnd}:row);
    const arrows=plan.arrows.map(arrow=>arrow.to==='deadline' && todoEnd?{...arrow,at_risk:false}:arrow);
    const updated=todoEnd?rows.map(row=>row.id==='deadline'?{...row,at_risk:false}:row):rows;
-   return {...await get(...args),plan:{...plan,rows:updated,arrows},next_actions:[{id:'sample',description:'Call about the lease',change_id:step?.change_id??12}]};
+   const detail=await get(...args);
+   return {...detail,deal:{...detail.deal,...dealFields},plan:{...plan,rows:updated,arrows},next_actions:[{id:'sample',description:'Call about the lease',change_id:step?.change_id??12}]};
   };
- },{plan,canSave});
+ },{plan,canSave,dealFields});
  await page.getByRole('button',{name:'Back to deals',exact:true}).click();
  await page.locator('.kanban-card[data-id="d14"] .card-open').click();
 }
@@ -209,6 +210,23 @@ async function showPlan(page, options={}) {
  await providePlan(page,plan,options);
  await page.getByRole('button',{name:'Lease signing expected Oct 17'}).click({timeout:3000});
  return page.getByRole('tabpanel',{name:'Plan'});
+}
+
+for (const dealFields of [{outcome:'lost'},{closed_on:'2026-10-03'},{invoiced_on:'2026-10-03'}]) {
+ test(`the workspace keeps Move-in read-only when ${Object.keys(dealFields)[0]} ends a deal outside Closed`,async t=>{
+  const {page}=await open(t,{width:390,height:844});
+  const moveIn={id:'move_in',kind:'todo',phase:'closing',label:'Move-in',state:'undated',typical_days:null};
+  const closing={phase:'closing',from_on:null,to_on:null,expected_from_on:null,expected_to_on:null};
+  await providePlan(page,{
+   ...plan,rows:[moveIn],phases:[planPhase,closing],arrows:[],expected_signing_on:null,forecast_gap:null,
+  },{canSave:true,dealFields});
+  await page.getByRole('tab',{name:'Plan',exact:true}).click();
+  const tab=page.getByRole('tabpanel',{name:'Plan'});
+  await tab.getByRole('button',{name:'Move-in',exact:true}).click();
+  const detail=tab.getByRole('region',{name:'Move-in'});
+  await detail.waitFor();
+  assert.equal(await detail.getByRole('button',{name:'Set your own date'}).count(),0);
+ });
 }
 
 for(const [width,height] of [[1280,599],[1280,640],[1440,779],[1440,900]]) {
