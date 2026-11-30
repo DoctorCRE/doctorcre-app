@@ -160,10 +160,12 @@ const criticalDate = (n: number, due_on: string) => ({
   id: id(300 + n),
   deal_id: id(101),
   deal_name: "Example Deal 1",
+  owner: "joe",
   kind: "Due diligence ends",
   due_on,
   done: false,
 });
+type DateRow = ReturnType<typeof criticalDate> & { status?: "proposed" | "confirmed" };
 const comingUpDates = [criticalDate(1, "2026-11-27"), criticalDate(2, today), criticalDate(3, "2026-12-10")];
 const sampleMeeting = { title: "Sample site visit", start: "2026-11-25T20:00:00Z", end: "2026-11-25T21:00:00Z" };
 
@@ -175,7 +177,7 @@ async function openHome(
   width: number,
   height: number,
   tours: unknown[] = [],
-  dates = comingUpDates,
+  dates: DateRow[] = comingUpDates,
   home: typeof dashboard = dashboard,
   leadCounts: unknown = { schema_version: "lead-counts.v1", new_from_email: 2, follow_ups_late: 1 },
   right: {
@@ -1077,6 +1079,154 @@ test("At 1280x599 failed-read notices are readable beside expanded lists", async
     });
   }
 });
+
+test("Shared critical dates show proposals on Calendar and confirmed dates on Home", async (t) => {
+  const proposed = {
+    ...criticalDate(1, today),
+    deal_id: id(101),
+    deal_name: "Sample renewal",
+    kind: "Option window",
+    status: "proposed",
+  } satisfies DateRow;
+  const confirmed = {
+    ...criticalDate(2, today),
+    deal_id: id(102),
+    deal_name: "Sample lease",
+    kind: "LOI expiry",
+    status: "confirmed",
+  } satisfies DateRow;
+  const legacy = { ...criticalDate(3, "2026-11-27"), kind: "Lease expiration" };
+  const resolved = { ...criticalDate(4, today), kind: "Earnout", done: true };
+  // The switched engine excludes resolved rows before returning the shared read.
+  const page = await openHome(
+    t,
+    1440,
+    900,
+    [],
+    [proposed, confirmed, resolved].filter((row) => !row.done),
+  );
+
+  await t.test("Home lists only the confirmed date from that read", async () => {
+    const comingUp = page.getByRole("region", { name: "Coming up dates", exact: true });
+    await comingUp.getByRole("link", { name: /LOI expiry/ }).waitFor();
+    assert.equal(await comingUp.getByRole("link").count(), 1);
+    assert.equal(await comingUp.getByText("Option window").count(), 0);
+    assert.equal(await comingUp.getByText("Earnout").count(), 0);
+  });
+
+  await t.test("Month and Day chips open the matching date and exact deal", async () => {
+    await page.goto(`${server.origin}/calendar?mode=live&view=month&d=${today}`);
+    await page
+      .locator("#calAsOf")
+      .getByText(/Updated/)
+      .waitFor();
+    const grid = page.locator("#calGrid");
+    const sheet = page.locator("#dayPanel");
+    for (const view of ["Month", "Day"]) {
+      if (view === "Day") await page.getByRole("button", { name: "Today", exact: true }).click();
+      for (const row of [proposed, confirmed]) {
+        const chip = grid.getByRole("button", { name: new RegExp(row.kind) });
+        const isProposed = row.status === "proposed";
+        assert.equal(await chip.getByText(/Proposed/).isVisible(), isProposed, view);
+        await chip.click();
+        const selected = sheet.locator('[data-focus="true"]');
+        const heading = selected.getByRole("heading", { name: new RegExp(row.kind) });
+        assert.ok(await heading.isVisible());
+        assert.equal((await heading.textContent())?.includes("Proposed"), isProposed);
+        assert.equal(
+          await selected.getByRole("link", { name: row.deal_name }).getAttribute("href"),
+          `/deals?deal=${row.deal_id}`,
+        );
+        await sheet.getByRole("button", { name: "Close day" }).click();
+      }
+      assert.equal(await grid.getByText("Earnout").count(), 0);
+    }
+  });
+
+  await t.test("Home still lists a legacy date with no status", async () => {
+    await page.route("**/api/engine/calendar/critical-dates", (route) =>
+      route.fulfill({ json: { schema_version: "calendar-critical-dates.v1", critical_dates: [legacy, resolved] } }),
+    );
+    await page.goto(`${server.origin}/?mode=live`);
+    const comingUp = page.getByRole("region", { name: "Coming up dates", exact: true });
+    await comingUp.getByRole("link", { name: /Lease expiration/ }).waitFor();
+    assert.equal(await comingUp.getByRole("link").count(), 1);
+  });
+});
+
+for (const [width, height] of [
+  [390, 844],
+  [1280, 640],
+  [1440, 900],
+] as const) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`Busy Today controls fit at ${width}x${height} in ${theme}`, async (t) => {
+      const page = await openHome(t, width, height, [], comingUpDates, dashboard, undefined, { theme });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const touch = width === 390;
+      const destination = `/deals?deal=${id(101)}`;
+      const scheduled = [
+        { title: "Site call", start: "2026-11-25T15:00:00Z", end: "2026-11-25T15:15:00Z", open_url: destination },
+        { title: "Lease call", start: "2026-11-25T15:15:00Z", end: "2026-11-25T15:30:00Z" },
+        ...busyMeetings,
+      ];
+      await page.route("**/api/engine/home/today", (route) =>
+        route.fulfill({
+          json: {
+            ok: true,
+            schema_version: "home-today.v1",
+            today,
+            viewer: "joe",
+            meetings: { state: "ready", items: scheduled },
+            partners: [
+              { slug: "joe", name: "Joe" },
+              { slug: "dell", name: "Dell" },
+            ],
+            reminders: {
+              state: "ready",
+              late: [],
+              upcoming: [
+                { kind: "step", owner: "dell", title: "Confirm the suite", due_on: today, open_url: destination },
+              ],
+            },
+          },
+        }),
+      );
+      await page.goto(`${server.origin}/invoices?mode=live`);
+      const rail = page.getByRole("complementary", { name: "Today", exact: true });
+      const toggle = page.getByRole("button", { name: "Today sidebar" });
+      if ((await toggle.getAttribute("aria-expanded")) === "false")
+        await (touch ? toggle.tap() : toggle.press("Enter"));
+      const meeting = rail.locator("summary").filter({ hasText: "Site call" });
+      await meeting.waitFor();
+      assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+      const assertReachable = async (target: Locator) => {
+        await target.scrollIntoViewIfNeeded();
+        const fit = await target.evaluate((node) => {
+          const { left, top, width, height } = node.getBoundingClientRect();
+          return {
+            width,
+            height,
+            reachable: node.contains(document.elementFromPoint(left + width / 2, top + height / 2)),
+          };
+        });
+        const minimum = touch ? 44 : 32;
+        assert.ok(fit.width >= minimum && fit.height >= minimum && fit.reachable, JSON.stringify(fit));
+      };
+      await assertReachable(meeting);
+      await (touch ? meeting.tap() : meeting.press("Enter"));
+      const deal = rail.getByRole("link", { name: "Open deal", exact: true });
+      assert.equal(await deal.getAttribute("href"), destination);
+      await assertReachable(deal);
+      const dell = rail.getByRole("button", { name: "Dell", exact: true });
+      await assertReachable(dell);
+      await (touch ? dell.tap() : dell.press("Enter"));
+      assert.equal(await dell.getAttribute("aria-pressed"), "true");
+      await assertReachable(rail.getByRole("link", { name: /Confirm the suite/ }));
+      assert.ok(await rail.evaluate((node) => node.scrollWidth <= node.clientWidth));
+    });
+  }
+}
 
 test("Coming up is not drawn when no open deal has a date in the next 14 days", async (t) => {
   const page = await openHome(

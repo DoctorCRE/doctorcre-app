@@ -261,3 +261,93 @@ test("A meeting's name fills its block, and a resize refits it", async (t) => {
   await page.setViewportSize({ width: 1280, height: 640 });
   await expect.poll(fit, { message: "back on a computer the name ends on its block's last line" }).toBe("fits");
 });
+
+test("A busy Day fits back-to-back meetings and true overlaps", async (t) => {
+  const outDir = await temporaryDirectory("calendar-busy-day-");
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  await buildArtifact({ root, outDir, commit: "0".repeat(40) });
+  const server = await (await createQaServer({ buildRoot: join(outDir, "site") })).start();
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  const busy = [
+    meeting("Site call", 20, [14, 0], 15),
+    meeting("Lease call", 20, [14, 15], 15),
+    meeting("Review timeline", 20, [15, 0], 60),
+    meeting("Call the landlord", 20, [15, 30], 60),
+  ] as const;
+  for (const [width, height] of [
+    [390, 844],
+    [1280, 640],
+    [1440, 900],
+  ] as const) {
+    for (const theme of ["light", "dark"]) {
+      await t.test(`${width}x${height} ${theme}`, async (t) => {
+        const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" });
+        t.after(() => page.close());
+        await page.clock.setFixedTime(new Date("2026-10-20T15:00:00Z"));
+        await page.addInitScript((theme) => {
+          localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme }));
+          localStorage.setItem("doctorcre:today", "closed");
+        }, theme);
+        await route(page, server.origin, {
+          "/api/engine/calendar/critical-dates": { ...dates, critical_dates: [], next_steps: [] },
+          "/api/engine/calendar/meetings": { ...meetings, meetings: [{ ...meetings.meetings[0], items: busy }] },
+        });
+        await page.request.post(`${server.origin}/api/test/seed`, {
+          data: { namespace: `calendar-busy-day-${width}-${theme}`, reset: true },
+        });
+        await page.goto(`${app}/calendar?view=day&d=2026-10-20`);
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+
+        const blocks = page.locator(".cal-blocks");
+        const chipFor = ({ title }: { title: string }) => blocks.getByRole("button", { name: new RegExp(title) });
+        const [firstChip, secondChip, overlapChip, otherChip] = [
+          chipFor(busy[0]),
+          chipFor(busy[1]),
+          chipFor(busy[2]),
+          chipFor(busy[3]),
+        ];
+        await expect(blocks.getByRole("button")).toHaveCount(busy.length);
+        await expect(firstChip).toBeInViewport({ ratio: 1, timeout: 1000 });
+        const bounds = async (chip: typeof firstChip) =>
+          (await chip.boundingBox()) ?? assert.fail("the meeting has no visible block");
+        const [first, second, overlap, other] = await Promise.all([
+          bounds(firstChip),
+          bounds(secondChip),
+          bounds(overlapChip),
+          bounds(otherChip),
+        ]);
+        const lane = await box(page, ".cal-blocks");
+        const hour = await box(page, '.cal-hours [data-hour="9"]');
+        for (const short of [first, second]) {
+          assert.ok(short.width >= lane.width - 4, "a back-to-back meeting uses the full lane");
+          assert.ok(Math.abs(short.height + 2 - hour.height / 4) <= 1, "a block takes 15 minutes on the timeline");
+          if (width === 390) assert.ok(short.height >= 44, "the short meeting is a touch target");
+        }
+        assert.ok(first.y + first.height <= second.y, "back-to-back blocks fit one above the other");
+        assert.ok(overlap.y + overlap.height > other.y, "truly overlapping blocks occupy the same time");
+        assert.ok(overlap.x + overlap.width <= other.x, "truly overlapping blocks sit side by side");
+        for (const chip of [firstChip, secondChip, overlapChip, otherChip]) {
+          assert.ok(
+            await chip.locator(".cal-chip-label").evaluate((label) => {
+              const text = label.getBoundingClientRect();
+              const button = label.parentElement?.getBoundingClientRect();
+              return (
+                button &&
+                text.bottom <= button.bottom &&
+                Number.parseFloat(getComputedStyle(label).fontSize) >= 12 &&
+                label.scrollWidth <= label.clientWidth &&
+                label.scrollHeight <= label.clientHeight
+              );
+            }),
+            "the time and meeting name fit at readable size",
+          );
+        }
+        assert.ok(await page.locator(".cal-timeline").evaluate((node) => node.scrollWidth <= node.clientWidth));
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      });
+    }
+  }
+});

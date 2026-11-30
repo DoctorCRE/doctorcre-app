@@ -8,7 +8,7 @@ const addDays = (day: string, days: number) => new Date(Date.parse(day) + days *
 
 export type CriticalDate = Readonly<{ id: string; dealId: string; dealName: string; kind: string; day: string }>;
 
-/** Open dates from the Calendar's critical-dates read; anything malformed refuses the whole read. */
+/** Confirmed dates from Calendar, including legacy rows that omit status. */
 export function parseCriticalDates(answer: unknown): CriticalDate[] {
   if (
     !record(answer) ||
@@ -27,7 +27,7 @@ export function parseCriticalDates(answer: unknown): CriticalDate[] {
       typeof row.done !== "boolean"
     )
       throw Error("Coming up unavailable");
-    return row.done
+    return row.done || (row.status !== undefined && row.status !== "confirmed")
       ? []
       : [{ id: row.id, dealId: row.deal_id, dealName: row.deal_name, kind: row.kind, day: row.due_on }];
   });

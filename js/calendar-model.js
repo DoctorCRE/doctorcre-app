@@ -252,8 +252,7 @@ export function entriesByDay(entries) {
 
 const CENTRAL_CLOCK = new Intl.DateTimeFormat("en-US", { timeZone: BUSINESS_TIME_ZONE, hour: "numeric", minute: "numeric", hourCycle: "h23" });
 const DAY_MINUTES = 24 * 60;
-// The shortest slot Outlook offers; a shorter meeting, or one without a readable end, takes it so its name fits.
-const SHORTEST_MINUTES = 30;
+const DEFAULT_MEETING_MINUTES = 30;
 
 /** Minutes past Central midnight. */
 export function centralMinutes(instant) {
@@ -270,7 +269,7 @@ export function timelineBlocks(entries) {
   const blocks = entries.filter(entry => entry.at && !entry.all_day).map(entry => {
     const start = centralMinutes(entry.at);
     const length = entry.end ? Math.round((Date.parse(entry.end) - Date.parse(entry.at)) / 60_000) : 0;
-    return { entry, start, end: Math.min(DAY_MINUTES, start + Math.max(length, SHORTEST_MINUTES)), column: 0, columns: 1 };
+    return { entry, start, end: Math.min(DAY_MINUTES, start + (length > 0 ? length : DEFAULT_MEETING_MINUTES)), column: 0, columns: 1 };
   }).sort((a, b) => a.start - b.start || b.end - a.end);
   let cluster = [];
   let clusterEnd = -1;
@@ -283,6 +282,16 @@ export function timelineBlocks(entries) {
     clusterEnd = Math.max(clusterEnd, block.end);
   }
   settle();
+  // Give short meetings room only after sizing lanes from their actual times.
+  const ends = new Set(blocks.map(block => block.end));
+  for (const block of blocks) {
+    if (ends.has(block.start)) continue;
+    const preferred = Math.min(DAY_MINUTES, block.start + DEFAULT_MEETING_MINUTES);
+    if (block.end < preferred) {
+      const nextStart = blocks.find(other => other.start >= block.end)?.start ?? DAY_MINUTES;
+      block.end = Math.min(preferred, nextStart);
+    }
+  }
   return blocks;
 }
 
@@ -324,11 +333,12 @@ export async function readCalendar(client, { concurrency = READ_CONCURRENCY, onP
       const entries = critical_dates.map(row => {
         const day = toDay(row.due_on);
         if (!day || !row.id || !row.deal_id || typeof row.deal_name !== "string" ||
-            typeof row.kind !== "string" || typeof row.done !== "boolean")
+            typeof row.kind !== "string" || typeof row.done !== "boolean" ||
+            (row.status !== undefined && row.status !== "confirmed" && row.status !== "proposed"))
           throw new Error("Calendar date unreadable");
         return {
           key: row.id, deal_id: row.deal_id, records: [dealRecord(row.deal_id, row.deal_name)], day,
-          label: row.kind, owner: row.owner, type: "date", settled: row.done,
+          label: row.kind, owner: row.owner, type: "date", status: row.status ?? "confirmed", settled: row.done,
         };
       });
       entries.push(...next_steps.map(row => {

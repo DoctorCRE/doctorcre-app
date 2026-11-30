@@ -62,7 +62,8 @@ const KINDS = [
 ];
 const typeLabel = entry => KINDS.find(kind => kind.type === entry.type).label;
 const entryTime = entry => entry.type === "meeting" ? entryWhen(entry, view.today) : "";
-const entryText = entry => [entryTime(entry), entry.label].filter(Boolean).join(" ");
+const entryLabel = entry => entry.status === "proposed" ? `Proposed · ${entry.label}` : entry.label;
+const entryText = entry => [entryTime(entry), entryLabel(entry)].filter(Boolean).join(" ");
 
 /** "Deal Example lease", the template's for-line as plain text. */
 function forText(entry) {
@@ -100,10 +101,11 @@ const HOURS = Array.from({ length: 24 }, (_, hour) => `<li data-hour="${hour}"><
 /** Day view: untimed items in a band over an hour-by-hour timeline, meetings placed by start and length. */
 function timelineHtml(day, rows) {
   const timed = timelineBlocks(rows);
+  const slot = Math.min(30, ...timed.map(({ start, end }) => end - start));
   const blocks = timed.map(({ entry, start, end, column, columns }) =>
     chipHtml(entry, { withDeal: true, place: [start, end, column, columns].join(" ") })).join("");
   const now = day === view.today ? `<div class="cal-now" aria-hidden="true"></div>` : "";
-  return `<div class="cal-timeline"><ol class="cal-hours" aria-hidden="true">${HOURS}</ol><ul class="cal-blocks">${blocks}</ul>${now}</div>`;
+  return `<div class="cal-timeline" data-slot="${slot}"><ol class="cal-hours" aria-hidden="true">${HOURS}</ol><ul class="cal-blocks">${blocks}</ul>${now}</div>`;
 }
 
 /** A month cell shows the chips that fit and "+N more"; the rest stay for the phone agenda. A week shows every chip; a day puts timed ones on its timeline. */
@@ -144,19 +146,20 @@ function fitBlockNames(timeline) {
  * Places each meeting and the now-line, ends each meeting's name on its last
  * whole line, then scrolls: a day opens at 7 AM, or two hours before now when
  * now would be off screen; a repaint of the same day keeps its scroll unless the
- * timeline changed height. Positions go through CSSOM because the Worker's CSP
+ * timeline changed height or scale. Positions go through CSSOM because the Worker's CSP
  * refuses a `style` attribute in markup.
  */
 function placeTimeline(grid, kept) {
   const timeline = grid.querySelector(".cal-timeline");
   if (!timeline) return;
+  timeline.closest(".cal-day").style.setProperty("--cal-slot", timeline.dataset.slot);
   for (const block of timeline.querySelectorAll("[data-place]")) {
     const [start, end, column, columns] = block.dataset.place.split(" ");
     Object.entries({ start, end, col: column, cols: columns }).forEach(([name, value]) => block.style.setProperty(`--${name}`, value));
   }
   fitBlockNames(timeline);
   placeNow();
-  if (kept?.height === timeline.clientHeight) { timeline.scrollTop = kept.top; return; }
+  if (kept?.height === timeline.clientHeight && kept.slot === timeline.dataset.slot) { timeline.scrollTop = kept.top; return; }
   const perMinute = timeline.querySelector(".cal-hours").offsetHeight / (24 * 60);
   const now = view.state.anchor === view.today ? centralMinutes(Date.now()) : null;
   const shown = timeline.clientHeight / perMinute;
@@ -179,7 +182,7 @@ function paintGrid(layout) {
   const direction = motionDirection(view.painted, state);
   const shownDay = grid.dataset.view === "day" && grid.querySelector(".cal-day")?.dataset.day;
   const timeline = shownDay === state.anchor && state.view === "day" && grid.querySelector(".cal-timeline");
-  const kept = timeline ? { top: timeline.scrollTop, height: timeline.clientHeight } : null;
+  const kept = timeline ? { top: timeline.scrollTop, height: timeline.clientHeight, slot: timeline.dataset.slot } : null;
   grid.dataset.view = state.view;
   grid.innerHTML = header + weeks.join("");
   placeTimeline(grid, kept);
@@ -256,7 +259,7 @@ function dayList(rows) {
     const whenHtml = entry.type === "meeting" ? `<time datetime="${escapeHtml(entry.at)}">${escapeHtml(when)}</time>` : escapeHtml(when);
     return `<li class="cal-day-entry" data-focus="${entry.key === view.focusEntry}" data-band="${near.band}">
       <small><span class="cal-pulse" data-pulse="${near.pulse}" aria-hidden="true"></span> ${[typeLabel(entry), owner].filter(Boolean).join(" · ")}</small>
-      <h3>${escapeHtml(entry.label)}</h3>
+      <h3>${escapeHtml(entryLabel(entry))}</h3>
       ${entry.why ? `<p>${escapeHtml(entry.why)}</p>` : ""}
       ${record ? `<p class="cal-entry-for">${record}</p>` : ""}
       ${when ? `<p class="cal-entry-when">${whenHtml}</p>` : ""}</li>`;

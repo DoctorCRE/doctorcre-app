@@ -13,7 +13,7 @@
  * ringed dot for this week, a dot for this month and a hollow ring for later.
  *
  * On a wide screen the month fills the screen below one toolbar row: the
- * period, counts and controls on one line (the top bar already names the page).
+ * period, counts and controls share a line when they fit.
  * Only the weeks holding a day of the month show and share the height left, and
  * a day shows as many chips as fit (counted in js/calendar.js); "+N more" sits
  * beside the day's number. A week fills the same height and each day scrolls
@@ -51,7 +51,7 @@
 @media (hover: hover) { :is(.cal-icon, .cal-today, .cal-segments button):hover { background: var(--surface-3); color: var(--fg); } }
 :is(.cal-icon, .cal-today, .cal-segments button):active { background: var(--hairline); }
 :is(.cal-icon, .cal-today, .cal-segments button):focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
-.cal-count { min-width: 0; margin: 0; overflow: hidden; color: var(--fg-muted); font-size: var(--font-size-1); text-overflow: ellipsis; white-space: nowrap; }
+.cal-count { margin: 0; color: var(--fg-muted); font-size: var(--font-size-1); }
 .cal-count:empty { display: none; }
 .cal-notices:empty { display: none; }
 .cal-notices { display: grid; gap: var(--space-2); margin-bottom: var(--gap); }
@@ -168,7 +168,6 @@
 }
 /* The month and the week fill the screen: each box from the page column down to the grid takes the height left, and the weeks share it. Coming up repeats days the grid already shows. */
 @media (width > 640px) {
-  .cal-toolbar { flex-wrap: nowrap; }
   .app-layout-center:has(.cal-grid:is([data-view="month"], [data-view="week"])) { display: flex; flex-direction: column; height: calc(100dvh - var(--layout-bottom)); }
   .app-layout-center:has(.cal-grid:is([data-view="month"], [data-view="week"])) > .app-layout-main { padding-block-end: var(--space-3); }
   .app-layout-center:has(.cal-grid:is([data-view="month"], [data-view="week"])) > .app-layout-main,
@@ -232,11 +231,11 @@
 .shell:has(> .cal-board > .cal-grid[data-view="day"]) > .cal-extras { display: none; }
 .cal-grid[data-view="day"] { display: flex; flex: 1 1 0; flex-direction: column; min-height: 240px; }
 .cal-grid[data-view="day"] .cal-week { display: flex; flex: 1 1 0; min-height: 0; }
-.cal-grid[data-view="day"] .cal-day { --cal-hour: 48px; display: flex; flex: 1 1 0; flex-direction: column; align-items: stretch; gap: 0; min-height: 0; padding: 0; overflow: hidden; border: 0; }
+.cal-grid[data-view="day"] .cal-day { --cal-hour: calc(48px * 30 / var(--cal-slot, 30)); display: flex; flex: 1 1 0; flex-direction: column; align-items: stretch; gap: 0; min-height: 0; padding: 0; overflow: hidden; border: 0; }
 @media (hover: hover) { .cal-grid[data-view="day"] .cal-day:hover { background: transparent; } }
-/* Where every button is a 44px tap target, a taller hour keeps a 30-minute meeting 44px inside its 1px gaps. */
+/* Scale the hour so the shortest block holds a 44px target inside its 1px gaps. */
 @media (max-width: 760px), (hover: none) and (pointer: coarse) and (max-width: 1023px) {
-  .cal-grid[data-view="day"] .cal-day { --cal-hour: 92px; }
+  .cal-grid[data-view="day"] .cal-day { --cal-hour: calc(92px * 30 / var(--cal-slot, 30)); }
 }
 .cal-grid[data-view="day"] .cal-day-open { flex: none; flex-direction: row; align-self: start; margin: var(--space-1) 6px; }
 .cal-grid[data-view="day"] .cal-day-weekday { display: inline; }

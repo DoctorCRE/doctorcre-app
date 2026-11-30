@@ -217,6 +217,58 @@ test("A chosen day opens on screen from every entry point and closing it returns
     });
 });
 
+test("Calendar counts each proposed and confirmed date once while its day panel is open", async (t) => {
+  const outDir = await temporaryDirectory("calendar-date-count-");
+  t.after(() => rm(outDir, { recursive: true, force: true }));
+  await buildArtifact({ root, outDir, commit: "0".repeat(40) });
+  const server = await (await createQaServer({ buildRoot: join(outDir, "site") })).start();
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  const critical_dates = ["proposed", "confirmed"].map((status) => ({
+    id: `date-${status}`,
+    deal_id: `sample-${status}`,
+    deal_name: status === "proposed" ? "Sample renewal" : "Sample lease",
+    kind: "Lease expiration",
+    owner: "joe",
+    due_on: "2026-10-20",
+    done: false,
+    status,
+  }));
+  for (const [width, height] of [
+    [390, 844],
+    [1280, 640],
+    [1440, 900],
+  ] as const) {
+    for (const theme of ["light", "dark"]) {
+      await t.test(`${width}x${height} ${theme}`, async (t) => {
+        const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" });
+        t.after(() => page.close());
+        await openCalendar(page, server, `count-${width}-${theme}`, theme, "view=day&d=2026-10-20");
+        await page.route("**/api/engine/calendar/critical-dates", (route) =>
+          route.fulfill({ json: { schema_version: calendar.schema_version, critical_dates } }),
+        );
+        await page.reload();
+        const count = page.locator("#calCount");
+        await expect(count).toHaveText("2 critical dates");
+        const chips = page.locator("#calGrid").getByRole("button", { name: /Lease expiration/ });
+        await expect(chips).toHaveCount(2);
+        const chip = chips.filter({ hasText: "Proposed" });
+        assert.equal(await chip.count(), 1, "one date has a visible proposal label");
+        await chip.click();
+        await expectSheetOnScreen(page, /Oct 20/);
+        const panel = page.locator("#dayPanel");
+        await expect(panel.getByText(/Proposed/)).toHaveCount(1);
+        await expect(panel.getByRole("link")).toHaveCount(2);
+        await expect(count).toHaveText("2 critical dates");
+        await expect(count).toBeVisible();
+        assert.ok(await count.evaluate((node) => node.scrollWidth <= node.clientWidth), "the whole count fits");
+      });
+    }
+  }
+});
+
 test("The open day alone decides the sheet through month moves, Escape, a late close and the phone breakpoint", async (t) => {
   const outDir = await temporaryDirectory("calendar-day-sheet-");
   t.after(() => rm(outDir, { recursive: true, force: true }));

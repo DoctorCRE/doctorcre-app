@@ -567,5 +567,7 @@ body.has-app-layout:has(> .app-walkthrough[data-position=bottom]) { padding-bott
 .calendar-panel h4 { font-size: var(--font-size-1); margin-bottom: var(--space-2); }
 .calendar-panel p { color: var(--fg-muted); }
 .calendar-panel a { color: var(--accent-ink); }
-.calendar-panel-meeting time, .calendar-panel-meeting a, .calendar-panel-meeting small { display: block; overflow-wrap: anywhere; }
+.calendar-panel-meeting :is(summary, a) { min-height: var(--touch); }
+.calendar-panel-meeting a { display: flex; align-items: center; overflow-wrap: anywhere; }
+.calendar-panel-meeting :is(time, small) { display: block; overflow-wrap: anywhere; }
 .calendar-panel-meeting time { margin-top: var(--space-1); color: var(--fg-muted); }
