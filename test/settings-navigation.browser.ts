@@ -78,6 +78,7 @@ test("Opening page settings work at desktop and phone widths", async (t) => {
       await page.getByRole("button", { name: "Joe: account and settings" }).click();
       await page.getByRole("link", { name: "Settings", exact: true }).click();
       await openingPage.waitFor();
+      await page.getByRole("switch", { name: "Device push" }).waitFor();
       assert.equal(await openingPage.getAttribute("aria-describedby"), "openingPageHint");
       await page.getByText("Applies on this device", { exact: true }).waitFor();
       assert.equal(await selected(), "Home");
