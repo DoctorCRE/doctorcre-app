@@ -1,5 +1,5 @@
 import { temporaryDirectory } from '../scripts/temp-directory.mjs';
-import { rmSync } from 'node:fs';
+import { rmSync, writeSync } from 'node:fs';
 import { CHROMIUM_SAFETY_ARGS } from '../scripts/chromium-safety-args.mjs';
 // The one way browser tests get Chromium or WebKit, a wait budget and a fake clock.
 //
@@ -22,6 +22,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium as playwrightChromium, webkit as playwrightWebkit } from 'playwright';
 
 export const WAIT_MS = 30_000;
+const CONTEXT_CLOSE_MS = 10_000;
+const BROWSER_CLOSE_MS = 45_000;
 const throttle = Number(process.env.BROWSER_CPU_THROTTLE || 1);
 const jitter = Number(process.env.BROWSER_ROUTE_JITTER_MS || 0);
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -35,12 +37,44 @@ export function webkitSkipReason(platform = process.platform, macOSVersion = pla
     : false;
 }
 
-after(async () => {
-  const results = await Promise.allSettled(pools.flatMap(pool => [...pool.values()]));
-  pools.forEach(pool => pool.clear());
+class BrowserCloseTimeout extends Error {}
+
+async function closeWithin(closing, resource, budgetMs) {
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new BrowserCloseTimeout(`${resource} close timed out after ${budgetMs} ms`)), budgetMs);
+  });
   try {
-    await Promise.all(results.filter(result => result.status === 'fulfilled')
-      .map(result => result.value.close()));
+    return await Promise.race([closing, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function finishBrowserShutdown(closing) {
+  try {
+    await closeWithin(closing, 'Playwright browser', BROWSER_CLOSE_MS);
+  } catch (error) {
+    if (!(error instanceof BrowserCloseTimeout)) throw error;
+    // Playwright force-kills its owned browser process groups on worker exit.
+    try { writeSync(2, `\n${error.message}\n`); }
+    finally { process.exit(1); }
+  }
+}
+
+async function closePools() {
+  const browsers = pools.flatMap(pool => [...pool.values()]);
+  pools.forEach(pool => pool.clear());
+  const launched = await Promise.allSettled(browsers);
+  const closed = await Promise.allSettled(launched.flatMap(result =>
+    result.status === 'fulfilled' ? [result.value.close()] : []));
+  const failed = closed.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
+}
+
+after(async () => {
+  try {
+    await finishBrowserShutdown(closePools());
   } finally {
     if (browserTemp) rmSync(browserTemp, { recursive: true, force: true });
     browserTemp = undefined;
@@ -59,10 +93,26 @@ function browserEngine(engine) {
       const key = JSON.stringify(options);
       if (!launched.has(key)) launched.set(key, engine.launch({ ...options,
         env: { ...process.env, ...options.env, TMPDIR: browserTemp, TEMP: browserTemp, TMP: browserTemp },
-        ...(engine === playwrightChromium ? { args: [...CHROMIUM_SAFETY_ARGS, ...(options.args || [])] } : {}) }));
-      const browser = await launched.get(key);
+        ...(engine === playwrightChromium ? { args: [...CHROMIUM_SAFETY_ARGS, ...(options.args || [])] } : {}) }).then(browser => {
+          let closing;
+          return { browser, close: () => closing ??= browser.close() };
+        }));
+      const pooled = launched.get(key);
+      const { browser, close } = await pooled;
       const contexts = new Set();
       let closing;
+      async function finishContextShutdown(closing, resource) {
+        try {
+          return await closeWithin(closing, resource, CONTEXT_CLOSE_MS);
+        } catch (error) {
+          if (error instanceof BrowserCloseTimeout) {
+            if (launched.get(key) === pooled) launched.delete(key);
+            await finishBrowserShutdown(close());
+          }
+          throw error;
+        }
+      }
+
       async function newContext(options = {}) {
           // Sizes follow the pointer: a phone-wide viewport stands for a phone, so it gets a touch screen.
           const context = await browser.newContext({ hasTouch: (options.viewport?.width ?? 1280) <= 760, ...options });
@@ -117,16 +167,20 @@ function browserEngine(engine) {
           const page = await newPage(options, pendingRoutes);
           return {
             page,
-            async close() {
-              // Unrouting can resume a request while its handler is still running.
-              while (pendingRoutes.size) await Promise.allSettled(pendingRoutes);
-              await page.context().close();
+            close() {
+              return finishContextShutdown((async () => {
+                // Unrouting can resume a request while its handler is still running.
+                while (pendingRoutes.size) await Promise.allSettled(pendingRoutes);
+                await page.context().close();
+              })(), 'Playwright routed page');
             },
           };
         },
         close() {
           return closing ??= (async () => {
-            const results = await Promise.allSettled([...contexts].map(context => context.close()));
+            const results = await finishContextShutdown(
+              Promise.allSettled([...contexts].map(context => context.close())), 'Playwright context',
+            );
             const failed = results.find(result => result.status === 'rejected');
             if (failed) throw failed.reason;
           })();
