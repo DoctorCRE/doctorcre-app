@@ -355,6 +355,12 @@ test("a deal's Activity is one filtered history, and an empty one says nothing i
   await saved.locator(".activity-title", { hasText: "Called the example clinic" }).waitFor();
   assert.equal(await saved.getByLabel("Note", { exact: true }).inputValue(), "");
   assert.equal(await saved.locator(".activity-empty:not([hidden])").count(), 0);
+  await page.goto(`${server.origin}/deals?mode=live&deal=${dealId}&activity=${notes[0]?.id}`);
+  const exact = page.getByRole("tabpanel", { name: "Activity" });
+  const title = exact.locator("#activityPaneTitle");
+  await title.waitFor();
+  assert.equal(await title.textContent(), "Called the example clinic");
+  assert.equal(await title.evaluate((node) => node === document.activeElement), true);
 });
 
 const conversation = {

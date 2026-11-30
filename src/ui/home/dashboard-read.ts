@@ -1,10 +1,14 @@
 import {
+  askConflictStep,
   type CoveredCard,
   type CoveredStep,
   type DashboardSnapshot,
   type HomeTileName,
   type InboxItem,
   object,
+  type PartnerAsk,
+  parseAskReadReceipt,
+  parseAskReceipt,
   parseCoveredCard,
   parseEngineDashboardCard,
 } from "./inbox";
@@ -129,4 +133,50 @@ export async function takeCoveredStep({ step, idempotencyKey }: TakeRequest) {
   if (response.status === 404) return "This shared step is no longer available to take.";
   if (response.status >= 400 && response.status < 500) return "This shared step could not be taken.";
   throw Error("The take could not be confirmed. Retry the same request to check it.");
+}
+
+export async function readPartnerAskCard(itemId: string, signal: AbortSignal) {
+  const response = await request(`/api/engine/home/cards/${encodeURIComponent(itemId)}`, { signal });
+  if (!response.ok) throw Error("This ask is no longer available.");
+  const item = parseEngineDashboardCard(await response.json(), {});
+  if (item.item_id !== itemId || !item.partnerAsk) throw Error("This ask could not be read.");
+  const { cover } = await readDashboardGroups(signal, "other").catch(() => ({ cover: null }));
+  const name =
+    object(cover) && cover.user_id === item.partnerAsk.author_id && typeof cover.name === "string"
+      ? cover.name.trim().split(/\s+/, 1)[0]
+      : null;
+  const author = name === "Joe" || name === "Dell" ? name : "the other partner";
+  return { item, ask: item.partnerAsk, author };
+}
+
+export type AskAction =
+  | { kind: "read" }
+  | { kind: "reply"; summary: string }
+  | { kind: "make-step"; what: string; due_on: string };
+
+export async function savePartnerAsk(ask: PartnerAsk, action: AskAction, key: string) {
+  const { kind, ...fields } = action;
+  const response = await request(`/api/engine/home/partner-asks/${encodeURIComponent(ask.id)}/${kind}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idempotency_key: key, ...(kind !== "read" && { target: ask.target, ...fields }) }),
+  });
+  const answer: unknown = await response.json().catch(() => null);
+  if (response.ok && kind === "read") {
+    const firstReadAt = parseAskReadReceipt(answer, ask);
+    if (firstReadAt) return { kind: "read" as const, firstReadAt };
+  }
+  const alreadyDecided = response.status === 409 && object(answer) && answer.error === "already_decided";
+  if (kind !== "read" && (response.ok || alreadyDecided)) {
+    const receipt = parseAskReceipt(answer, ask);
+    const expected = kind === "reply" ? "reply" : "step";
+    if (receipt && (alreadyDecided || receipt.resolution.kind === expected))
+      return { kind: "resolved" as const, receipt, alreadyDecided };
+  }
+  if (response.status === 409) {
+    const nextStepId = askConflictStep(answer);
+    if (kind === "make-step" && nextStepId) return { kind: "open-step" as const, nextStepId };
+  }
+  if (response.status === 404) throw Error("This ask is no longer available.");
+  throw Error("The change couldn’t be confirmed. Retry to check the save.");
 }

@@ -12,7 +12,7 @@ import { linkRecordNames } from './ui-record-links.generated.js';
 import { businessDay, BUSINESS_TIME_ZONE } from './business-date.js';
 import { shortDay, toDay } from './calendar-model.js';
 import { engagementWriterFor, engagementStorage } from './prospect-engagement.mjs';
-import { clearPrivateTextDrafts, privateTextDraft } from "./private-session.js";
+import { clearPrivateTextDrafts, privateSession, privateTextDraft, sessionFetch } from "./private-session.js";
 import {onDialogClosed} from './dialog-lifecycle.js';
 import { observeDocRead, pageDocContext, publishDocRead, selectDocRecord, setDocFilters } from './doc-context.js';
 import { createLeadBoardClient, hasLeadVersion, validateLeadWorkspace as validateWorkspace, validateLeadDetail as validateDetail } from "./leads-client.js";
@@ -41,6 +41,127 @@ const claimButton = lead => !lead.owner && normalizedStage(lead) !== "archived" 
 const readOnlyMessage = "Can't edit right now. Refresh to try again.";
 const skeletonCard = '<div class="lead-skeleton" aria-hidden="true"><span class="skeleton-line"></span><span class="skeleton-line"></span><span class="skeleton-line"></span></div>';
 const options = (rows, selected, all) => `<option value="">${all}</option>${rows.map(([key, text]) => `<option value="${esc(key)}"${key === selected ? " selected" : ""}>${esc(text)}</option>`).join("")}`;
+
+export const sharedNotesOn = (doc = document) => dealsSaveToEngine(doc) &&
+  doc.documentElement.hasAttribute("data-home-today-from-engine");
+
+export const sharedNoteForm = '<form class="activity-note"><label>Note <textarea name="text" rows="2" maxlength="10000" required></textarea></label> <button class="btn" type="submit">Add note</button><p role="status"></p></form>';
+
+export function createSharedNote(target, actor, onSaved) {
+  let value = "", typedAt = null, confirmedPrefix = null, attempt = null, saving = false, message = "";
+  const forms = new Map();
+  const other = actor === "joe" ? "Dell" : actor === "dell" ? "Joe" : null;
+  return (form) => {
+    if (!form || form.dataset.sharedNote) return;
+    form.dataset.sharedNote = "true";
+    const field = form.elements.text;
+    const status = form.querySelector('[role="status"]');
+    const mention = form.ownerDocument.createElement("button");
+    mention.type = "button";
+    mention.className = "btn";
+    mention.hidden = true;
+    mention.textContent = `Ask ${other}`;
+    status.before(mention);
+    forms.set(form, mention);
+
+    function paint() {
+      for (const [mounted, picker] of forms) {
+        if (!mounted.isConnected) {
+          forms.delete(mounted);
+          continue;
+        }
+        picker.hidden = true;
+        mounted.elements.text.value = value;
+        mounted.elements.text.disabled = saving;
+        const button = mounted.querySelector('button[type="submit"]');
+        if (button) button.disabled = saving;
+        mounted.querySelector('[role="status"]').textContent = message;
+      }
+    }
+    paint();
+    field.addEventListener("beforeinput", () => {
+      if (confirmedPrefix && field.selectionStart < confirmedPrefix.length) {
+        confirmedPrefix = null;
+        message = "";
+        status.textContent = "";
+      }
+    });
+    field.addEventListener("input", (event) => {
+      value = field.value;
+      if (confirmedPrefix && (!value.startsWith(confirmedPrefix) || /^\w/.test(value.slice(confirmedPrefix.length)))) {
+        confirmedPrefix = null;
+        message = "";
+        status.textContent = "";
+      }
+      for (const [mounted, picker] of forms) {
+        if (mounted !== form) {
+          picker.hidden = true;
+          mounted.elements.text.value = value;
+          mounted.querySelector('[role="status"]').textContent = message;
+        }
+      }
+      const end = field.selectionStart;
+      if (event.inputType === "insertText" && event.data === "@" && (end === 1 || /\s/.test(value[end - 2]))) typedAt = end - 1;
+      else if (typedAt !== null && (event.inputType !== "insertText" || !other ||
+          !`@${other.toLowerCase()}`.startsWith(value.slice(typedAt, end).toLowerCase()))) typedAt = null;
+      mention.hidden = !other || typedAt === null || value.slice(typedAt, end).toLowerCase() !== `@${other.toLowerCase()}` ||
+        /^\w/.test(value.slice(end));
+    });
+    mention.addEventListener("click", () => {
+      if (mention.hidden) return;
+      const end = typedAt + other.length + 1;
+      confirmedPrefix = value.slice(0, end);
+      typedAt = null;
+      mention.hidden = true;
+      message = `${other} will get this ask.`;
+      status.textContent = message;
+      field.focus();
+      field.setSelectionRange(end, end);
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const summary = value.trim();
+      if (!summary || saving) return;
+      const addressed = confirmedPrefix !== null;
+      saving = true;
+      typedAt = null;
+      mention.hidden = true;
+      message = "Saving note…";
+      paint();
+      try {
+        const session = await privateSession()?.verify({ fresh: true });
+        if (!session || session.actor.slug !== actor) throw Error("Sign in again to save this note.");
+        if (attempt?.summary !== summary || attempt.addressed !== addressed)
+          attempt = { summary, addressed, key: crypto.randomUUID() };
+        if (addressed && !attempt.partner) {
+          const response = await sessionFetch("/api/engine/home/inbox?view=dashboard&contract=home-inbox.v6&cover=other", { signal: AbortSignal.timeout(10_000) });
+          const body = await response.json();
+          if (!response.ok || !UUID.test(body?.cover?.user_id ?? "")) throw Error(`Couldn’t find ${other}. Try again.`);
+          attempt.partner = body.cover.user_id;
+        }
+        const response = await sessionFetch("/api/engine/activities", {
+          method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
+          body: JSON.stringify({ kind: "note", summary, target, idempotency_key: attempt.key,
+            ...(attempt.partner && { addressed_partner_id: attempt.partner }) }),
+        });
+        const receipt = await response.json();
+        if (!response.ok || !UUID.test(receipt?.activity_id ?? "") || (addressed && !UUID.test(receipt?.partner_ask_id ?? "")))
+          throw Error("Note couldn’t be confirmed. Retry to check the save.");
+        value = "";
+        confirmedPrefix = null;
+        attempt = null;
+        message = addressed ? `Note saved. ${other} has the ask.` : "Note saved.";
+        onSaved();
+      } catch (error) {
+        message = error instanceof Error ? error.message : "Note couldn’t be confirmed. Retry to check the save.";
+      } finally {
+        saving = false;
+        paint();
+        if (field.isConnected && form.ownerDocument.activeElement === form.ownerDocument.body) field.focus();
+      }
+    });
+  };
+}
 
 export function mountLeadsWorkspace(doc = document, client = createLeadBoardClient(), { mapFactory = mountTerritoryMap } = {}) {
   const $ = id => doc.getElementById(id), win = doc.defaultView || globalThis.window;
@@ -284,6 +405,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   }
   function clearPrivateView() {
     clearPrivateTextDrafts(win, state.actor);
+    sharedNote = null;
     emailAcknowledgements.clear();
     clearGuidance();
     clearQuiet();
@@ -459,6 +581,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     const label = state.historyRequest?.kind === kind ? "Loading…" : kind === "correspondence" ? "Load older correspondence" : "Load older stage changes";
     return `${counts}${unavailable}<button type="button" id="load-${kind}" data-load-history="${kind}"${state.historyRequest ? " disabled" : ""}>${label}</button>`;
   }
+  let sharedNote;
   function paintDetail(detail, intent = null) {
     const active = doc.activeElement;
     const focusedEntry = active?.matches("summary") ? active.closest("#detailBody details")?.dataset.entryKey : null;
@@ -500,8 +623,20 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       ${timingMarkup(detail.opportunity_timing, true, !!leaseDate)}
       <div id="leadGuidance"></div>
       <div id="leadResearch"></div>
+      ${sharedNotesOn(doc) && UUID.test(detail.party_id ?? "") ? `<section class="detail-panel"><h3>Shared note</h3>${sharedNoteForm}</section>` : ""}
       ${!dealsSaveToEngine(doc) && detail.prospect_client_id && detail.prospect_engagement_status === "inactive" ? `<form id="activateProspect"><p>Mark active to return this prospect to the deal board.</p><label>Reason<input name="reason" maxlength="1000" required></label><button type="submit">Mark active</button></form>` : ""}
       <div class="detail-columns"><section class="detail-panel"><h3>Captured correspondence</h3><p>Other communication may not have been captured.</p>${historySummary(detail, "correspondence")}<ol class="correspondence">${(detail.correspondence || []).map(entry => `<li><time>${stamp(entry.occurred_at)}</time><p>${esc(summary(entry.summary))}</p><details data-entry-key="${esc(entry.id)}"><summary>Details</summary><div class="original-entry">${esc(entry.detail || entry.summary)}</div></details></li>`).join("") || '<li class="empty">No captured correspondence</li>'}</ol></section><section class="detail-panel"><h3>Stage history</h3>${historySummary(detail, "stage_history")}<ol class="history">${(detail.stage_history || []).map(entry => `<li><time>${stamp(entry.occurred_at)}</time>${esc(stageLabel(entry.prior_stage))} → ${esc(stageLabel(entry.stage))}${entry.reason ? `<br><small>${esc(summary(entry.reason))}</small>` : ""}</li>`).join("") || '<li class="empty">No stage changes</li>'}</ol></section></div>`;
+    const noteForm = $("detailBody").querySelector("form.activity-note");
+    if (noteForm) {
+      if (sharedNote?.detailId !== detail.id || sharedNote.actor !== state.actor) {
+        const { id } = detail;
+        sharedNote = { detailId: id, actor: state.actor, mount: createSharedNote(
+          { kind: "lead", id: detail.party_id }, state.actor,
+          () => { if ($("leadDetail").open && state.detailId === id) void readDetail(id, { open: false }); },
+        ) };
+      }
+      sharedNote.mount(noteForm);
+    }
     researchSubject = detail.id;
     researchKind = detail.research?.evidence.some(item => item.kind === selectedKind) ? selectedKind : '';
     researchAttention = selectedAttention;

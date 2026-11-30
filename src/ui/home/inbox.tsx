@@ -56,6 +56,7 @@ export type HomeTileName = "reminders" | "inbox" | "waiting";
 export type InboxItem = BaseItem &
   Readonly<{
     waiting_version?: number;
+    partnerAsk?: PartnerAsk;
     engine_marks?: true;
     card_id?: string;
     days_late?: number;
@@ -555,9 +556,141 @@ function knowledgeReviewUrl(card: InboxItem, review: unknown) {
   return expected === card.open_url ? expected : null;
 }
 
+type AskTarget = Readonly<{ kind: "deal" | "lead" | "vendor"; id: string }>;
+type AskNote = Readonly<{ activity_id: string }>;
+type AskStep = Readonly<{ next_step_id: string; change_id: number }>;
+type AskSource = ({ kind: "note" } & AskNote) | ({ kind: "assignment" } & AskStep);
+type AskResolution = ({ kind: "reply" } & AskNote) | ({ kind: "step" } & AskStep);
+export type PartnerAsk = Readonly<{
+  id: string;
+  author_id: string;
+  recipient_id: string;
+  target: AskTarget;
+  source: AskSource;
+  first_read_at: string | null;
+  resolution: AskResolution | null;
+}>;
+
+export function askRecordUrl(target: AskTarget) {
+  switch (target.kind) {
+    case "deal":
+      return `/deals?deal=${target.id}`;
+    case "lead":
+      return `/leads?lead=${target.id}`;
+    case "vendor":
+      return `/relationships?node=party:${target.id}`;
+  }
+}
+
+export function askStepUrl(target: AskTarget, id: string) {
+  return `${askRecordUrl(target)}${target.kind === "deal" ? "&focus=next-step" : ""}&step=${id}`;
+}
+
+export function askResultUrl(target: AskTarget, activity: AskNote | AskStep) {
+  return "activity_id" in activity
+    ? `${askRecordUrl(target)}&activity=${activity.activity_id}`
+    : askStepUrl(target, activity.next_step_id);
+}
+
+function askTarget(value: unknown): AskTarget | null {
+  if (!object(value) || !uuid(value.id)) return null;
+  const { kind, id } = value;
+  return kind === "deal" || kind === "lead" || kind === "vendor" ? { kind, id } : null;
+}
+
+function sameAskTarget(value: unknown, target: AskTarget) {
+  const parsed = askTarget(value);
+  return parsed?.kind === target.kind && parsed.id === target.id;
+}
+
+function askStep(value: Record<string, unknown>): AskStep | null {
+  return uuid(value.next_step_id) &&
+    typeof value.change_id === "number" &&
+    Number.isSafeInteger(value.change_id) &&
+    value.change_id > 0
+    ? { next_step_id: value.next_step_id, change_id: value.change_id }
+    : null;
+}
+
+function askSource(value: unknown): AskSource | null {
+  if (!object(value)) return null;
+  if (value.kind === "note" && uuid(value.activity_id)) return { kind: "note", activity_id: value.activity_id };
+  const step = askStep(value);
+  return value.kind === "assignment" && step ? { kind: "assignment", ...step } : null;
+}
+
+function askResolution(value: unknown): AskResolution | null {
+  if (!object(value)) return null;
+  if (value.kind === "reply" && uuid(value.activity_id)) return { kind: "reply", activity_id: value.activity_id };
+  const step = askStep(value);
+  return value.kind === "step" && step ? { kind: "step", ...step } : null;
+}
+
+function askDestination(value: unknown, target: AskTarget, result: AskNote | AskStep) {
+  return (
+    object(value) &&
+    sameAskTarget(value.target, target) &&
+    ("activity_id" in result ? value.activity_id === result.activity_id : value.next_step_id === result.next_step_id) &&
+    value.open_url === askResultUrl(target, result)
+  );
+}
+
+function parsePartnerAsk(value: unknown, itemId: string): PartnerAsk {
+  if (
+    !object(value) ||
+    !uuid(value.id) ||
+    itemId !== `partner_ask:${value.id}` ||
+    !uuid(value.author_id) ||
+    !uuid(value.recipient_id) ||
+    value.author_id === value.recipient_id
+  )
+    throw Error("This ask could not be read.");
+  const { id, author_id, recipient_id, first_read_at } = value;
+  const target = askTarget(value.target);
+  const source = askSource(value.source);
+  const resolution = askResolution(value.resolution);
+  if (
+    !target ||
+    !source ||
+    !(first_read_at === null || (typeof first_read_at === "string" && timestamp(first_read_at))) ||
+    (value.resolution !== null && (!resolution || source.kind !== "note" || first_read_at === null)) ||
+    !askDestination(value.destination, target, resolution ?? source)
+  )
+    throw Error("This ask could not be read.");
+  return { id, author_id, recipient_id, target, source, first_read_at, resolution };
+}
+
+export function parseAskReceipt(value: unknown, ask: PartnerAsk) {
+  if (
+    !object(value) ||
+    value.notice_id !== ask.id ||
+    typeof value.first_read_at !== "string" ||
+    !timestamp(value.first_read_at)
+  )
+    return null;
+  const resolution = askResolution(value.resolution);
+  const first_read_at = value.first_read_at;
+  if (!resolution || !askDestination(value.destination, ask.target, resolution)) return null;
+  return { first_read_at, resolution };
+}
+
+export function parseAskReadReceipt(value: unknown, ask: PartnerAsk) {
+  return object(value) &&
+    value.notice_id === ask.id &&
+    typeof value.first_read_at === "string" &&
+    timestamp(value.first_read_at)
+    ? value.first_read_at
+    : null;
+}
+
+export function askConflictStep(value: unknown) {
+  return object(value) && value.error === "open_step_exists" && uuid(value.next_step_id) ? value.next_step_id : null;
+}
+
 export function parseEngineDashboardCard(item: unknown, capabilities: Record<string, unknown>) {
   const card = parseInboxCard(item, { settlement: true, completion: true, waiting: true }, true, capabilities);
   if (!object(item)) return card;
+  if (item.kind === "partner_ask") return { ...card, partnerAsk: parsePartnerAsk(item.partner_ask, card.item_id) };
   const url = knowledgeReviewUrl(card, item.knowledge_review);
   return url && text(item.why)
     ? { ...card, knowledgeReviewUrl: url, presentation: { why: item.why, primaryAction: "Open" as const } }

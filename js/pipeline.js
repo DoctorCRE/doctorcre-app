@@ -1,3 +1,4 @@
+import { createSharedNote, sharedNotesOn } from './leads-workspace-app.js';
 import { boardPlaceholderHtml, dealPlaceholderHtml, dealTabsHtml, requestedDealTab, workspaceTabs } from './ui-page-placeholders.generated.js';
 import { mountDealPlan, signingCaption } from './ui-deal-plan.generated.js';
 import { hasTourDrafts, legacyTourDraftScope, TOUR_DRAFT_KEYS } from './offline-tour-session.js';
@@ -709,6 +710,7 @@ function applyBoardSnapshot(board) {
     return;
   }
   syncUpdateForm();
+  if (!previousActor && state.panelDetail) mountDealSharedNote(state.panelDetail);
   if (!previousPanelRow && state.panelDetail && state.deals.has(state.panelDeal)) {
     const template = document.createElement('div'); template.innerHTML = workspaceHtml(state.panelDetail);
     for (const section of ['path', 'board-controls', 'prospect']) {
@@ -1491,6 +1493,7 @@ async function saveUpdate(id) {
 let activityNoteSending = false;
 // Overview's and Activity's note boxes share one draft and one save.
 async function saveActivityNote(id, formId) {
+  if ($(formId)?.dataset.sharedNote) return;
   const field = $(formId)?.elements.text;
   const text = field?.value.trim();
   const status = $(formId)?.querySelector('[role="status"]');
@@ -2102,6 +2105,19 @@ const activityPorts = {
   businessDay, compareInstants, escapeText, emailSubject, calendarDay, changeText, dateCaption,
   importedHistoryEntries, timelineActor, sourceTime, noteText,
 };
+let dealSharedNote;
+function mountDealSharedNote(detail) {
+  if (!sharedNotesOn() || !detail.next_deal_saves || !state.selfActor) return;
+  const { id } = detail.deal;
+  if (dealSharedNote?.id !== id || dealSharedNote.actor !== state.selfActor) {
+    dealSharedNote = { id, actor: state.selfActor, mount: createSharedNote({ kind: "deal", id }, state.selfActor, () => {
+      activityNoteDraft = "";
+      state.boardSync.requestRefresh("deal-update");
+      if (state.panelDeal === id) void refreshPanel({ changed: true });
+    }) };
+  }
+  for (const formId of ["activityNoteForm", "overviewNoteForm"]) dealSharedNote.mount($(formId));
+}
 function activityPanel(detail, planTours) {
   const view = renderDealActivity(detail, {
     planTours, now: new Date(), fold: foldEmailBody, filter: activityFilter, note: activityNoteDraft,
@@ -2152,6 +2168,7 @@ async function loadActivityThread(detail) {
 }
 function disposeActivityPane() { activityAttributionPane?.dispose(); activityAttributionPane = null; }
 function mountActivityPane(detail) {
+  mountDealSharedNote(detail);
   disposeActivityPane();
   const pane = $('panelBody').querySelector('.activity-pane');
   if (!pane || !isEngineDealDetail(detail)) return;
@@ -2351,6 +2368,7 @@ async function readPanel(id) {
           else if (focused?.id) document.getElementById(focused.id)?.focus({preventScroll:true});
         }
       }
+      mountDealSharedNote(detail);
       mountPanelClientCopy(detail);
       if ($(`tab-${workspaceTab}`).hidden) selectWorkspaceTab('overview');
       else renderPlan(detail);
@@ -2566,11 +2584,15 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   const scope = new URLSearchParams(location.search);
   const focusStep = scope.get('deal') === dealId && scope.get('focus') === 'next-step';
   state.panelStepId = focusStep ? scope.get('step') : null;
-  const linkedTab = scope.get('deal') === dealId ? requestedDealTab(scope) : 'overview';
+  const matchesDeal = scope.get('deal') === dealId;
+  const activity = matchesDeal ? scope.get('activity') : null;
+  const linkedNote = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(activity ?? '') ? activity : null;
+  const linkedTab = linkedNote ? 'activity' : matchesDeal ? requestedDealTab(scope) : 'overview';
   timelineType = '';
   activityFilter = 'all';
   activityNoteDraft = '';
-  activityOpen = null;
+  dealSharedNote = null;
+  activityOpen = linkedNote ? `notes:${linkedNote}` : null;
   activityFullEmails = false;
   ++panelReadSequence;
   automaticPhase.setOpenDeal(dealId);
@@ -2601,6 +2623,7 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   pageScroller().scrollTo({ top: 0, behavior: 'instant' });
   $('panelTitle').focus({preventScroll:true});
   await refreshPanel();
+  if (linkedNote && activityOpen && state.panelDeal === dealId) $('activityPaneTitle')?.focus();
   if (state.panelDeal === dealId && history.state?.doctorcreDocumentText)
     openFiledDocumentText(history.state.doctorcreDocumentText, {fromHistory:true});
   if (focusStep && state.panelDeal === dealId) {
@@ -3303,7 +3326,7 @@ function wire() {
       Object.assign(draft, Object.fromEntries(new FormData($('requirementEmailForm'))));
       requirementDrafts.set(state.panelDeal, draft);
     }
-    if (['activityNote', 'overviewNote'].includes(e.target.id)) activityNoteDraft = e.target.value;
+    if (['activityNote', 'overviewNote'].includes(e.target.id) && !e.target.form.dataset.sharedNote) activityNoteDraft = e.target.value;
     if (e.target.closest('#detailUpdateForm') && updateDraft && ['text','step','date'].includes(e.target.name)) {
       updateDraft[e.target.name] = e.target.value;
       if (e.target.name === 'text') updateTextDraft(updateDraft.id).write(updateDraft.text);

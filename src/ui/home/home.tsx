@@ -1,12 +1,29 @@
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { showToast } from "../../../js/toast.js";
 import type { DocLinkRequest } from "../doc-link";
 import { HomeWatchDetail } from "../watches/home-detail.tsx";
 import { ComingUpTile } from "./coming-up-tile";
-import { readCoveredDashboard, readDashboard, type TakeRequest, takeCoveredStep } from "./dashboard-read";
+import {
+  type AskAction,
+  readCoveredDashboard,
+  readDashboard,
+  readPartnerAskCard,
+  savePartnerAsk,
+  type TakeRequest,
+  takeCoveredStep,
+} from "./dashboard-read";
 import { DealsTile } from "./deals-tile";
 import { createDraftEdits, type DraftEdits, type PrivateReplyDraft } from "./draft-edits.ts";
 import { DropReason } from "./drop-reason.tsx";
@@ -15,6 +32,9 @@ import { type MarkUndo, markTarget, restoreMark } from "./engine-marks.ts";
 import { draftCardStatus, draftReference, hasEngineReview, openStepRefusal } from "./engine-review.ts";
 import {
   type Action,
+  askRecordUrl,
+  askResultUrl,
+  askStepUrl,
   type Command,
   type Cover,
   type CoveredCard,
@@ -218,6 +238,176 @@ type InboxProps = {
   docLinkRequest: DocLinkRequest | undefined;
   drafts: DraftEdits;
 };
+function PartnerAskCard({
+  itemId,
+  save,
+  updated,
+}: {
+  itemId: string;
+  save: (busy: boolean) => void;
+  updated: (remove: boolean) => void;
+}) {
+  const exact = useQuery({
+    queryKey: ["partner-ask", itemId],
+    queryFn: ({ signal }) => readPartnerAskCard(itemId, signal),
+  });
+  const [editing, edit] = useState<"reply" | "make-step" | null>(null);
+  const [error, setError] = useState("");
+  const [existingStep, setExistingStep] = useState<string | null>(null);
+  const [answer, setAnswer] = useState<Awaited<ReturnType<typeof savePartnerAsk>> | null>(null);
+  const [saving, setSaving] = useState(false);
+  const attempt = useRef<{ fingerprint: string; key: string } | null>(null);
+  const writing = useRef(false);
+  if (exact.isPending) return <p role="status">Loading ask…</p>;
+  if (exact.isError)
+    return (
+      <div className="inbox-actions">
+        <p role="alert">{message(exact.error)}</p>
+        <button type="button" onClick={() => void exact.refetch()}>
+          Retry
+        </button>
+      </div>
+    );
+  const { item, ask, author } = exact.data;
+  const note = ask.source.kind === "note";
+  const resolved = answer?.kind === "resolved" ? answer : null;
+  const resolution = resolved?.receipt.resolution ?? ask.resolution;
+  const hasRead = answer?.kind === "read" || ask.first_read_at !== null || resolution !== null;
+  const record = askRecordUrl(ask.target);
+
+  async function submit(action: AskAction) {
+    if (writing.current || resolution || !navigator.onLine) return;
+    writing.current = true;
+    setSaving(true);
+    save(true);
+    setError("");
+    setExistingStep(null);
+    const fingerprint = JSON.stringify(action);
+    if (attempt.current?.fingerprint !== fingerprint) attempt.current = { fingerprint, key: crypto.randomUUID() };
+    try {
+      const result = await savePartnerAsk(ask, action, attempt.current.key);
+      attempt.current = null;
+      if (result.kind === "open-step") {
+        setError("You already have an open step on this record.");
+        setExistingStep(result.nextStepId);
+        return;
+      }
+      setAnswer(result);
+      if (result.kind === "resolved") edit(null);
+      updated(result.kind === "read" && !note);
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      writing.current = false;
+      setSaving(false);
+      save(false);
+    }
+  }
+
+  function submitEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const text = String(fields.get("text") ?? "").trim();
+    if (!editing || !text) {
+      setError("Enter the words you want to save.");
+      return;
+    }
+    void submit(
+      editing === "reply"
+        ? { kind: "reply", summary: text }
+        : { kind: "make-step", what: text, due_on: String(fields.get("due_on") ?? "") },
+    );
+  }
+
+  return (
+    <div className="home-partner-ask">
+      <p>{note ? `Note from ${author}` : `Step assigned by ${author}`}</p>
+      <p>
+        <a className="inbox-source" href={record}>
+          {item.context_label ?? "Open record"}
+        </a>
+        {" · "}
+        <a className="inbox-source" href={askResultUrl(ask.target, ask.source)}>
+          {note ? "Open source note" : "Open assigned step"}
+        </a>
+      </p>
+      {resolution ? (
+        <p role="status">
+          {resolved?.alreadyDecided
+            ? resolution.kind === "reply"
+              ? "A reply was already saved."
+              : "A step was already saved."
+            : resolution.kind === "reply"
+              ? "Reply saved."
+              : "Step saved."}{" "}
+          <a className="inbox-source" href={askResultUrl(ask.target, resolution)}>
+            {resolution.kind === "reply" ? "Open reply" : "Open step"}
+          </a>
+        </p>
+      ) : (
+        <div className="inbox-actions">
+          {!hasRead && (
+            <button type="button" disabled={saving} onClick={() => void submit({ kind: "read" })}>
+              Mark read
+            </button>
+          )}
+          {note && !editing && (
+            <>
+              <button type="button" disabled={saving} onClick={() => edit("reply")}>
+                Reply
+              </button>
+              <button type="button" disabled={saving} onClick={() => edit("make-step")}>
+                Make it my step
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {editing && (
+        <form onSubmit={submitEdit}>
+          <fieldset disabled={saving}>
+            <label>
+              {editing === "reply" ? "Reply" : "Step"}
+              <textarea name="text" required maxLength={10_000} rows={3} />
+            </label>
+            {editing === "make-step" && (
+              <label>
+                Due date <input type="date" name="due_on" required />
+              </label>
+            )}
+            <div className="inbox-actions">
+              <button type="submit" className="inbox-primary">
+                {editing === "reply" ? "Save reply" : "Save step"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  edit(null);
+                  setError("");
+                  setExistingStep(null);
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </fieldset>
+        </form>
+      )}
+      {saving && <p role="status">Saving…</p>}
+      {error && (
+        <p role="alert">
+          {error}{" "}
+          {existingStep && (
+            <a className="inbox-source" href={askStepUrl(ask.target, existingStep)}>
+              Open existing step
+            </a>
+          )}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function Inbox({
   client,
   docLinkRequest,
@@ -903,7 +1093,10 @@ function Inbox({
         aria-current={item_id === item.item_id ? "true" : undefined}
         aria-expanded={directUrl ? undefined : open}
         aria-disabled={openingLocked}
-        to={directUrl ?? recordRoutes.card(item.item_id)}
+        to={
+          directUrl ??
+          (item.partnerAsk ? `/?card=${encodeURIComponent(item.item_id)}` : recordRoutes.card(item.item_id))
+        }
         reloadDocument={Boolean(directUrl)}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -1196,7 +1389,9 @@ function Inbox({
             drafts={drafts}
             blockSwitching={blockSwitching}
             closeLabel={covering ? "Back" : undefined}
-            close={() => setReviewing(null)}
+            close={() => {
+              if (!switchingBlocked) setReviewing(null);
+            }}
             finished={() => moveOn(reviewing)}
             position={home ? position(reviewing) : undefined}
             busy={(value) => (value ? void beginSave("review") : endSave("review"))}
@@ -1212,62 +1407,79 @@ function Inbox({
                 confirmSave(savedMessage(SAVED.complete, [current]), { action: "reopen", items: [current], receipt });
             }}
           >
-            {finishedElsewhere && <p role="status">This card was finished elsewhere.</p>}
-            {home && reviewClient && <p>{reviewing.title}</p>}
-            {home && !waitingCard && !finishedElsewhere && (paneDone || snoozeButton || dropButton) && (
-              <div className="inbox-actions">
-                {paneDone}
-                {snoozeButton}
-                {/* A loaded review offers its own Drop for each decision. */}
-                {!reviewClient && dropButton}
-              </div>
-            )}
-            {!finishedElsewhere && !item.engine_marks && due && <p>Due {due}</p>}
-            {home
-              ? openedReason && <p>{openedReason}</p>
-              : presentation && (feedbackReview || isDoneStep(item)) && <p>{presentation.why}</p>}
-            {home && item.covers && <p>{coveredSummary(item.covers)}</p>}
-            {isDoneStep(item) && <p>{completionLabel(item)}</p>}
-            {linkedRecord}
-            {!finishedElsewhere && tourDone && (
-              <div className="inbox-actions">
-                <button
-                  type="button"
-                  className="inbox-primary"
-                  disabled={openingLocked}
-                  onClick={() => {
-                    setReviewing(null);
-                    act("done", [item]);
-                  }}
-                >
-                  Done
-                </button>
-              </div>
-            )}
-            {activity && !reviewClient && (
+            {item.partnerAsk ? (
+              <PartnerAskCard
+                itemId={item.item_id}
+                save={(busy) => {
+                  blockSwitching(busy);
+                  if (busy) void beginSave("review");
+                  else endSave("review");
+                }}
+                updated={(remove) => {
+                  if (remove) setReviewing(null);
+                  void query.refetch();
+                }}
+              />
+            ) : (
               <>
-                {typeof activity.contact === "string" && <p>Call with {activity.contact}</p>}
-                {activityAt && (
+                {finishedElsewhere && <p role="status">This card was finished elsewhere.</p>}
+                {home && reviewClient && <p>{reviewing.title}</p>}
+                {home && !waitingCard && !finishedElsewhere && (paneDone || snoozeButton || dropButton) && (
+                  <div className="inbox-actions">
+                    {paneDone}
+                    {snoozeButton}
+                    {/* A loaded review offers its own Drop for each decision. */}
+                    {!reviewClient && dropButton}
+                  </div>
+                )}
+                {!finishedElsewhere && !item.engine_marks && due && <p>Due {due}</p>}
+                {home
+                  ? openedReason && <p>{openedReason}</p>
+                  : presentation && (feedbackReview || isDoneStep(item)) && <p>{presentation.why}</p>}
+                {home && item.covers && <p>{coveredSummary(item.covers)}</p>}
+                {isDoneStep(item) && <p>{completionLabel(item)}</p>}
+                {linkedRecord}
+                {!finishedElsewhere && tourDone && (
+                  <div className="inbox-actions">
+                    <button
+                      type="button"
+                      className="inbox-primary"
+                      disabled={openingLocked}
+                      onClick={() => {
+                        setReviewing(null);
+                        act("done", [item]);
+                      }}
+                    >
+                      Done
+                    </button>
+                  </div>
+                )}
+                {activity && !reviewClient && (
+                  <>
+                    {typeof activity.contact === "string" && <p>Call with {activity.contact}</p>}
+                    {activityAt && (
+                      <p>
+                        <time dateTime={activityAt}>{snoozeDate.format(new Date(activityAt))}</time>
+                      </p>
+                    )}
+                    {typeof activity.summary === "string" && <p>{sourceExcerptText(activity.summary)}</p>}
+                    {typeof activity.quote === "string" && <blockquote>{sourceExcerptText(activity.quote)}</blockquote>}
+                  </>
+                )}
+                {deal && sourcePage !== "deal" && (
                   <p>
-                    <time dateTime={activityAt}>{snoozeDate.format(new Date(activityAt))}</time>
+                    <a className="inbox-source" href={deal}>
+                      {sourcePage === "call" && item.context_label ? item.context_label : "Open deal"}
+                    </a>
                   </p>
                 )}
-                {typeof activity.summary === "string" && <p>{sourceExcerptText(activity.summary)}</p>}
-                {typeof activity.quote === "string" && <blockquote>{sourceExcerptText(activity.quote)}</blockquote>}
+                {!source && item.source_type !== "email_proposal" && <p>No linked record.</p>}
+                {item.source_type === "email_proposal" && !reviewClient && (
+                  <p>The email and draft are unavailable for this card.</p>
+                )}
+                {item.source_type === "notification" && <HomeWatchDetail open_url={item.open_url} />}
               </>
             )}
-            {deal && sourcePage !== "deal" && (
-              <p>
-                <a className="inbox-source" href={deal}>
-                  {sourcePage === "call" && item.context_label ? item.context_label : "Open deal"}
-                </a>
-              </p>
-            )}
-            {!source && item.source_type !== "email_proposal" && <p>No linked record.</p>}
-            {item.source_type === "email_proposal" && !reviewClient && (
-              <p>The email and draft are unavailable for this card.</p>
-            )}
-            {item.source_type === "notification" && <HomeWatchDetail open_url={item.open_url} />}
           </ReviewCard>
         )}
       </article>
