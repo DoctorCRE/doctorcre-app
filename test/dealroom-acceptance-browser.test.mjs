@@ -106,6 +106,7 @@ for (const width of [1440, 390]) {
     const boardUrl = `${origin}/deals?mode=live`;
     await page.goto(boardUrl);
     await openParked();
+    await page.locator('.parked-lane').waitFor();
     await card(automatic).waitFor();
     if (width === 390) {
       await page.getByRole('button', { name: 'List', exact: true }).click();
@@ -114,6 +115,7 @@ for (const width of [1440, 390]) {
       assert.equal(await step.getAttribute('title'), legacyStep);
       assert.ok(await step.evaluate(el => getComputedStyle(el).textOverflow === 'ellipsis' && el.scrollWidth > el.clientWidth));
       await page.getByRole('button', { name: 'Board', exact: true }).click();
+      await page.locator('.parked-lane').waitFor();
     }
     assert.equal(await caption(card(automatic), 'Parked automatically').count(), 0);
     await openDetail(automatic);

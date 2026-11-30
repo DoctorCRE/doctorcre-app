@@ -96,10 +96,11 @@ for (const width of [1440, 390])
       return route.fulfill({ json });
     });
     await page.goto(`${server?.origin}/clients?all=true&mode=live`);
-    await page.locator(".record-row").first().click();
+    await page.locator(".record-row", { hasText: "Demo Practice 01" }).click();
     const section = page
       .getByRole(width < 768 ? "dialog" : "complementary", { name: /Demo Practice 01/ })
       .locator(".client-note");
+    await section.getByRole("link", { name: "Demo Dental", exact: true }).waitFor();
     await assertLinked(section);
     await section.locator("p").selectText();
     answerActivity();
@@ -121,11 +122,12 @@ test("a named record in a lead plan opens that record", async (t) => {
     }),
   });
   await page.goto("http://localhost/leads");
-  await page.locator(".lead-card").first().click();
+  await page.locator(".lead-card .lead-open").first().click();
   await page.locator("#detailStage").waitFor();
   const plans = page.locator("#detailBody .detail-panel", {
     has: page.getByRole("heading", { name: "Plans", exact: true }),
   });
+  await plans.getByRole("link", { name: "Demo Dental", exact: true }).first().waitFor();
   await assertLinked(plans);
   await plans.getByText("More about these plans").click();
   const more = plans.locator(".plan-details").getByRole("link", { name: "Demo Dental", exact: true });

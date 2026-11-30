@@ -142,8 +142,9 @@ test('update form offers the current next action and date at phone width', async
  const {page}=await open(t,{width:390});
  const deal=await page.evaluate(async()=> (await (await import('/js/pipeline.js')).state.client.getDeal('d14')).deal);
  const form=page.locator('#detailUpdateForm');
- const editor=form.getByText('Change next step',{exact:true});
+ const editor=form.locator('#detailNextStepEditor > summary');
  assert.equal(await form.getByLabel('Next step').isVisible(),false);
+ await editor.waitFor();
  await form.getByLabel('Update').focus();
  await page.keyboard.press('Tab');
  assert.equal(await editor.evaluate(e=>e===document.activeElement),true);
