@@ -47,7 +47,7 @@ const WORKSPACE_GATES = new Set([
   '/notifications', '/conversations',
 ]);
 const PARTNER_HEADERS = ['accept', 'content-type', 'content-length', 'origin',
-  'sec-fetch-site', 'x-carr-csrf', 'x-correlation-id', 'user-agent'];
+  'sec-fetch-site', 'x-carr-csrf', 'x-correlation-id', 'x-requested-with', 'user-agent'];
 const PARTNER_SESSION_COOKIE = '__Host-doctorcre_session';
 const PARTNER_OAUTH_STATE_COOKIE = '__Host-doctorcre_oauth_state';
 const ENGINE_SIGN_IN_COOKIES = [PARTNER_SESSION_COOKIE, PARTNER_OAUTH_STATE_COOKIE];

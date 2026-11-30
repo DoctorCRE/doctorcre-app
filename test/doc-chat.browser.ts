@@ -619,6 +619,174 @@ async function questionDraftFixture(
   });
 }
 
+const questionPdf = { name: "Example.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 example") };
+const questionPhoto = {
+  name: "Example.png",
+  mimeType: "image/png",
+  buffer: Buffer.from("89504e470d0a1a0a", "hex"),
+};
+
+test("Doc sends only the selected question files and asks for fresh uploads after a lost claim", async (t) => {
+  const asks: {
+    ask: { question: string; idempotency_key: string; conversation_id?: string };
+    files: [string, string, Buffer][];
+    multipart: boolean;
+  }[] = [];
+  let uploadedTurn: (Omit<typeof answeredTurn, "answer"> & { answer: null; idempotency_key: string }) | undefined;
+  let loseReceipt = true;
+  let claimLost = false;
+  let engineReportsFiles = false;
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/engine/doc/conversations") return Response.json({ conversations: [], next_before: null });
+    if (path === `/api/engine/doc/conversations/${id}`)
+      return Response.json({
+        conversation,
+        turns: uploadedTurn
+          ? [
+              {
+                ...uploadedTurn,
+                state: claimLost ? "failed" : "waiting",
+                ...(engineReportsFiles && { has_question_files: true }),
+              },
+            ]
+          : [],
+      });
+    if (path !== "/api/engine/doc/turns") return new Response(null, { status: 404 });
+    const type = request.headers.get("content-type");
+    const form = type?.startsWith("multipart/form-data") ? await request.formData() : undefined;
+    const askPart = form?.get("ask");
+    const ask = form ? JSON.parse(typeof askPart === "string" ? askPart : "null") : await request.json();
+    const files = await Promise.all(
+      (form?.getAll("files") ?? []).map(async (file) => {
+        assert.ok(file instanceof File);
+        return [file.name, file.type, Buffer.from(await file.arrayBuffer())] satisfies [string, string, Buffer];
+      }),
+    );
+    asks.push({ ask, files, multipart: !!form });
+    if (form && loseReceipt) {
+      loseReceipt = false;
+      return Response.json({}, { status: 503 });
+    }
+    const turn = {
+      ...answeredTurn,
+      id: form ? answeredTurn.id : otherId,
+      position: form ? 1 : 2,
+      question: ask.question,
+      idempotency_key: ask.idempotency_key,
+      state: form ? "waiting" : "answered",
+      answer: form ? null : answeredTurn.answer,
+    };
+    if (form) uploadedTurn = { ...turn, answer: null };
+    return Response.json({ conversation_id: id, turn }, { status: 202 });
+  });
+  await page.clock.install();
+  await page.goto(`${origin}/doc-chats?mode=live`);
+  const field = page.getByLabel("Question for Doc");
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  const guidance = page.getByText("Doc couldn’t finish this question. Attach the files again and send a new question.");
+  await field.fill("Read the example photo");
+  await field.evaluate((node) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(["%PDF-1.7 example"], "Example.pdf", { type: "application/pdf" }));
+    node.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+  });
+  const [picker] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Attach files" }).click(),
+  ]);
+  await picker.setFiles(questionPhoto);
+  await expect(page.getByText(questionPdf.name, { exact: true })).toBeVisible();
+  await expect(page.getByText(questionPhoto.name, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: `Remove ${questionPdf.name}` }).click();
+  await send.click();
+  const photo = page.getByRole("button", { name: `Remove ${questionPhoto.name}` });
+  await expect(photo).toBeVisible();
+  await retry.click();
+  await expect(page.getByText("Sends when Doc finishes")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+  claimLost = true;
+  await page.clock.runFor(5_000);
+  await expect(guidance).toBeVisible();
+  await expect(photo).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
+  assert.deepEqual(asks[1], asks[0]);
+  assert.deepEqual(asks[0], {
+    ask: { question: "Read the example photo", idempotency_key: asks[0]?.ask.idempotency_key },
+    files: [[questionPhoto.name, questionPhoto.mimeType, questionPhoto.buffer]],
+    multipart: true,
+  });
+  assert.match(asks[0]?.ask.idempotency_key ?? "", /^[a-f0-9-]{36}$/);
+  engineReportsFiles = true;
+  await page.reload();
+  await expect(guidance).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await field.fill("A fresh example question");
+  await send.click();
+  await expect(field).toHaveValue("");
+  assert.deepEqual(asks[2], {
+    ask: { question: "A fresh example question", idempotency_key: asks[2]?.ask.idempotency_key, conversation_id: id },
+    files: [],
+    multipart: false,
+  });
+  assert.notEqual(asks[2]?.ask.idempotency_key, asks[0]?.ask.idempotency_key);
+});
+
+test("Doc explains question file limits and keeps chips available after upload refusals", async (t) => {
+  const refusals = [
+    [422, "unsupported_file"],
+    [422, "too_large"],
+    [413, "too_large"],
+    [409, "key_reuse"],
+  ] as const;
+  const keys: string[] = [];
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/engine/doc/conversations") return Response.json({ conversations: [], next_before: null });
+    if (path !== "/api/engine/doc/turns") return new Response(null, { status: 404 });
+    const form = await request.formData();
+    keys.push(JSON.parse(String(form.get("ask"))).idempotency_key);
+    const refusal = refusals[keys.length - 1];
+    assert.ok(refusal);
+    return Response.json({ error: refusal[1] }, { status: refusal[0] });
+  });
+  await page.goto(`${origin}/doc-chats?mode=live`);
+  const field = page.getByLabel("Question for Doc");
+  const input = page.getByLabel("Choose question files");
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const remove = page.getByRole("button", { name: `Remove ${questionPdf.name}` });
+  const sizeMessage = "Choose files that total 5 MB or less.";
+  await field.fill("Read the example PDF");
+  await input.setInputFiles({ ...questionPdf, name: "Example.txt", mimeType: "text/plain" });
+  await expect(page.getByText("Choose a PDF, JPEG, PNG or WebP file.")).toBeVisible();
+  await input.setInputFiles(
+    Array.from({ length: 5 }, (_, index) => ({ ...questionPdf, name: `Example ${index}.pdf` })),
+  );
+  await expect(page.getByText("Attach up to four files.")).toBeVisible();
+  await input.setInputFiles([questionPdf, { ...questionPhoto, buffer: Buffer.alloc(5_000_000) }]);
+  await expect(page.getByText(sizeMessage)).toBeVisible();
+  await expect(remove).toHaveCount(0);
+  assert.equal(keys.length, 0);
+  await input.setInputFiles(questionPdf);
+  for (const message of [
+    "Doc couldn’t read one of these files. Remove it and choose a valid PDF, JPEG, PNG or WebP.",
+    sizeMessage,
+    sizeMessage,
+    "This upload was already used for a different question. Send again to start a new attempt.",
+  ]) {
+    await send.click();
+    await expect(page.getByRole("alert").filter({ hasText: message })).toBeVisible();
+    await expect(remove).toBeEnabled();
+    await expect(field).toHaveValue("Read the example PDF");
+  }
+  assert.equal(keys.length, refusals.length);
+  assert.equal(new Set(keys).size, refusals.length);
+  await remove.click();
+  await expect(remove).toHaveCount(0);
+});
+
 test("A half-typed Doc question comes back after a reload, with the cursor at the end", async (t) => {
   const { page, origin } = await questionDraftFixture(t);
   const composer = page.getByLabel("Question for Doc");
@@ -4875,6 +5043,7 @@ for (const width of [390, 1440]) {
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(composer).toBeEnabled();
       await expect(composer).toHaveAttribute("placeholder", "Ask Doc or drop LOIs");
+      await expect(page.getByRole("button", { name: "Attach files" })).toHaveCount(0);
       await picker.setInputFiles({ ...file, name: "Example.exe" });
       await expect(page.getByText("Choose a PDF, Word, Excel or PowerPoint file.")).toBeVisible();
       assert.equal(uploads.size, 0);
@@ -6555,6 +6724,7 @@ test("A read-only shared Doc copy has no private email draft or send controls", 
   await expect(page.getByRole("button", { name: /Approve and send|Ask Doc to revise|Retry/ })).toHaveCount(0);
   await expect(page.getByText(approvedRecipients[0], { exact: true })).toHaveCount(0);
   assert.deepEqual(requestedDrafts, []);
+  await expect(page.getByRole("button", { name: "Attach files" })).toHaveCount(0);
 });
 
 test("Lead jobs share one Doc chat with independent answers, retry, and cancel", async (t) => {

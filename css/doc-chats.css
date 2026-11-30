@@ -480,6 +480,13 @@
 }
 .doc-chat__document-chip .doc-chat__record-chip { min-inline-size: 0; }
 .doc-chat__document-chip .doc-chat__icon { flex: none; }
+.doc-chat__file-name {
+  min-inline-size: 0;
+  padding-inline-start: var(--space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .doc-chat__upload p { margin: 0; }
 .doc-chat__upload p:not(:empty) { margin-block-start: var(--space-1); }
 .doc-chat__document-text { overflow-wrap: anywhere; }

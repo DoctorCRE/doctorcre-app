@@ -326,6 +326,7 @@ const chatTurn = z
     email_draft: docEmailDraft.nullish(),
     progress: z.object({ text: z.string(), step: z.string().nullable() }).nullish(),
     failure_reason: z.string().nullish(),
+    has_question_files: z.boolean().optional(),
     waiting_reason: z.string().nullable(),
     waiting_reason_code: z.string().nullish(),
     backend: z.unknown().optional(),
@@ -431,6 +432,9 @@ type Ask = Pick<Turn, "question" | "idempotency_key"> & {
     | z.infer<typeof skillContext>
     | z.infer<typeof emailRevisionContext>;
 };
+type QuestionFile = { id: string; file: File };
+type AskAttempt = { ask: Ask; files?: readonly File[] };
+
 type Session = {
   verify(options: { fresh: boolean; waitForBudget?: boolean }): Promise<{ actor: { slug: string } }>;
   fetch(path: string, init: RequestInit, options: { boundRead: boolean; waitForBudget: boolean }): Promise<Response>;
@@ -462,6 +466,8 @@ function sessionModule(): Promise<{
 
 const api = "/api/engine/doc";
 const questionLimit = 4000;
+const questionFileTypes = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+const questionFileSizeMessage = "Choose files that total 5 MB or less.";
 const validQuestion = (question: string, length = [...question].length) =>
   question.trim().length > 0 && length <= questionLimit && !question.includes("\0");
 const questionCountFrom = 3500;
@@ -693,6 +699,30 @@ class DocRequestFailed extends Error {
   }
 }
 
+function questionFileRefusal(files: readonly File[]) {
+  if (files.some(({ type }) => !questionFileTypes.includes(type))) return "Choose a PDF, JPEG, PNG or WebP file.";
+  if (files.length > 4) return "Attach up to four files.";
+  if (files.reduce((bytes, file) => bytes + file.size, 0) > 5_000_000) return questionFileSizeMessage;
+}
+
+function askBody({ ask, files }: AskAttempt) {
+  if (!files?.length) return ask;
+  const body = new FormData();
+  body.set("ask", JSON.stringify(ask));
+  for (const file of files) body.append("files", file);
+  return body;
+}
+
+function questionUploadRefusal(error: unknown) {
+  if (!(error instanceof DocRequestFailed)) return;
+  const code = docRefusal.safeParse(error.payload).data?.error;
+  if (error.status === 422 && code === "unsupported_file")
+    return "Doc couldn’t read one of these files. Remove it and choose a valid PDF, JPEG, PNG or WebP.";
+  if ((error.status === 413 || error.status === 422) && code === "too_large") return questionFileSizeMessage;
+  if (error.status === 409 && code === "key_reuse")
+    return "This upload was already used for a different question. Send again to start a new attempt.";
+}
+
 async function docFetch<T>(
   path: string,
   schema: z.ZodType<T>,
@@ -712,8 +742,9 @@ async function docFetch<T>(
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       ...(body && {
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
+        ...(body instanceof FormData
+          ? { headers: { "x-requested-with": "XMLHttpRequest" }, body }
+          : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
       }),
     },
     { boundRead, waitForBudget },
@@ -1018,11 +1049,13 @@ function Sources({
 
 function WaitingQuestion({
   turn,
+  editable,
   busy,
   onEdit,
   onRemove,
 }: {
   turn: Turn;
+  editable: boolean;
   busy: boolean;
   onEdit: (question: string) => Promise<boolean | undefined>;
   onRemove: () => void;
@@ -1074,18 +1107,20 @@ function WaitingQuestion({
         <p className="doc-chat__status">Sends when Doc finishes</p>
         {!editing && (
           <>
-            <button
-              type="button"
-              className="btn"
-              ref={editButton}
-              disabled={busy}
-              onClick={() => {
-                restoreFocus.current = true;
-                setQuestion(turn.question);
-              }}
-            >
-              Edit
-            </button>
+            {editable && (
+              <button
+                type="button"
+                className="btn"
+                ref={editButton}
+                disabled={busy}
+                onClick={() => {
+                  restoreFocus.current = true;
+                  setQuestion(turn.question);
+                }}
+              >
+                Edit
+              </button>
+            )}
             <button type="button" className="btn" disabled={busy} onClick={onRemove}>
               Remove
             </button>
@@ -1121,11 +1156,13 @@ function currentTurn(turns: Turn[]) {
 function TurnStatus({
   turn,
   now,
+  withQuestionFiles,
   onResend,
   busy,
 }: {
   turn: Turn;
   now: number;
+  withQuestionFiles: boolean;
   onResend?: (() => void) | undefined;
   busy: boolean;
 }) {
@@ -1133,7 +1170,9 @@ function TurnStatus({
   if (turn.state === "failed")
     return (
       <p className="doc-chat__status" data-tone="failed">
-        {turn.failure_reason?.trim() || "Doc couldn’t answer."}
+        {withQuestionFiles
+          ? "Doc couldn’t finish this question. Attach the files again and send a new question."
+          : turn.failure_reason?.trim() || "Doc couldn’t answer."}
         {onResend && (
           <button className="btn" type="button" disabled={busy} onClick={onResend}>
             Retry
@@ -3350,6 +3389,9 @@ function DocChat() {
   const [question, setQuestion] = useState("");
   const [emailRevision, setEmailRevision] = useState<EmailRevisionSelection>();
   const [documents, setDocuments] = useState<FiledDocument[]>([]);
+  const [questionFiles, setQuestionFiles] = useState<QuestionFile[]>([]);
+  const [questionFileMessage, setQuestionFileMessage] = useState<string>();
+  const [questionFileTurns, setQuestionFileTurns] = useState<ReadonlySet<string>>(() => new Set());
   const [filing, setFiling] = useState<FilingState>({ kind: "idle" });
   const uploading = filing.kind === "filing";
   const [draggingFile, setDraggingFile] = useState(false);
@@ -3369,7 +3411,7 @@ function DocChat() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const modelPickerButton = useRef<HTMLButtonElement>(null);
-  const [pendingAsk, setPendingAsk] = useState<Ask | null>(null);
+  const [pendingAsk, setPendingAsk] = useState<AskAttempt | null>(null);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<keyof typeof statusText | null>(null);
@@ -3405,7 +3447,9 @@ function DocChat() {
   const review = latestQuestion?.draft_review;
   const draftId = review?.draft_id ?? initialDraft?.id;
   const filingRecord = documentSkill.safeParse(latestQuestion?.context).data;
-  const canUpload = !!(id && filingRecord && ready && !busy && !pendingAsk && !uploading);
+  const canAttach = ready && !busy && !pendingAsk && (!filingRecord || (!!id && !uploading));
+  const attachLabel = filingRecord ? "File a document" : "Attach files";
+  const hasQuestionFiles = (turn: Turn) => turn.has_question_files ?? questionFileTurns.has(turn.id);
   const canPick =
     ready &&
     !filingRecord &&
@@ -3450,18 +3494,20 @@ function DocChat() {
   const macCheck = ready && `${latest?.id}:${latest?.state}:${latest?.waiting_reason}`;
   const retry =
     pendingAsk ??
-    (latest?.state === "failed" && !latest.second_opinion_of
+    (latest?.state === "failed" && !latest.second_opinion_of && !hasQuestionFiles(latest)
       ? {
-          question: latest.question,
-          idempotency_key: latest.idempotency_key,
-          // The engine hashes the first ask without a conversation ID.
-          ...(!revised && latest.position > 1 && id ? { conversation_id: id } : {}),
-          ...(latest.context?.kind === "reply_draft"
-            ? !revised && latest.position === 1 && { context: draftRequest.parse(latest.context) }
-            : latest.context &&
-              (!("skill" in latest.context) ||
-                "email_revision" in latest.context ||
-                ("documents" in latest.context && latest.context.documents?.length)) && { context: latest.context }),
+          ask: {
+            question: latest.question,
+            idempotency_key: latest.idempotency_key,
+            // The engine hashes the first ask without a conversation ID.
+            ...(!revised && latest.position > 1 && id ? { conversation_id: id } : {}),
+            ...(latest.context?.kind === "reply_draft"
+              ? !revised && latest.position === 1 && { context: draftRequest.parse(latest.context) }
+              : latest.context &&
+                (!("skill" in latest.context) ||
+                  "email_revision" in latest.context ||
+                  ("documents" in latest.context && latest.context.documents?.length)) && { context: latest.context }),
+          },
         }
       : null);
   const canRetry = retry && !uploading && !reviewReason && status !== "loadFailed";
@@ -3482,22 +3528,24 @@ function DocChat() {
     !pendingAsk &&
     validQuestion(question, questionLength);
 
-  const clearFiledDocuments = useCallback(() => {
+  const clearAttachments = useCallback(() => {
     upload.current?.abort();
     setDocuments([]);
     setOpenDocument(undefined);
+    setQuestionFiles([]);
+    setQuestionFileMessage(undefined);
     setDraggingFile(false);
     setFiling({ kind: "idle" });
   }, []);
 
   const showUnavailable = useCallback(() => {
-    clearFiledDocuments();
+    clearAttachments();
     setTurns([]);
     setJobs([]);
     setAddingJobsFor(undefined);
     setReady(false);
     setStatus(legacyLink ? "older" : "unavailable");
-  }, [clearFiledDocuments]);
+  }, [clearAttachments]);
 
   const run = useCallback(
     async (failure: keyof typeof statusText | null, work: () => Promise<void>) => {
@@ -3584,7 +3632,7 @@ function DocChat() {
   useEffect(() => {
     function clear() {
       retired.current = true;
-      clearFiledDocuments();
+      clearAttachments();
       privateDraft.current = null;
       setId(null);
       setRecent([]);
@@ -3604,6 +3652,7 @@ function DocChat() {
       setEmailRevision(undefined);
       setQuestion("");
       setPendingAsk(null);
+      setQuestionFileTurns(new Set());
       setPickedRecords([]);
       setRejectedComparison(undefined);
       setPickerOpen(false);
@@ -3620,7 +3669,7 @@ function DocChat() {
       upload.current?.abort();
       window.removeEventListener("doctorcre-session-invalidated", clear);
     };
-  }, [clearFiledDocuments, load]);
+  }, [clearAttachments, load]);
 
   useEffect(() => {
     if (!partner) return;
@@ -3894,17 +3943,25 @@ function DocChat() {
     questionBox.current?.focus();
   }
 
-  function send(ask: Ask, focusComposer = false) {
+  function send(attempt: AskAttempt, focusComposer = false) {
     if (upload.current) return;
+    const { ask, files } = attempt;
     void run("sendFailed", async () => {
-      setPendingAsk(ask);
+      setPendingAsk(attempt);
+      setQuestionFileMessage(undefined);
       const path =
         revised && latest?.idempotency_key === ask.idempotency_key
           ? editPath(revised.conversation_id, revised.turn_id)
           : "/turns";
       const revision = ask.context && "email_revision" in ask.context ? ask.context : undefined;
-      const result = await docFetch(path, sendResponse, { body: ask }).catch(async (error: unknown) => {
+      const result = await docFetch(path, sendResponse, { body: askBody(attempt) }).catch(async (error: unknown) => {
         if (retired.current) return;
+        const refusal = files?.length ? questionUploadRefusal(error) : undefined;
+        if (refusal) {
+          setQuestionFileMessage(refusal);
+          setPendingAsk(null);
+          return;
+        }
         if (
           ask.context?.kind === "comparison" &&
           latest?.idempotency_key !== ask.idempotency_key &&
@@ -3942,6 +3999,10 @@ function DocChat() {
       });
       if (!result || retired.current) return;
       const { conversation_id, turn } = result;
+      if (files?.length) {
+        if (turn.has_question_files === undefined) setQuestionFileTurns((ids) => new Set(ids).add(turn.id));
+        setQuestionFiles([]);
+      }
       const firstQuestion = id !== conversation_id;
       const chatTitle = firstQuestion ? [...turn.question].slice(0, 80).join("") : title;
       if (firstQuestion) {
@@ -3973,7 +4034,7 @@ function DocChat() {
   }
 
   async function fileDocument(attempt: DocumentUpload) {
-    if (!id || !filingRecord || !canUpload || active.current || upload.current || retired.current) return;
+    if (!id || !filingRecord || !canAttach || active.current || upload.current || retired.current) return;
     const controller = new AbortController();
     upload.current = controller;
     setFiling({ kind: "filing" });
@@ -4021,10 +4082,26 @@ function DocChat() {
   }
 
   function chooseDocument(file: File) {
-    if (!canUpload || active.current || upload.current) return;
+    if (!canAttach || active.current || upload.current) return;
     const refusal = fileRefusal(file);
     if (refusal) setFiling({ kind: "notice", message: refusal });
     else void fileDocument({ file, key: crypto.randomUUID() });
+  }
+
+  function chooseAttachments(files: File[]) {
+    if (!canAttach || active.current || !files.length) return;
+    if (filingRecord) {
+      const [file] = files;
+      if (files.length > 1) setFiling({ kind: "notice", message: "Drop one file at a time." });
+      else if (file) chooseDocument(file);
+      return;
+    }
+    const refusal = questionFileRefusal([...questionFiles.map(({ file }) => file), ...files]);
+    setQuestionFileMessage(refusal);
+    if (!refusal) {
+      const added = files.map((file) => ({ id: crypto.randomUUID(), file }));
+      setQuestionFiles((selected) => [...selected, ...added]);
+    }
   }
 
   const noChats = ready && recent.length === 0 && sharedChats.length === 0;
@@ -4068,10 +4145,13 @@ function DocChat() {
           : (firstPick?.ref ?? (!id ? initialContext : undefined)));
     send(
       {
-        question,
-        idempotency_key: crypto.randomUUID(),
-        ...(id && { conversation_id: id }),
-        ...(context && { context }),
+        ask: {
+          question,
+          idempotency_key: crypto.randomUUID(),
+          ...(id && { conversation_id: id }),
+          ...(context && { context }),
+        },
+        files: questionFiles.map(({ file }) => file),
       },
       focusComposer,
     );
@@ -4134,6 +4214,7 @@ function DocChat() {
                     <li key={turn.id}>
                       <WaitingQuestion
                         turn={turn}
+                        editable={!hasQuestionFiles(turn)}
                         busy={busy}
                         onEdit={(question) => changeTurn(turn, { kind: "edit", question })}
                         onRemove={() => void changeTurn(turn, { kind: "remove" })}
@@ -4201,6 +4282,7 @@ function DocChat() {
                         <TurnStatus
                           turn={turn}
                           now={now}
+                          withQuestionFiles={hasQuestionFiles(turn)}
                           onResend={turn === latest ? inlineResend : undefined}
                           busy={busy}
                         />
@@ -4311,23 +4393,19 @@ function DocChat() {
             className="doc-chat__composer"
             data-dragging-file={draggingFile || undefined}
             onDragOver={(event) => {
-              if (!filingRecord || !event.dataTransfer.types.includes("Files")) return;
+              if (!event.dataTransfer.types.includes("Files")) return;
               event.preventDefault();
-              if (canUpload) setDraggingFile(true);
+              if (canAttach) setDraggingFile(true);
             }}
             onDragLeave={(event) => {
               if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)))
                 setDraggingFile(false);
             }}
             onDrop={(event) => {
-              if (!filingRecord || !event.dataTransfer.types.includes("Files")) return;
+              if (!event.dataTransfer.types.includes("Files")) return;
               event.preventDefault();
               setDraggingFile(false);
-              const { files } = event.dataTransfer;
-              if (!canUpload || !files.length) return;
-              if (files.length > 1) {
-                setFiling({ kind: "notice", message: "Drop one file at a time." });
-              } else if (files[0]) chooseDocument(files[0]);
+              chooseAttachments(Array.from(event.dataTransfer.files));
             }}
             onSubmit={(event) => {
               event.preventDefault();
@@ -4370,6 +4448,30 @@ function DocChat() {
                 })}
               </div>
             )}
+            {questionFiles.length > 0 && (
+              <div className="doc-chat__record-chips">
+                {questionFiles.map(({ id, file }) => (
+                  <div className="doc-chat__document-chip" key={id}>
+                    <span className="doc-chat__file-name" title={file.name}>
+                      {file.name}
+                    </span>
+                    <button
+                      className="doc-chat__icon"
+                      type="button"
+                      aria-label={`Remove ${file.name}`}
+                      disabled={busy || !!pendingAsk}
+                      onClick={() => {
+                        setQuestionFiles((files) => files.filter((selected) => selected.id !== id));
+                        setQuestionFileMessage(undefined);
+                      }}
+                    >
+                      <Icon path={icons.remove} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {questionFileMessage && <p role="alert">{questionFileMessage}</p>}
             {documents.length > 0 && (
               <div className="doc-chat__record-chips">
                 {documents.map((file) => (
@@ -4485,53 +4587,50 @@ function DocChat() {
                 submitOnEnter(event.nativeEvent, () => event.currentTarget.form?.requestSubmit());
               }}
             />
+            <input
+              ref={documentInput}
+              type="file"
+              hidden
+              aria-label={filingRecord ? "Choose document" : "Choose question files"}
+              accept={(filingRecord ? fileExtensions : questionFileTypes).join(",")}
+              multiple={!filingRecord}
+              disabled={!canAttach}
+              onChange={(event) => {
+                const files = Array.from(event.currentTarget.files ?? []);
+                event.currentTarget.value = "";
+                chooseAttachments(files);
+              }}
+            />
             {filingRecord && (
-              <>
-                <input
-                  ref={documentInput}
-                  type="file"
-                  hidden
-                  aria-label="Choose document"
-                  accept={fileExtensions.join(",")}
-                  disabled={!canUpload}
-                  onChange={(event) => {
-                    const file = event.currentTarget.files?.[0];
-                    event.currentTarget.value = "";
-                    if (file) chooseDocument(file);
-                  }}
-                />
-                <div className="doc-chat__upload">
-                  <p role="status">
-                    {filing.kind === "filing" && "Filing document…"}
-                    {filing.kind === "notice" && filing.message}
-                    {filing.kind === "retry" && "Could not confirm the document. Try again."}
-                  </p>
-                  {filing.kind === "retry" && (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={!canUpload}
-                      onClick={() => void fileDocument(filing.attempt)}
-                    >
-                      Retry document upload
-                    </button>
-                  )}
-                </div>
-              </>
+              <div className="doc-chat__upload">
+                <p role="status">
+                  {filing.kind === "filing" && "Filing document…"}
+                  {filing.kind === "notice" && filing.message}
+                  {filing.kind === "retry" && "Could not confirm the document. Try again."}
+                </p>
+                {filing.kind === "retry" && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={!canAttach}
+                    onClick={() => void fileDocument(filing.attempt)}
+                  >
+                    Retry document upload
+                  </button>
+                )}
+              </div>
             )}
             <div className="doc-chat__tools">
-              {filingRecord && (
-                <button
-                  className="doc-chat__icon doc-chat__pick"
-                  type="button"
-                  aria-label="File a document"
-                  title="File a document"
-                  disabled={!canUpload}
-                  onClick={() => documentInput.current?.click()}
-                >
-                  <Icon path={icons.paperclip} />
-                </button>
-              )}
+              <button
+                className={canPick ? "doc-chat__icon" : "doc-chat__icon doc-chat__pick"}
+                type="button"
+                aria-label={attachLabel}
+                title={attachLabel}
+                disabled={!canAttach}
+                onClick={() => documentInput.current?.click()}
+              >
+                <Icon path={icons.paperclip} />
+              </button>
               {canPick && (
                 <button
                   className="doc-chat__icon doc-chat__pick"

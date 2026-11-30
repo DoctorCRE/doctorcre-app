@@ -414,3 +414,55 @@ test("Doc child routes require engine partner sign-in and preserve the exact req
   }
   assert.equal(forwarded.length, requests.length);
 });
+
+test("Doc question uploads preserve the multipart body and partner write proofs", async () => {
+  const path = "/api/engine/doc/turns";
+  const ask = JSON.stringify({ question: "Read this example", idempotency_key: "00000000-0000-4000-8000-000000000001" });
+  const form = new FormData();
+  form.set("ask", ask);
+  form.append("files", new File(["%PDF-1.7 example"], "Example.pdf", { type: "application/pdf" }));
+  const proofs = {
+    cookie: "__Host-doctorcre_session=fixture",
+    origin: "https://app.doctorcre.com",
+    "sec-fetch-site": "same-origin",
+    "x-carr-csrf": "fixture-csrf",
+    "x-requested-with": "XMLHttpRequest",
+  };
+  const source = request(path, { method: "POST", body: form });
+  const type = source.headers.get("content-type");
+  assert.match(type, /^multipart\/form-data; boundary=/);
+  const bytes = await source.arrayBuffer();
+  const upload = (destination = path, method = "POST", headers = proofs, body = bytes) =>
+    request(destination, { method, headers: { ...headers, "content-type": type }, body });
+
+  let calls = 0;
+  const env = {
+    ...environment(),
+    PARTNER_SIGN_IN: "engine",
+    PARTNER_APP: { async fetch(value) {
+      calls++;
+      if (new URL(value.url).pathname !== path) return Response.json({ error: "not_found" }, { status: 404 });
+      if (value.headers.get("cookie") !== proofs.cookie) return Response.json({ error: "unauthorized" }, { status: 401 });
+      if (value.headers.get("origin") !== proofs.origin) return Response.json({ error: "forbidden" }, { status: 403 });
+      if ((await value.clone().arrayBuffer()).byteLength > 5_065_536)
+        return Response.json({ error: "too_large" }, { status: 413 });
+      for (const [key, proof] of Object.entries(proofs)) assert.equal(value.headers.get(key), proof, key);
+      assert.equal(value.headers.get("content-type"), type);
+      assert.deepEqual(await value.clone().arrayBuffer(), bytes);
+      const forwarded = await value.formData();
+      assert.deepEqual(forwarded.getAll("ask"), [ask]);
+      const [file] = forwarded.getAll("files");
+      assert.equal(file.name, "Example.pdf");
+      assert.equal(await file.text(), "%PDF-1.7 example");
+      return Response.json({}, { status: 202 });
+    } },
+  };
+  assert.equal((await handleDoctorcreRequest(upload(), { ...env, PARTNER_SIGN_IN: "carr" })).status, 404);
+  assert.equal((await handleDoctorcreRequest(upload(path, "PUT"), env)).status, 405);
+  assert.equal(calls, 0);
+  assert.equal((await handleDoctorcreRequest(upload(path, "POST", {}), env)).status, 401);
+  assert.equal((await handleDoctorcreRequest(upload(path, "POST", { ...proofs, origin: "https://example.test" }), env)).status, 403);
+  assert.equal((await handleDoctorcreRequest(upload(`${path}/unknown`), env)).status, 404);
+  assert.equal((await handleDoctorcreRequest(upload(path, "POST", proofs, new Uint8Array(5_065_537)), env)).status, 413);
+  assert.equal((await handleDoctorcreRequest(upload(), env)).status, 202);
+});
