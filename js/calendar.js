@@ -144,10 +144,10 @@ function fitBlockNames(timeline) {
 
 /**
  * Places each meeting and the now-line, ends each meeting's name on its last
- * whole line, then scrolls: a day opens at 7 AM, or two hours before now when
- * now would be off screen; a repaint of the same day keeps its scroll unless the
- * timeline changed height or scale. Positions go through CSSOM because the Worker's CSP
- * refuses a `style` attribute in markup.
+ * whole line, then scrolls: a day opens near 7 AM, or up to 135 minutes before
+ * Now. A repaint of the same day keeps its scroll unless the timeline changed
+ * height or scale. Positions go through CSSOM because the Worker's CSP refuses
+ * a `style` attribute in markup.
  */
 function placeTimeline(grid, kept) {
   const timeline = grid.querySelector(".cal-timeline");
@@ -163,9 +163,10 @@ function placeTimeline(grid, kept) {
   const perMinute = timeline.querySelector(".cal-hours").offsetHeight / (24 * 60);
   const now = view.state.anchor === view.today ? centralMinutes(Date.now()) : null;
   const shown = timeline.clientHeight / perMinute;
-  const minute = now !== null && (now < 7 * 60 || now > 7 * 60 + shown - 60) ? Math.max(0, now - 120) : 7 * 60;
-  // A quarter hour of headroom keeps the first hour's label on screen.
-  timeline.scrollTop = Math.max(0, minute - 15) * perMinute;
+  // Leave room below Now for a meeting that starts there.
+  const lookBack = Math.min(135, Math.max(0, shown - 15));
+  const start = now !== null && (now < 7 * 60 || now > 7 * 60 + shown - 60) ? now - lookBack : 7 * 60 - 15;
+  timeline.scrollTop = Math.max(0, start) * perMinute;
 }
 
 function paintGrid(layout) {

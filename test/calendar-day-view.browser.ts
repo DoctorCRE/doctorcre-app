@@ -102,6 +102,64 @@ const box = (page: Page, selector: string) =>
     return { top: rect.top, left: rect.left, width: rect.width, height: rect.height };
   });
 
+test("A busy phone Day opens with Now and the starting meeting in view", async (t) => {
+  const outDir = temporaryDirectory("calendar-phone-now-", t);
+  await buildArtifact({ root, outDir, commit: "0".repeat(40) });
+  const server = await (await createQaServer({ buildRoot: join(outDir, "site") })).start();
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  for (const theme of ["light", "dark"]) {
+    await t.test(theme, async (t) => {
+      const page = await browser.newPage({
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+        reducedMotion: "reduce",
+      });
+      t.after(() => page.close());
+      await page.clock.setFixedTime(new Date(utc(20, 19, 30)));
+      await page.addInitScript((theme) => {
+        localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme }));
+        localStorage.setItem("doctorcre:today", "closed");
+      }, theme);
+      await route(page, server.origin, {
+        "/api/engine/calendar/critical-dates": dates,
+        "/api/engine/calendar/meetings": {
+          ...meetings,
+          meetings: [
+            {
+              ...meetings.meetings[0],
+              items: [meeting("Site call", 20, [19, 30], 15), meeting("Lease call", 20, [19, 45], 15)],
+            },
+          ],
+        },
+      });
+      await page.request.post(`${server.origin}/api/test/seed`, {
+        data: { namespace: `calendar-phone-now-${theme}`, reset: true },
+      });
+      await page.goto(`${app}/calendar?view=day&d=2026-10-20`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(page.locator(".cal-day > .cal-chips")).toContainText("LOI expiry");
+      await expect(page.locator(".cal-blocks button")).toHaveCount(2);
+
+      const timeline = await box(page, ".cal-timeline");
+      const now = await box(page, ".cal-now");
+      const starting = await box(page, '.cal-blocks [title*="Site call"]');
+      const bottom = timeline.top + timeline.height;
+      assert.deepEqual(
+        {
+          now: now.top >= timeline.top && now.top + now.height <= bottom,
+          meeting: starting.top >= timeline.top && starting.top < bottom,
+        },
+        { now: true, meeting: true },
+        `Timeline ${timeline.top}–${bottom}, Now at ${now.top}, starting meeting at ${starting.top}`,
+      );
+    });
+  }
+});
+
 test("Today opens a one-day timeline that fits the screen", async (t) => {
   const outDir = await temporaryDirectory("calendar-day-view-");
   t.after(() => rm(outDir, { recursive: true, force: true }));
