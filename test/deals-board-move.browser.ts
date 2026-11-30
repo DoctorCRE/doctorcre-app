@@ -6,17 +6,24 @@ import worker from "../src/worker.js";
 import { chromium } from "./browser-harness.mjs";
 
 const dealId = "00000000-0000-4000-8000-00000000d170";
-async function openBoard(t: TestContext, extraDeals: unknown[] = []) {
+async function openBoard(
+  t: TestContext,
+  extraDeals: unknown[] = [],
+  { keepVersionConstant = false }: { keepVersionConstant?: boolean } = {},
+) {
   const writes: unknown[] = [];
   let actor = "joe";
   let phase = "negotiation";
+  let holdWrite: { committed: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | null = null;
+  let holdBoard: PromiseWithResolvers<void> | null = null;
+  const dealVersion = () => (keepVersionConstant ? 7 : 7 + writes.length);
   const deal = () => ({
     id: dealId,
     name: "Example Aspen Dental Relocation",
     owner: "dell",
     phase,
     operating_state: "active",
-    seen: 7 + writes.length,
+    seen: dealVersion(),
     open_actions: [],
   });
   const env = {
@@ -31,9 +38,17 @@ async function openBoard(t: TestContext, extraDeals: unknown[] = []) {
           const { idempotency_key: _key, ...body } = await request.json();
           writes.push(body);
           if (typeof body.phase?.to === "string") phase = body.phase.to;
-          return Response.json({ deal_id: dealId, change_id: 7 + writes.length });
+          const reply = { deal_id: dealId, change_id: dealVersion() };
+          if (holdWrite) {
+            const pending = holdWrite;
+            holdWrite = null;
+            pending.committed.resolve();
+            await pending.release.promise;
+          }
+          return Response.json(reply);
         }
-        if (path === "/api/engine/deals")
+        if (path === "/api/engine/deals") {
+          if (holdBoard) await holdBoard.promise;
           return Response.json({
             schema_version: "local-deals-board.v2",
             actor,
@@ -42,13 +57,18 @@ async function openBoard(t: TestContext, extraDeals: unknown[] = []) {
             lost_deals: [],
             accounts: [],
           });
+        }
         if (path.endsWith("/prospects")) return Response.json({ count: 0, prospects: [] });
         return Response.json({ error: "not_found" }, { status: 404 });
       },
     },
   };
   const server = await startWorkerFixture({ assets: await appAssetSnapshot(), env });
-  t.after(() => server.close());
+  t.after(async () => {
+    holdWrite?.release.resolve();
+    holdBoard?.resolve();
+    await server.close();
+  });
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   t.after(async () => {
@@ -85,6 +105,30 @@ async function openBoard(t: TestContext, extraDeals: unknown[] = []) {
     card,
     question,
     writes,
+    setServerPhase(nextPhase: string) {
+      phase = nextPhase;
+    },
+    holdNextWrite() {
+      const committed = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      holdWrite = { committed, release };
+      return { committed: committed.promise, release: () => release.resolve() };
+    },
+    holdBoardReads() {
+      const gate = Promise.withResolvers<void>();
+      holdBoard = gate;
+      return () => {
+        if (holdBoard === gate) holdBoard = null;
+        gate.resolve();
+      };
+    },
+    async refreshBoard() {
+      await page.evaluate(async () => {
+        const app = "/js/pipeline.js";
+        const { state } = await import(app);
+        await state.boardSync.refreshBoard({ reason: "test-refresh" });
+      });
+    },
     async signInAs(partner: "joe" | "dell") {
       await page.evaluate(async () => {
         const sessionPath = "/js/private-session.js";
@@ -268,3 +312,70 @@ test("drop highlight stays steady across children inside a column and clears on 
     afterDragEnd: null,
   });
 });
+
+test("a delayed older phase-save reply leaves a newer visible board phase in place without stale Undo", async (t) => {
+  const { page, card, question, setServerPhase, holdNextWrite, holdBoardReads, refreshBoard } = await openBoard(t, [], {
+    keepVersionConstant: true,
+  });
+  const legal = page.locator('.kanban-column[data-column="legal"]');
+  const closing = page.locator('.kanban-column[data-column="closing"]');
+
+  await card.dragTo(legal);
+  await question.waitFor();
+  const held = holdNextWrite();
+  await question.getByRole("button", { name: "Move to Legal" }).click();
+  await held.committed;
+
+  setServerPhase("closing");
+  await refreshBoard();
+  await closing.locator(card).waitFor();
+
+  const releaseBoard = holdBoardReads();
+  t.after(releaseBoard);
+  held.release();
+  await question.waitFor({ state: "hidden" });
+
+  assert.equal(await closing.locator(card).count(), 1, "Closing remains visible after the older Legal reply arrives");
+  assert.equal(await legal.locator(card).count(), 0, "the older Legal reply does not rewind the card back to Legal");
+  const toast = page.locator(".toast").first();
+  await toast.waitFor();
+  assert.match((await toast.textContent()) ?? "", /was recorded.*newer change/);
+  assert.equal(
+    await toast.getByRole("button", { name: "Undo", exact: true }).count(),
+    0,
+    "the superseded reply offers no stale Undo button",
+  );
+});
+
+for (const duringFlightPhase of ["negotiation", "legal"] as const) {
+  test(`a board refresh showing ${duringFlightPhase} during flight still confirms the Legal move and offers Undo`, async (t) => {
+    const { page, card, question, writes, setServerPhase, holdNextWrite, refreshBoard } = await openBoard(t, [], {
+      keepVersionConstant: true,
+    });
+    const legal = page.locator('.kanban-column[data-column="legal"]');
+    const negotiation = page.locator('.kanban-column[data-column="negotiation"]');
+
+    await card.dragTo(legal);
+    await question.waitFor();
+    const held = holdNextWrite();
+    await question.getByRole("button", { name: "Move to Legal" }).click();
+    await held.committed;
+
+    setServerPhase(duringFlightPhase);
+    await refreshBoard();
+    setServerPhase("legal");
+
+    held.release();
+    await question.waitFor({ state: "hidden" });
+    await legal.locator(card).waitFor();
+
+    const undo = page.locator(".toast").getByRole("button", { name: "Undo", exact: true });
+    await undo.waitFor();
+    await undo.click();
+    await negotiation.locator(card).waitFor();
+    assert.deepEqual(writes, [
+      { seen_change_id: 7, phase: { from: "negotiation", to: "legal" } },
+      { seen_change_id: 7, phase: { from: "legal", to: "negotiation" } },
+    ]);
+  });
+}

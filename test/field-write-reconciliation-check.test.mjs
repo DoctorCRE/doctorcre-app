@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 
 import {
   performFieldWrite, unresolvedFieldWrites, fieldWriteMessage, sameFieldValue, cellKey,
-  answerSupersededByFeed, nextCellBase,
+  answerSupersededByFeed, createPhaseObserver, nextCellBase,
 } from "../js/field-write-reconciliation.mjs";
 import { readFile } from "node:fs/promises";
 
@@ -791,4 +791,128 @@ test("extra arguments ride on the first attempt, and a replay re-sends the origi
   assert.deepEqual(sent[1], sent[0], "the replay is the original request, byte for byte");
   assert.equal(sent[1].idempotency_key, key, "and under the original key");
   assert.equal(minted, 1, "no second key was minted");
+});
+
+test("phase observer supersedes delayed phase replies after a newer board phase or removal without legacy field_base", async () => {
+  const runObserved = async (mutateBoard, { target = "Legal", field = "phase" } = {}) => {
+    const phaseObserver = createPhaseObserver();
+    phaseObserver.observeBoard([{ id: "d1", phase: "Negotiation" }]);
+    let writes = {};
+    let minted = 0;
+    const gate = Promise.withResolvers();
+    const pending = performFieldWrite({
+      deal: "d1", field, value: target, base: null,
+      phaseObserver,
+      fallbackPhase: "Negotiation",
+      getState: () => writes,
+      setState: (next) => { writes = next; },
+      newKey: () => `phase-key-${++minted}`,
+      patch: async () => {
+        await gate.promise;
+        return { status: "ok", ok: true, deal_id: "d1", change_id: 7 };
+      },
+    });
+    mutateBoard(phaseObserver);
+    gate.resolve();
+    return pending;
+  };
+
+  const newerPhase = await runObserved((obs) => obs.observeBoard([{ id: "d1", phase: "Closing" }]));
+  assert.equal(newerPhase.superseded, true);
+  assert.match(newerPhase.message, /newer change to this cell/);
+
+  const removed = await runObserved((obs) => obs.observeBoard([]));
+  assert.equal(removed.superseded, true);
+
+  const bouncedBack = await runObserved((obs) => {
+    obs.observeBoard([{ id: "d1", phase: "Legal" }]);
+    obs.observeBoard([{ id: "d1", phase: "Negotiation" }]);
+  });
+  assert.equal(bouncedBack.superseded, true, "Negotiation -> Legal -> Negotiation supersedes the held Legal reply");
+
+  const multiHopToSameTarget = await runObserved((obs) => {
+    obs.observeBoard([{ id: "d1", phase: "Closing" }]);
+    obs.observeBoard([{ id: "d1", phase: "Legal" }]);
+  });
+  assert.equal(multiHopToSameTarget.superseded, true, "Negotiation -> Closing -> Legal supersedes the earlier Legal reply");
+
+  const preCommitRefresh = await runObserved((obs) => obs.observeBoard([{ id: "d1", phase: "Negotiation" }]));
+  assert.equal(preCommitRefresh.superseded, false);
+
+  const ownCommitRefreshedTwice = await runObserved((obs) => {
+    obs.observeBoard([{ id: "d1", phase: "Legal" }]);
+    obs.observeBoard([{ id: "d1", phase: "Legal" }]);
+  });
+  assert.equal(ownCommitRefreshedTwice.superseded, false);
+
+  const nonPhaseField = await runObserved((obs) => obs.observeBoard([{ id: "d1", phase: "Closing" }]), {
+    field: "owner", target: "dell",
+  });
+  assert.equal(nonPhaseField.superseded, false);
+});
+
+test("phase observer preserves start observation across retries, blocked intents, local confirms, and pre-load writes", async () => {
+  const phaseObserver = createPhaseObserver();
+  phaseObserver.observeBoard([{ id: "d1", phase: "Negotiation" }]);
+  let writes = {};
+  let minted = 0;
+  const answers = [dropped(), ok({ replayed: true, deal_id: "d1", change_id: 7 }), ok({ deal_id: "d1", change_id: 8 }), ok({ deal_id: "d1", change_id: 9 })];
+  const writePhase = (value, fallbackPhase = "Negotiation") => performFieldWrite({
+    deal: "d1", field: "phase", value, base: null,
+    phaseObserver,
+    fallbackPhase,
+    getState: () => writes,
+    setState: (next) => { writes = next; },
+    newKey: () => `retry-phase-${++minted}`,
+    patch: async () => answers.shift()(),
+  });
+
+  const lost = await writePhase("Legal");
+  assert.equal(lost.status, "unknown");
+  phaseObserver.observeBoard([{ id: "d1", phase: "Closing" }]);
+  const blocked = await writePhase("Diligence");
+  assert.equal(blocked.status, "blocked");
+  const retry = await writePhase("Legal");
+  assert.equal(retry.status, "ok");
+  assert.equal(retry.superseded, true, "retrying a lost Legal move after Closing landed is superseded");
+
+  // Sequential local moves stay unsuperseded when the earlier move's refresh returns.
+  phaseObserver.noteLocalPhase("d1", "Legal");
+  const gate = Promise.withResolvers();
+  const second = performFieldWrite({
+    deal: "d1", field: "phase", value: "Diligence", base: null,
+    phaseObserver,
+    getState: () => writes,
+    setState: (next) => { writes = next; },
+    newKey: () => `seq-phase-${++minted}`,
+    patch: async () => {
+      await gate.promise;
+      return { status: "ok", ok: true, deal_id: "d1", change_id: 9 };
+    },
+  });
+  phaseObserver.observeBoard([{ id: "d1", phase: "Legal" }]);
+  gate.resolve();
+  assert.equal((await second).superseded, false);
+
+  // Move started before initial board load: Closing supersedes; Negotiation or Legal does not.
+  for (const [loadedPhase, expected] of [["Closing", true], ["Negotiation", false], ["Legal", false]]) {
+    const preLoadObserver = createPhaseObserver();
+    let preWrites = {};
+    const preGate = Promise.withResolvers();
+    const pending = performFieldWrite({
+      deal: "d2", field: "phase", value: "Legal", base: null,
+      phaseObserver: preLoadObserver,
+      fallbackPhase: "Negotiation",
+      getState: () => preWrites,
+      setState: (next) => { preWrites = next; },
+      newKey: () => `preload-${loadedPhase}`,
+      patch: async () => {
+        await preGate.promise;
+        return { status: "ok", ok: true, deal_id: "d2", change_id: 7 };
+      },
+    });
+    preLoadObserver.observeBoard([{ id: "d2", phase: loadedPhase }]);
+    preGate.resolve();
+    assert.equal((await pending).superseded, expected, `board loading ${loadedPhase} during pre-load Legal write`);
+  }
 });

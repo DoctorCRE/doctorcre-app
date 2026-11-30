@@ -179,6 +179,79 @@ export function answerSupersededByFeed(request, baseNow, committedId = null) {
 }
 
 /**
+ * Tracks observed board phases per deal so a delayed phase-save reply cannot
+ * overwrite a newer board refresh when the backend supplies no legacy event base.
+ */
+export function createPhaseObserver() {
+  let loaded = false;
+  const observed = new Map();
+  const started = new Map();
+
+  function observeDeal(dealId, phase) {
+    const next = phase ?? null;
+    const prev = observed.get(dealId);
+    if (!prev) {
+      observed.set(dealId, { phase: next, version: loaded ? 1 : 0 });
+      return;
+    }
+    if (prev.phase !== next) {
+      observed.set(dealId, { phase: next, version: prev.version + 1 });
+    }
+  }
+
+  return {
+    observeBoard(deals) {
+      const present = new Set();
+      for (const deal of deals || []) {
+        if (!deal?.id) continue;
+        present.add(deal.id);
+        observeDeal(deal.id, deal.phase);
+      }
+      if (loaded) {
+        for (const [dealId, prev] of observed) {
+          if (!present.has(dealId) && prev.phase !== null) {
+            observed.set(dealId, { phase: null, version: prev.version + 1 });
+          }
+        }
+      }
+      loaded = true;
+    },
+
+    noteLocalPhase(dealId, phase) {
+      if (dealId) observeDeal(dealId, phase);
+    },
+
+    begin(request, fallbackPhase = null) {
+      if (!request || request.field !== 'phase' || !request.idempotency_key) return;
+      // Retries keep the phase observation from the original attempt.
+      if (started.has(request.idempotency_key)) return;
+      const current = observed.get(request.deal);
+      started.set(request.idempotency_key, loaded
+        ? { loaded: true, phase: current?.phase ?? null, version: current?.version ?? 0 }
+        : { loaded: false, phase: fallbackPhase ?? null, version: 0 });
+    },
+
+    isSuperseded(request) {
+      if (!loaded || !request || request.field !== 'phase') return false;
+      const start = request.idempotency_key ? started.get(request.idempotency_key) : null;
+      if (!start) return false;
+      const now = observed.get(request.deal) ?? { phase: null, version: 0 };
+      if (!start.loaded) {
+        return now.phase !== request.value && (start.phase === null || now.phase !== start.phase);
+      }
+      if (now.version === start.version) return false;
+      return !(now.version === start.version + 1 && now.phase === request.value);
+    },
+
+    settle(request, status) {
+      if (status !== 'unknown' && request?.idempotency_key) {
+        started.delete(request.idempotency_key);
+      }
+    },
+  };
+}
+
+/**
  * Which of two observations of one cell's base is the newer one — the base its
  * NEXT write will send.
  *
@@ -305,7 +378,10 @@ export function unresolvedFieldWrites(state, deal = null) {
  * @param {() => string} args.newKey
  * @param {(request:Object) => Promise<any>} args.patch
  */
-export async function performFieldWrite({ deal, field, value, base = null, extra = null, baseNow = null, getState, setState, newKey, patch }) {
+export async function performFieldWrite({
+  deal, field, value, base = null, extra = null, baseNow = null,
+  phaseObserver = null, fallbackPhase = null, getState, setState, newKey, patch,
+}) {
   const cell = cellKey(deal, field);
   const current = getState()?.[cell] || null;
   const result = await performCommand({
@@ -315,7 +391,10 @@ export async function performFieldWrite({ deal, field, value, base = null, extra
     // A copy, so a client that rewrites an argument on its way out — the live
     // client translates a phase name into its slug — cannot touch the request
     // this operation is defined by.
-    call: (request) => patch({ ...request }),
+    call: (request) => {
+      phaseObserver?.begin(request, fallbackPhase);
+      return patch({ ...request });
+    },
     // Read the cell's base only NOW, and only for an accepted answer: an
     // operation that was refused or never answered has no value to withhold in
     // the first place, and an open conflict is already the server saying the
@@ -323,8 +402,10 @@ export async function performFieldWrite({ deal, field, value, base = null, extra
     // evidence: without it, this operation's own event arriving on the feed
     // reads as a partner's.
     supersededBy: (request, outcome) => answerSupersededByFeed(
-      request, baseNow ? baseNow() : (base ?? null), outcome.event_id ?? null),
+      request, baseNow ? baseNow() : (base ?? null), outcome.event_id ?? null)
+      || phaseObserver?.isSuperseded(request) === true,
   });
+  if (result.started) phaseObserver?.settle(result.request, result.status);
   const outcome = {
     status: result.status, reason: result.reason, code: result.code, hint: result.hint,
     http_status: result.http_status, superseded: result.superseded,
