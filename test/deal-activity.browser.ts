@@ -748,6 +748,7 @@ test("Find in Activity opens exact authorized matches and returns to the same re
   const marker = "allowance";
   const earlier = "📌 First allowance in the old text.\n\nThe second allowance is after <example>.";
   const revised = "Current earlier text after the edit.";
+  const message = Array.from({ length: 80 }, (_, index) => `Example email line ${index + 1}.`).join("\n");
   const email = { activity_id: emailId, kind: "email", happened_at: "2025-01-06T00:00:00Z" };
   const note = { activity_id: noteId, kind: "note", happened_at: now };
   const call = { activity_id: callId, kind: "call", happened_at: now };
@@ -817,7 +818,7 @@ test("Find in Activity opens exact authorized matches and returns to the same re
         return Response.json({
           ...email,
           fields: [
-            { field: "message", text: "Latest email text.", revision: "message-revision" },
+            { field: "message", text: message, revision: "message-revision" },
             {
               field: "earlier_text",
               text: current,
@@ -844,7 +845,7 @@ test("Find in Activity opens exact authorized matches and returns to the same re
               body: `Earlier conversation message ${index}`,
               folded: null,
             })),
-            { ...email, sender_name: "Example Broker", body: "Latest email text.", folded: current },
+            { ...email, sender_name: "Example Broker", body: message, folded: current },
           ],
         });
       return Response.json({ error: "not_found" }, { status: 404 });
@@ -965,7 +966,22 @@ test("Find in Activity opens exact authorized matches and returns to the same re
         await find.getByRole("button", { name: "Back to results" }).click();
         current = revised;
         await emailHits.nth(1).click();
-        await find.getByText("This match changed since you searched.", { exact: true }).waitFor();
+        const notice = find.getByText("This match changed since you searched.", { exact: true });
+        await notice.waitFor();
+        assert.ok(
+          await notice.evaluate((element) => {
+            const dialog = element.closest("dialog");
+            const header = dialog?.querySelector("header");
+            if (!dialog || !header) return false;
+            const { top, bottom } = element.getBoundingClientRect();
+            return (
+              top >= Math.max(0, header.getBoundingClientRect().bottom) &&
+              bottom <= Math.min(innerHeight, dialog.getBoundingClientRect().bottom)
+            );
+          }),
+          "The changed-match notice stays visible below the dialog header",
+        );
+        assert.equal(await notice.evaluate((element) => element === document.activeElement), true);
         await find.getByText(revised, { exact: true }).waitFor({ state: "visible" });
         assert.equal(await find.locator("mark").count(), 0);
         await find.getByRole("button", { name: "Close Find" }).click();

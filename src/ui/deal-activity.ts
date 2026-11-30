@@ -541,8 +541,8 @@ function exactActivityHtml(
       esc(chars.slice(offset + length).join(""))
     );
   };
-  const changed = () => (focused ? "" : '<p role="status">This match changed since you searched.</p>');
-  const heading = `<h3 tabindex="-1">${findLabel[source.kind]} · ${esc(sourceTime(source.happened_at))}</h3>`;
+  const changed = () => (focused ? "" : '<p role="status" tabindex="-1">This match changed since you searched.</p>');
+  const heading = `<h3>${findLabel[source.kind]} · ${esc(sourceTime(source.happened_at))}</h3>`;
   if (source.kind !== "email") {
     const summary = textHtml(source.fields.find(({ field }) => field === "summary")?.text ?? "", true);
     return `${heading}${changed()}<p>${summary}</p>`;
@@ -554,7 +554,7 @@ function exactActivityHtml(
       const earlier = message.folded
         ? `<details${target && hit.match.field === "earlier_text" ? " open" : ""}><summary>Show earlier text</summary><p>${textHtml(message.folded, target && hit.match.field === "earlier_text")}</p></details>`
         : "";
-      return `<article class="activity-message" tabindex="-1"${target ? " data-find-current" : ""}><h4>
+      return `<article class="activity-message"><h4>
           From ${esc(message.sender_name || "an unknown sender")} · <time datetime="${esc(message.happened_at)}">${esc(sourceTime(message.happened_at))}</time>
           </h4>${target ? changed() : ""}<p>${body}</p>${earlier}</article>`;
     })
@@ -650,10 +650,9 @@ export function openActivityFind({
       },
       (html) => {
         current.innerHTML = html;
-        const match = current.querySelector<HTMLElement>("mark");
-        const item = current.querySelector<HTMLElement>("[data-find-current]") ?? current.querySelector("h3");
-        (match ?? item)?.focus({ preventScroll: true });
-        (match ?? item)?.scrollIntoView({ block: "center" });
+        const target = current.querySelector<HTMLElement>('mark, [role="status"]');
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "center" });
       },
       () => {
         current.innerHTML = '<p role="status">Couldn’t open this Activity item.</p>';
