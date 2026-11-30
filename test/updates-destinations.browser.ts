@@ -722,7 +722,7 @@ test("opening an unread update uses the saved read time and returned badge count
     }),
   });
   await page.goto(updatesPath);
-  await page.getByRole("button", { name: "Mark shown as read" }).waitFor({ timeout: 2500 });
+  await page.getByRole("button", { name: "Mark all read" }).waitFor({ timeout: 2500 });
   const opened = page.waitForEvent("popup");
   await page.getByRole("link", { name: "Open checklist item" }).click();
   assert.equal(new URL((await opened).url()).searchParams.get("deal"), deal);
@@ -737,7 +737,6 @@ test("Mark all read reuses the key after an unanswered save", async (t) => {
   const second = { ...seen, read_at: null, unseen: true };
   const shown = [unread, second];
   const readAt = "2026-11-21T12:00:00Z";
-  const updates = shown.map(({ source_id: id }) => ({ id, read_at: readAt }));
   let attempts = 0;
   const { page, sent } = await open(t, 390, "dark", {
     "GET /api/engine/updates": () => ({
@@ -745,18 +744,18 @@ test("Mark all read reuses the key after an unanswered save", async (t) => {
         ? { unread_count: 0, updates: shown.map((row) => ({ ...row, read_at: readAt })) }
         : { unread_count: 2, updates: shown },
     }),
-    "POST /api/engine/updates/read": () =>
+    "POST /api/engine/updates/read-all": () =>
       ++attempts === 1
         ? { status: 503, json: { error: "unavailable" } }
-        : { json: { ok: true, replayed: true, unread_count: 0, updates } },
+        : { json: { ok: true, replayed: true, cutoff: readAt, marked_count: 2 } },
   });
   await page.goto(updatesPath);
   await page.getByRole("button", { name: "Mark all read", exact: true }).click({ timeout: 2500 });
   await page.getByRole("button", { name: "Check outcome" }).click();
   await page.locator("#unreadLine:empty").waitFor({ state: "attached" });
-  const writes = sent.filter(({ key }) => key === "POST /api/engine/updates/read").map(({ body }) => body);
+  const writes = sent.filter(({ key }) => key === "POST /api/engine/updates/read-all").map(({ body }) => body);
   assert.equal(writes.length, 2);
-  assert.deepEqual(writes[0]?.update_ids, [unread.source_id, second.source_id]);
+  assert.deepEqual(Object.keys(writes[0] ?? {}), ["idempotency_key"]);
   assert.deepEqual(writes[1], writes[0]);
 });
 
@@ -814,7 +813,7 @@ test("a missing update reloads the feed and badge", async (t) => {
     },
   });
   await page.goto(updatesPath);
-  await page.getByRole("button", { name: "Mark all read", exact: true }).click({ timeout: 2500 });
+  await page.getByRole("button", { name: "Mark read", exact: true }).click({ timeout: 2500 });
   await page.getByRole("heading", { name: "No updates yet", exact: true }).waitFor();
   assert.equal(await page.locator("#navUnreadBadge").getAttribute("aria-label"), null);
 });
@@ -1185,3 +1184,295 @@ test("automatic refresh fills in new activity and keeps the loaded rows and Show
   assert.deepEqual(await rows.allTextContents(), [...expected, "Example Dental · added the lead"]);
   assert.equal(await more.isVisible(), false);
 });
+
+const filingActivity = "55555555-5555-4555-8555-555555555555";
+const filingUrl = `/deals?deal=${deal}&email=${filingActivity}`;
+const filingDay = "2026-11-20";
+const filingCheck = "POST /api/engine/updates/filings/17/check";
+const readAll = "POST /api/engine/updates/read-all";
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    test(`Updates scopes and exact panel return at ${width}x${height} in ${theme}`, async (t) => {
+      const feedback = Array.from({ length: 141 }, (_, n) => ({
+        ...seen,
+        source_id: `90000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+        title: `Feedback ${n}`,
+        read_at: null,
+        unseen: true,
+      }));
+      const older = { ...feedback[0], source_id: seen.source_id, title: "Older feedback" };
+      const arrived = { ...feedback[0], source_id: filingActivity, title: "Feedback after cutoff" };
+      const cutoff = "2026-11-20T17:00:00Z";
+      const attention = { ...seen, title: "Deal attention", kind_label: "Update", activity_at: "2026-11-19T15:00:00Z" };
+      let marked = false;
+      let checkedAt: string | null = null;
+      const { page, sent } = await open(
+        t,
+        width,
+        theme,
+        {
+          "GET /api/engine/updates": (request) => {
+            const query = new URL(request.url()).searchParams;
+            if (query.get("tab") === "client_portal") return { json: { available: false } };
+            if (query.get("tab") === "asks") return { json: { ...emptyFeed, next_before: null } };
+            if (query.get("tab") === "tour_feedback") {
+              if (marked) return { json: { unread_count: 1, updates: [arrived], next_before: null } };
+              return {
+                json: {
+                  unread_count: 142,
+                  updates: query.has("before") ? [...feedback.slice(100), older] : feedback.slice(0, 100),
+                  next_before: query.has("before") ? null : "older+feedback",
+                },
+              };
+            }
+            return { json: { unread_count: 1, updates: query.get("unread_only") ? [unread] : [unread, attention] } };
+          },
+          "GET /api/engine/updates/changes": (request) => {
+            const query = new URL(request.url()).searchParams;
+            if (query.get("scope") !== "partner") return { json: { changes: [], next_before: null } };
+            const row = query.has("before") ? "renamed the deal" : "moved the deal to LOI";
+            return {
+              json: {
+                changes: [{ ...change("Dell", row), id: query.has("before") ? "change:1" : "change:2" }],
+                next_before: query.has("before") ? null : "partner+history",
+              },
+            };
+          },
+          "GET /api/engine/updates/filings": () => ({
+            json: {
+              day: filingDay,
+              checked_count: checkedAt ? 1 : 0,
+              total_count: 1,
+              filings: [
+                {
+                  change_id: "17",
+                  deal_id: deal,
+                  deal_name: "Example Dental",
+                  activity_id: filingActivity,
+                  subject: "Lease exhibit",
+                  sender: "example@example.invalid",
+                  sender_name: "Example Sender",
+                  filed_at: seen.activity_at,
+                  checked_at: checkedAt,
+                  open_url: filingUrl,
+                },
+              ],
+            },
+          }),
+          [filingCheck]: (request) => {
+            assert.equal(request.headers()["x-carr-csrf"], "synthetic");
+            checkedAt = cutoff;
+            return { json: { change_id: "17", checked_at: checkedAt } };
+          },
+          [readAll]: (request) => {
+            assert.equal(request.headers()["x-carr-csrf"], "synthetic");
+            marked = true;
+            return { json: { ok: true, cutoff, marked_count: 142 } };
+          },
+          [`GET /api/engine/deals/${deal}`]: () => ({
+            json: { deal_id: deal, name: "Example Dental", phase: "LOI", owner: "Dell" },
+          }),
+          [`GET /api/engine/deals/${deal}/emails/${filingActivity}`]: () => ({
+            json: {
+              activity_id: filingActivity,
+              thread: [{ activity_id: filingActivity, body: "Exact lease exhibit.", happened_at: seen.activity_at }],
+            },
+          }),
+        },
+        true,
+        height,
+      );
+      page.setDefaultTimeout(3500);
+      await page.clock.setFixedTime(new Date("2026-11-20T18:00:00Z"));
+      await page.goto(updatesPath);
+      const list = page.locator("#feedList");
+      await list.getByRole("heading", { name: unread.title }).waitFor({ timeout: 3000 });
+      assert.equal(await list.getByRole("heading", { name: attention.title }).count(), 1);
+      assert.equal(await list.locator(".day-head").count(), 2);
+      const unreadOnly = page.getByRole("button", { name: "Unread only" });
+      await unreadOnly.click();
+      await list.getByRole("heading", { name: attention.title }).waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: "Your partner", exact: true }).click({ timeout: 3000 });
+      await page.getByText("moved the deal to LOI", { exact: true }).waitFor();
+      assert.equal(await page.locator("#unreadLine").textContent(), "");
+      await page.getByRole("button", { name: "Show more", exact: true }).click();
+      await page.getByText("renamed the deal", { exact: true }).waitFor();
+      assert.ok(sent.some(({ search }) => search === "?scope=partner&before=partner%2Bhistory"));
+      const panel = page.getByRole("dialog");
+      const partnerChange = list.getByRole("button", { name: "renamed the deal", exact: true });
+      await partnerChange.press("Enter");
+      await panel.getByText("renamed the deal", { exact: true }).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("beside-source"), "partner_change:change:1");
+      await panel.getByRole("button", { name: "Close record" }).click();
+      await panel.waitFor({ state: "hidden" });
+
+      await page.getByRole("button", { name: "Client portal", exact: true }).click();
+      await page.getByRole("heading", { name: "Client portal updates are unavailable", exact: true }).waitFor();
+      assert.equal(await page.locator("#unreadLine").textContent(), "");
+      assert.equal(await page.getByRole("button", { name: "Mark all read" }).isVisible(), false);
+
+      await page.getByRole("button", { name: "Filed by the assistant", exact: true }).click();
+      await page.getByText("0 of 1 checked", { exact: true }).waitFor();
+      const filing = list.getByRole("button", { name: "Lease exhibit", exact: true });
+      await filing.click();
+      await panel.getByText("Exact lease exhibit.", { exact: true }).waitFor();
+      assert.equal(await panel.getByRole("link", { name: "Open filing review" }).getAttribute("href"), filingUrl);
+      await panel.getByRole("button", { name: "Close record" }).click();
+      await panel.waitFor({ state: "hidden" });
+      await list.getByRole("button", { name: "Check", exact: true }).click();
+      await page.getByText("1 of 1 checked", { exact: true }).waitFor();
+      assert.ok(sent.some(({ key }) => key === filingCheck));
+
+      await page.getByRole("button", { name: /^Tour feedback/ }).click();
+      await page.getByText("142 unread", { exact: true }).first().waitFor();
+      await page.getByRole("button", { name: "Show more", exact: true }).click();
+      const row = list.getByRole("button", { name: "Older feedback", exact: true });
+      await row.scrollIntoViewIfNeeded();
+      const position = async () =>
+        page.evaluate(() => [
+          window.scrollY,
+          document.querySelector("#appMainSlot")?.scrollTop,
+          document.querySelector("#feedList")?.scrollTop,
+        ]);
+      const before = await position();
+      await row.press("Enter");
+      await panel.getByRole("heading", { name: "Example Dental" }).waitFor();
+      const url = new URL(page.url());
+      assert.equal(url.searchParams.get("beside"), `deal:${deal}`);
+      assert.equal(url.searchParams.get("beside-source"), `tour_feedback:${seen.source_id}`);
+      assert.equal(url.searchParams.get("beside-item"), `property:${property}`);
+      assert.equal(await panel.evaluate((el) => el.matches(":modal")), width === 390);
+      await panel.getByRole("button", { name: "Close record" }).click();
+      await panel.waitFor({ state: "hidden" });
+      assert.equal(await row.evaluate((el) => document.activeElement === el), true);
+      assert.deepEqual(await position(), before);
+      assert.equal(await unreadOnly.getAttribute("aria-pressed"), "true");
+      await page.getByRole("button", { name: "Mark all read", exact: true }).click();
+      await list.getByText("Feedback after cutoff", { exact: true }).waitFor();
+      assert.equal(await page.locator("#unreadLine").textContent(), "1 unread");
+      const write = sent.find(({ key }) => key === readAll);
+      assert.equal(write?.body?.tab, "tour_feedback");
+      assert.match(String(write?.body?.idempotency_key), /^[0-9a-f-]{36}$/);
+      assert.ok(
+        sent.some(({ search }) => search.includes("before=older%2Bfeedback") && search.includes("unread_only=true")),
+      );
+
+      await page.getByRole("button", { name: "Asks" }).click();
+      await page.getByRole("heading", { name: "No unread updates", exact: true }).waitFor();
+      assert.ok(sent.some(({ search }) => search.includes("tab=asks")));
+      assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    });
+  }
+}
+
+for (const action of ["reply", "make-step"] as const) {
+  test(`Updates Asks saves an exact ${action} and opens its resolution`, async (t) => {
+    const id = "66666666-6666-4666-8666-666666666666";
+    const note = "77777777-7777-4777-8777-777777777777";
+    const resultId = "88888888-8888-4888-8888-888888888888";
+    const noteUrl = `/deals?deal=${deal}&activity=${note}`;
+    const resultUrl =
+      action === "reply"
+        ? `/deals?deal=${deal}&activity=${resultId}`
+        : `/deals?deal=${deal}&focus=next-step&step=${resultId}`;
+    const target = { kind: "deal", id: deal };
+    const resolution =
+      action === "reply"
+        ? { kind: "reply", activity_id: resultId }
+        : { kind: "step", next_step_id: resultId, change_id: 51 };
+    const receipt = {
+      notice_id: id,
+      first_read_at: seen.read_at,
+      resolution,
+      destination: { target, ...resolution, open_url: resultUrl },
+    };
+    let resolved = false;
+    const card = () => ({
+      ...unread,
+      item_id: `partner_ask:${id}`,
+      source_id: id,
+      kind: "partner_ask",
+      source_type: "notification",
+      source_state: "needs_attention",
+      source_version: "0",
+      title: "Review the exhibit",
+      context_label: "Example Dental",
+      deal_id: deal,
+      base_version: "0:0:inbox",
+      disposition: "inbox",
+      section: "inbox",
+      tile: "inbox",
+      completed_at: null,
+      due_on: null,
+      hold_until: null,
+      snoozed_until: null,
+      action_id: null,
+      action_version: null,
+      waiting_version: 0,
+      waiting_on: null,
+      merged_source_ids: [id],
+      open_url: resolved ? resultUrl : noteUrl,
+      unseen: !resolved,
+      partner_ask: {
+        id,
+        author_id: unread.source_id,
+        recipient_id: seen.source_id,
+        target,
+        source: { kind: "note", activity_id: note },
+        first_read_at: resolved ? seen.read_at : null,
+        resolution: resolved ? resolution : null,
+        destination: resolved ? receipt.destination : { target, activity_id: note, open_url: noteUrl },
+      },
+    });
+    const path = `POST /api/engine/home/partner-asks/${id}/${action}`;
+    const { page, sent } = await open(t, 1440, "light", {
+      "GET /api/engine/updates": (request) => ({
+        json:
+          new URL(request.url()).searchParams.get("tab") === "asks"
+            ? { unread_count: resolved ? 0 : 1, updates: [card()], next_before: null }
+            : emptyFeed,
+      }),
+      [`GET /api/engine/home/cards/partner_ask:${id}`]: () => ({ json: card() }),
+      [path]: () => {
+        resolved = true;
+        return { json: receipt };
+      },
+    });
+    await page.goto(updatesPath);
+    await page.getByRole("button", { name: /^Asks/ }).click({ timeout: 3000 });
+    const row = page.locator("#feedList").getByRole("button", { name: "Review the exhibit", exact: true });
+    await row.press("Enter");
+    const panel = page.getByRole("dialog");
+    assert.equal(new URL(page.url()).searchParams.get("beside-item"), `activity:${note}`);
+    const replying = action === "reply";
+    await panel.getByRole("button", { name: replying ? "Reply" : "Make it my step", exact: true }).click();
+    await panel
+      .getByRole("textbox", { name: replying ? "Reply" : "Step", exact: true })
+      .fill("Review the cedar exhibit.");
+    if (!replying) await panel.getByLabel("Due date").fill("2026-12-05");
+    await panel.getByRole("button", { name: replying ? "Save reply" : "Save step" }).click();
+    const result = panel.getByRole("link", { name: replying ? "Open reply" : "Open step", exact: true });
+    await result.waitFor();
+    assert.equal(await result.getAttribute("href"), resultUrl);
+    const command = sent.find(({ key }) => key === path)?.body;
+    assert.deepEqual(command?.target, target);
+    assert.equal(command?.[replying ? "summary" : "what"], "Review the cedar exhibit.");
+    assert.equal(command?.due_on, replying ? undefined : "2026-12-05");
+    await panel.getByRole("button", { name: "Close record" }).click();
+    await panel.waitFor({ state: "hidden" });
+    assert.equal(await row.evaluate((el) => el === document.activeElement), true);
+    await row.press("Enter");
+    await result.waitFor();
+    assert.equal(
+      new URL(page.url()).searchParams.get("beside-item"),
+      `${replying ? "activity" : "next_step"}:${resultId}`,
+    );
+    assert.equal(await panel.getByRole("button", { name: "Reply", exact: true }).count(), 0);
+    assert.equal(await panel.getByRole("button", { name: "Make it my step", exact: true }).count(), 0);
+  });
+}

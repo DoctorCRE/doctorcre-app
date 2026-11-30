@@ -21,6 +21,7 @@ export const UI_ENTRIES = {
   'ui-phone-call-recovery': 'phone-call-recovery',
   'ui-doc-link-settings': 'doc-link-settings',
   'ui-sign-ins': 'sign-ins',
+  'ui-updates-side-panel': 'updates-side-panel',
   'ui-action-session-return': 'action-session-return',
   'ui-watches': 'watches/control',
   'ui-relationship-kind-filter': 'relationship-kind-filter',

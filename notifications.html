@@ -15,6 +15,7 @@
   <link rel="preload" as="style" data-font-stylesheet href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600&display=swap">
   <link rel="stylesheet" href="/css/system.css">
   <link rel="stylesheet" href="/css/notifications.css">
+  <link rel="stylesheet" href="/css/record-panel.css">
   <link rel="stylesheet" href="/css/app-shell.css">
 </head>
 <body>
@@ -30,8 +31,16 @@
   </div>
 
   <main id="main" class="shell updates-shell">
-    <h1 id="pageTitle" data-layout-slot="title">Updates <span class="title-count" id="unreadLine"></span></h1>
+    <h1 id="pageTitle" tabindex="-1" data-layout-slot="title">Updates <span class="title-count" id="unreadLine"></span></h1>
 
+    <nav class="updates-tabs" id="updatesTabs" data-layout-slot="tabs" aria-label="Updates views" hidden>
+      <button class="btn" type="button" data-updates-tab="all" aria-pressed="true">All updates</button>
+      <button class="btn" type="button" data-updates-tab="partner" aria-pressed="false">Your partner</button>
+      <button class="btn" type="button" data-updates-tab="filings" aria-pressed="false">Filed by the assistant</button>
+      <button class="btn" type="button" data-updates-tab="client_portal" aria-pressed="false">Client portal</button>
+      <button class="btn" type="button" data-updates-tab="tour_feedback" aria-pressed="false">Tour feedback<span data-scope-count></span></button>
+      <button class="btn" type="button" data-updates-tab="asks" aria-pressed="false">Asks<span data-scope-count></span></button>
+    </nav>
     <p class="sr-only" id="feedLive" aria-live="polite" role="status">Loading notifications…</p>
 
     <section class="updates-panel" data-section="feed" id="feedBlock" aria-labelledby="feedTitle">
@@ -42,9 +51,19 @@
         <button class="btn" type="button" id="unreadOnly" aria-pressed="false">Unread only</button>
         <button class="btn" type="button" id="markAllRead" hidden>Mark all read</button>
       </div>
+      <div class="panel-more" id="filingControls" hidden>
+        <label>Filing day <input type="date" id="filingDay"></label>
+        <p class="caption" id="filingCount" role="status"></p>
+        <p class="caption" id="filingStatus" role="status"></p>
+      </div>
       <p class="quiet-banner" id="quietNowBanner" data-quiet="off" hidden></p>
       <div class="state-block" id="feedState" data-state="loading"><h3 id="feedStateTitle">Loading notifications…</h3><p class="state-hint" id="feedStateHint"></p></div>
       <ul class="update-list" id="feedList"></ul>
+      <div class="panel-more">
+        <button class="btn" type="button" id="feedMore" hidden>Show more</button>
+        <button class="btn" type="button" id="reopenUpdate" hidden>Reopen last record</button>
+        <p class="caption" id="feedMoreState" role="status"></p>
+      </div>
     </section>
 
     <section class="updates-panel" data-section="activity" id="activityBlock" aria-labelledby="activityTitle" hidden>
@@ -55,6 +74,7 @@
       <ul class="update-list" id="activityList"></ul>
       <div class="panel-more"><button class="btn" type="button" id="activityMore" hidden>Show more</button><p class="caption" id="activityMoreState" role="status" aria-live="polite"></p></div>
     </section>
+    <dialog id="updateRecord"></dialog>
   </main>
 
   <div id="receiptDock" class="receipt-dock" role="group" aria-label="Command feedback"></div>
