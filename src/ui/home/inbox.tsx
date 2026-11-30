@@ -1,4 +1,5 @@
 import type { SendOutcome } from "../send-outcome.ts";
+import { repeatMark } from "../step-repeat.ts";
 import type { EmailThread } from "./email-thread.ts";
 import { cardKey, type MarkUndo, markArgs, markDropTarget, markTarget } from "./engine-marks.ts";
 import {
@@ -54,6 +55,7 @@ type BaseItem = Readonly<{
   section: "inbox" | "working" | "held" | "done" | "snoozed" | "settled";
   base_version: string;
 }>;
+export type AutomaticResolution = Readonly<{ next_step_id: string; change_id: number }>;
 export type HomeTileName = "reminders" | "inbox" | "waiting";
 export type InboxItem = BaseItem &
   Readonly<{
@@ -69,6 +71,8 @@ export type InboxItem = BaseItem &
     knowledgeReviewUrl?: string;
     checklistItemRef?: string;
     undo_completion?: true;
+    automaticResolution?: AutomaticResolution;
+    repeatMark?: string;
     home_mark_drop?: true;
     home_proposal_drop?: true;
     waiting_on?: Waiting | null;
@@ -492,9 +496,11 @@ export function parseInboxCard(
   value: Record<string, unknown>,
 ): InboxItem {
   const parsed = parseItem(item, contract.settlement, contract.completion, engine);
+  const mark = object(item) && repeatMark(item.repeat_cadence);
   const card: InboxItem = engine
     ? {
         ...parsed,
+        ...(mark && parsed.source_type === "next_action" && { repeatMark: mark }),
         ...(object(item) && text(item.card_id) && { card_id: item.card_id }),
         ...(object(item) && text(item.waiting_reason) && { waiting_reason: item.waiting_reason }),
         ...(object(item) &&

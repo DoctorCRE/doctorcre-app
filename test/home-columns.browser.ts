@@ -2024,3 +2024,82 @@ for (const [width, theme, actor] of [
     await page.getByRole("region", { name: "Inbox", exact: true }).waitFor();
   });
 }
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const)
+  for (const theme of ["light", "dark"] as const)
+    test(`Home repeat mark and automatic completion Undo at ${width}x${height} in ${theme}`, async (t) => {
+      const title = "Call the sample office";
+      const due = card(812, title, { due_on: today, repeat_cadence: "every_month" });
+      const completed = {
+        next_step_id: due.action_id,
+        what: title,
+        done_at: "2026-11-25T15:00:00Z",
+        change_id: 54,
+        changed_by_job: "sample-job",
+        deal_id: due.deal_id,
+        deal_name: "Example Dental",
+      };
+      const home = { ...dashboard, inbox: group([]), waiting: group([]) };
+      const page = await openHome(t, width, height, [], [], home, undefined, { theme });
+      page.setDefaultTimeout(5000);
+      let resolution: typeof completed | null = completed;
+      let open: unknown[] = [];
+      let heldReads = 0;
+      let openReads = 0;
+      const writes: unknown[] = [];
+      await page.route("**/api/engine/home/held-steps", (route) => {
+        heldReads++;
+        return route.fulfill({ json: { proposals: [], automatic_resolutions: resolution ? [resolution] : [] } });
+      });
+      await page.route("**/api/engine/home/inbox?view=dashboard&contract=home-inbox.v6", (route) => {
+        openReads++;
+        return route.fulfill({ json: { ...home, reminders: group([...home.reminders.items, ...open]) } });
+      });
+      const undoPath = `/api/engine/next-steps/${due.action_id}/undo-automatic-resolution`;
+      let stale = false;
+      await page.route(`**${undoPath}`, (route) => {
+        assert.equal(route.request().method(), "POST");
+        const { idempotency_key: key, ...args } = route.request().postDataJSON();
+        assert.match(key, /^[a-f0-9-]{36}$/i);
+        writes.push([new URL(route.request().url()).pathname, args]);
+        resolution = null;
+        open = stale ? [] : [due];
+        return route.fulfill(
+          stale
+            ? { status: 409, json: { error: "version_conflict", rule: "repeat_successor_changed" } }
+            : { json: { next_step_id: due.action_id, status: "open" } },
+        );
+      });
+      await page.reload();
+      const inbox = page.getByRole("region", { name: "Inbox", exact: true });
+      const review = inbox.getByRole("link", { name: title, exact: true });
+      await review.waitFor();
+      assert.equal(
+        await review.getAttribute("href"),
+        `/?card=${encodeURIComponent(`automatic_completion:${due.action_id}:54`)}`,
+      );
+      await review.click();
+      await page.getByRole("button", { name: "Undo", exact: true }).click();
+      await inbox.getByRole("link", { name: title, exact: true }).waitFor({ state: "hidden" });
+      const reminders = page.getByRole("region", { name: "Reminders", exact: true });
+      await reminders.getByText(/Every month/).waitFor();
+      await reminders.getByRole("link", { name: title, exact: true }).click();
+      await page.getByText("Repeats · Every month", { exact: true }).waitFor();
+      assert.deepEqual(writes, [[undoPath, { change_id: 54 }]]);
+      assert.ok(heldReads >= 2 && openReads >= 2);
+      assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+
+      stale = true;
+      resolution = { ...completed, change_id: 62 };
+      open = [];
+      await page.reload();
+      await review.click();
+      await page.getByRole("button", { name: "Undo", exact: true }).click();
+      await page.getByText("This completion changed. Check the latest steps.", { exact: true }).waitFor();
+      await review.waitFor({ state: "hidden" });
+      assert.deepEqual(writes.at(-1), [undoPath, { change_id: 62 }]);
+      assert.ok(heldReads >= 4 && openReads >= 4);
+    });

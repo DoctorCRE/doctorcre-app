@@ -1,5 +1,5 @@
 import { filedSendOutcomeHtml } from "./ui-deal-activity.generated.js";
-import { partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
+import { formatCalendarDate, partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
 import { scrollAtEdge } from './touch-layout.js';
 import { dealsSaveToEngine } from "./boot-mode.js";
 import { parseOpportunityTiming, timingMarkup } from './ui-lead-opportunity-timing.generated.js';
@@ -12,6 +12,7 @@ import { workCard } from './work-card.js';
 import { linkRecordNames } from './ui-record-links.generated.js';
 import { businessDay, BUSINESS_TIME_ZONE } from './business-date.js';
 import { shortDay, toDay } from './calendar-model.js';
+import { mountPartyStep, repeatMark } from "./ui-step-repeat.generated.js";
 import { stepOriginLabel } from './email-source-line.js';
 import { engagementWriterFor, engagementStorage } from './prospect-engagement.mjs';
 import { clearPrivateTextDrafts, privateSession, privateTextDraft, sessionFetch } from "./private-session.js";
@@ -621,8 +622,10 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
         <time datetime="${esc(note.occurred_at)}">${stamp(note.occurred_at)}</time>${note.author_name ? `<small> · ${esc(note.author_name)}</small>` : ""}
         <div class="original-entry">${linkRecordNames(text, detail.record_links)}</div></li>`;
     }).join("")}</ol>` : "";
+    const stepHost = $("detailBody").querySelector("[data-party-step]");
     const linkedStep = detail.focused_step;
     const stepOrigin = stepOriginLabel(linkedStep);
+    const linkedRepeat = repeatMark(linkedStep?.repeat_cadence);
     const leaseDate = toDay(detail.est_lease_event);
     const lastArchive = detail.stage_history.find(entry => entry.stage === "archived");
     const becameDeal = normalizedStage(detail) === "archived" && lastArchive?.reason === "became a deal in the old system";
@@ -635,7 +638,8 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     $("detailBody").innerHTML = `<section class="detail-summary">${detail.score == null ? "" : `<div><h3>Lead score</h3><div class="detail-score">${esc(Math.round(Number(detail.score)))}<span>/ 100</span></div></div>`}<label>Stage<select id="detailStage">${FILTER_STAGES.filter(([key]) => key !== "do_not_contact").map(([key,text]) => `<option value="${key}"${normalizedStage(detail) === key ? " selected" : ""}>${text}</option>`).join("")}</select></label></section>
       ${becameDeal ? '<p class="detail-archive-reason">Became a deal.</p>' : ""}
       <p id="leadReadOnly" hidden>${readOnlyMessage}</p>
-      ${linkedStep ? `<section class="detail-panel"><h3>${linkedStep.status === "done" ? "Completed step" : "Next step"}</h3><p id="lead-linked-step" class="original-entry" data-linked-entry tabindex="-1">${esc(linkedStep.what)}${stepOrigin ? `<small> · ${esc(stepOrigin)}</small>` : ""}</p></section>` : ""}
+      ${linkedStep ? `<section class="detail-panel"><h3>${linkedStep.status === "done" ? "Completed step" : "Next step"}</h3><p id="lead-linked-step" class="original-entry" data-linked-entry tabindex="-1">${esc(linkedStep.what)}${stepOrigin ? `<small> · ${esc(stepOrigin)}</small>` : ""}${linkedRepeat ? `<small> · ${linkedRepeat}</small>` : ""}</p></section>` : ""}
+      ${addNote ? '<section class="detail-panel" data-step-slot></section>' : ""}
       <div class="detail-actions">${claimButton(detail)}
         ${move ? `<div class="auto-move">Moved automatically: ${esc(move.reason || "stage updated")} ${shortDate(move.evidence_date || move.occurred_at, !!move.evidence_date)}${undo ? `<button data-undo="${esc(detail.id)}">Undo</button>` : ""}</div>` : ""}
         ${detail.possible_clients.map(match => `<button class="client-hint" data-link="${esc(detail.id)}" data-client-id="${esc(match.client_id)}">Link to client ${esc(match.name)}</button>`).join("")}
@@ -650,6 +654,11 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       ${addNote || noteHistory ? `<section class="detail-panel"><h3>${notes.length ? "Shared notes" : "Shared note"}</h3>${addNote ? sharedNoteForm : ""}${noteHistory}</section>` : ""}
       ${!dealsSaveToEngine(doc) && detail.prospect_client_id && detail.prospect_engagement_status === "inactive" ? `<form id="activateProspect"><p>Mark active to return this prospect to the deal board.</p><label>Reason<input name="reason" maxlength="1000" required></label><button type="submit">Mark active</button></form>` : ""}
       <div class="detail-columns"><section class="detail-panel"><h3>Captured correspondence</h3><p>Other communication may not have been captured.</p>${historySummary(detail, "correspondence")}<ol class="correspondence">${(detail.correspondence || []).map(entry => `<li><time>${stamp(entry.occurred_at)}</time>${entry.kind === "email" ? filedSendOutcomeHtml(entry.send_outcome, entry.id) : ""}<p>${esc(summary(entry.summary))}</p><details data-entry-key="${esc(entry.id)}"><summary>Details</summary><div class="original-entry">${esc(entry.detail || entry.summary)}</div></details></li>`).join("") || '<li class="empty">No captured correspondence</li>'}</ol></section><section class="detail-panel"><h3>Stage history</h3>${historySummary(detail, "stage_history")}<ol class="history">${(detail.stage_history || []).map(entry => `<li><time>${stamp(entry.occurred_at)}</time>${esc(stageLabel(entry.prior_stage))} → ${esc(stageLabel(entry.stage))}${entry.reason ? `<br><small>${esc(summary(entry.reason))}</small>` : ""}</li>`).join("") || '<li class="empty">No stage changes</li>'}</ol></section></div>`;
+    const stepSlot = $("detailBody").querySelector("[data-step-slot]");
+    if (stepSlot) {
+      if (stepHost?.dataset.partyStep === detail.party_id) stepSlot.replaceWith(stepHost);
+      else mountPartyStep(stepSlot, detail.party_id, formatCalendarDate);
+    }
     const noteForm = $("detailBody").querySelector("form.activity-note");
     if (noteForm) {
       if (sharedNote?.detailId !== detail.id || sharedNote.actor !== state.actor) {

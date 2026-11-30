@@ -1,3 +1,4 @@
+import { repeatDateMessage, repeatMark, repeatOptions, writeStep } from "./ui-step-repeat.generated.js";
 import { createSharedNote, sharedNotesOn } from './leads-workspace-app.js';
 import { boardPlaceholderHtml, dealPlaceholderHtml, dealTabsHtml, requestedDealTab, workspaceTabs } from './ui-page-placeholders.generated.js';
 import { mountDealPlan, signingCaption } from './ui-deal-plan.generated.js';
@@ -1361,10 +1362,11 @@ function reviewedDealStep(detail) {
 }
 function editableStepDate(reviewed) {
   const date = reviewed.next_date || '';
-  return reviewed.currentStep !== undefined && date < businessDay() ? '' : date;
+  return reviewed.currentStep !== undefined && !reviewed.currentStep?.repeat_cadence && date < businessDay() ? '' : date;
 }
 function updateStepChanged(draft) {
-  return draft.step.trim() !== noteText(draft.reviewed.next_step).trim() || draft.date !== editableStepDate(draft.reviewed);
+  return draft.step.trim() !== noteText(draft.reviewed.next_step).trim() || draft.date !== editableStepDate(draft.reviewed) ||
+    draft.cadence !== (draft.reviewed.currentStep?.repeat_cadence ?? '');
 }
 function syncUpdateForm() {
   const form = $('detailUpdateForm');
@@ -1376,13 +1378,22 @@ function syncUpdateForm() {
   if (requirementFieldset) requirementFieldset.disabled = !state.selfActor;
   if (!updateDraft || updateDraft.id !== state.panelDeal) {
     const reviewed = reviewedDealStep(state.panelDetail);
-    updateDraft = updateDrafts.get(state.panelDeal) || {id:state.panelDeal,text:updateTextDraft(state.panelDeal).read(), step:noteText(reviewed.next_step), date:editableStepDate(reviewed), reviewed, noteSaved:false};
+    updateDraft = updateDrafts.get(state.panelDeal) || {id:state.panelDeal,text:updateTextDraft(state.panelDeal).read(), step:noteText(reviewed.next_step), date:editableStepDate(reviewed), cadence:reviewed.currentStep?.repeat_cadence ?? '', reviewed, noteSaved:false};
     updateDrafts.set(state.panelDeal, updateDraft);
   }
   form.elements.text.value = pending ? pending.request.text : updateDraft.text;
   form.elements.text.disabled = Boolean(pending) || updateDraft.noteSaved || !state.selfActor;
   form.elements.step.value = updateDraft.step;
   form.elements.date.value = updateDraft.date;
+  const repeat = form.elements.cadence;
+  if (repeat) {
+    $('dealStepRepeatLabel').hidden = repeat.hidden = updateDraft.reviewed.currentStep?.set_from === 'call';
+    repeat.value = updateDraft.cadence;
+    repeat.disabled = Boolean(pending || pendingStep) || !state.selfActor;
+    form.elements.date.min = updateDraft.reviewed.currentStep?.repeat_cadence && updateDraft.reviewed.next_date < businessDay()
+      ? updateDraft.reviewed.next_date : businessDay();
+    $('detailNextStepEditor').querySelector('summary').textContent = updateDraft.reviewed.currentStep ? 'Edit step' : 'Add step';
+  }
   const canSaveStepOnly = updateDraft.reviewed.currentStep !== undefined;
   const changed = updateStepChanged(updateDraft);
   const overdue = !isClosedDeal(state.panelDetail.deal)
@@ -1417,13 +1428,38 @@ function readDealDetail(id, signal) {
 function validateUpdateStep(draft, form) {
   $('detailNextStepEditor').open = true;
   if (!draft.step.trim()) { $('detailUpdateStatus').textContent = 'Enter a next step'; form.elements.step.focus(); return false; }
-  if (draft.date && draft.date < (draft.reviewed.currentStep !== undefined ? businessDay() : todayIso())) {
+  if (draft.cadence && !draft.date) {
+    $('detailUpdateStatus').textContent = repeatDateMessage;
+    form.elements.date.focus(); return false;
+  }
+  const keepsRepeatDate = draft.reviewed.currentStep?.repeat_cadence && draft.date === draft.reviewed.next_date;
+  if (!keepsRepeatDate && draft.date && draft.date < (draft.reviewed.currentStep !== undefined ? businessDay() : todayIso())) {
     $('detailUpdateStatus').textContent = draft.date === draft.reviewed.next_date
       ? 'Current next date is overdue. Enter a new date today or later.'
       : 'Next date must be today or later';
     form.elements.date.focus(); return false;
   }
   return true;
+}
+function saveEngineDealStep(draft) {
+  const operationKey = nextStepKey(draft.id);
+  const pending = pendingCommand(commandState, operationKey);
+  const current = draft.reviewed.currentStep;
+  const seen = dealStepVersion(current);
+  if (seen === undefined) return { status: 'conflict', message: 'The current step could not be checked. Review it before saving.' };
+  const what = draft.step.trim();
+  const fields = { due_on: draft.date || null, repeat_cadence: draft.cadence || null };
+  const args = seen ? { id: seen.next_step_id, action: 'changes', seen_change_id: seen.change_id,
+    strict_version: true, ...fields, ...(what !== current.description && { what }) }
+    : { action: 'create', deal_id: draft.id, what, ...fields };
+  return performCommand({
+    operationKey,
+    args: pending?.request ?? args,
+    getState: () => commandState,
+    setState: next => { commandState = next; },
+    newKey: uuidv4,
+    call: writeStep,
+  });
 }
 async function saveUpdate(id) {
   const key = updateKey(id);
@@ -1465,9 +1501,13 @@ async function saveUpdate(id) {
     if (changed) {
       if (!pendingStep && !validateUpdateStep(draft, form)) return;
       draft.stepStarted = true;
-      const result = await runFollowUp(nextStepKey(id), {verb:'set-next-step', args:{deal:id,text:step,next_date:draft.date || null}, reviewed:draft.reviewed, summary:'Next step'});
+      const request = form.elements.cadence
+        ? saveEngineDealStep(draft)
+        : runFollowUp(nextStepKey(id), {verb:'set-next-step', args:{deal:id,text:step,next_date:draft.date || null}, reviewed:draft.reviewed, summary:'Next step'});
+      syncUpdateForm();
+      const result = await request;
       if (result?.status !== 'ok') {
-        draft.conflict = result?.status === 'conflict';
+        draft.conflict = result?.status === 'conflict' || ['open_step_exists', 'step_ended', 'not_found'].includes(result?.code);
         draft.message = `${draft.noteSaved ? 'Update added; next step not saved. ' : ''}${result?.hint || result?.message || 'Review the current next step and retry.'}`;
         if (state.panelDeal === id && $('detailUpdateStatus')) {
           syncUpdateForm();
@@ -1477,13 +1517,18 @@ async function saveUpdate(id) {
         }
         return;
       }
+      if (repeatUndo?.successor && draft.reviewed.currentStep?.id === repeatUndo.successor)
+        repeatUndo = undefined;
     }
+    if (actor !== state.selfActor || draftActor !== actor) return;
+    if (changed && form.elements.cadence && form.isConnected) $('detailNextStepEditor').open = false;
+    if (state.panelDeal === id) await refreshPanel({ changed });
     if (actor !== state.selfActor || draftActor !== actor) return;
     discardUpdate(id);
     if (changed) state.boardSync.requestRefresh('deal-update');
     if (state.panelDeal === id) {
-      await refreshPanel();
-      if (actor === state.selfActor && updateDraft?.id === id) {
+      syncUpdateForm();
+      if (updateDraft?.id === id) {
         updateDraft.message = draft.noteSaved ? 'Update added' : 'Next step saved.';
         syncUpdateForm();
       }
@@ -1945,20 +1990,26 @@ function stepOrigin(step) {
   return origin ? `<small>${esc(origin)}</small>` : '';
 }
 
+let repeatUndo;
 const completeStepKey = id => `complete-step:${state.selfActor}:${id}`;
 
 function openStepOwnerHtml(step, textId, canSave, today) {
   const id = esc(step.id);
   const canFinish = canSave && dealStepVersion(step);
   const saving = pendingCommand(commandState, completeStepKey(step.id))?.status === 'pending';
+  const repeat = repeatMark(step.repeat_cadence);
   return `<div class="deal-step-owner" role="group" aria-labelledby="${textId} step-owner-${id}"${stepFocusAttrs(step)}>
     ${canFinish ? `<button class="deal-step-done" type="button" data-complete-step="${id}" data-detail-focus="done-${id}" aria-label="Done" title="Mark done" aria-describedby="${textId} step-owner-${id}"${saving ? ' aria-disabled="true"' : ''}></button>` : ''}
-    <div><p id="step-owner-${id}">${esc(actorName(step.owner))} · ${dueDateHtml(calendarDay(step.due_on), today)}</p>
+    <div><p id="step-owner-${id}">${esc(actorName(step.owner))} · ${dueDateHtml(calendarDay(step.due_on), today)}${repeat ? ` · <small>${repeat}</small>` : ''}</p>
       ${stepOrigin(step)}</div>
   </div>`;
 }
 
 function openDealStepsHtml(detail, steps, today) {
+  const successor = repeatUndo?.dealId === detail.deal.id && repeatUndo.actor === state.selfActor
+    ? steps.find(step => step.id === repeatUndo.successor) : null;
+  const canUndo = successor && (repeatUndo.successorVersion === undefined || successor.change_id === repeatUndo.successorVersion);
+  const undo = canUndo ? '<button type="button" class="btn" data-undo-repeat-step data-detail-focus="undo-repeat-step">Undo</button>' : '';
   const label = isClosedDeal(detail.deal) && steps.length ? 'Open before this deal ended' : 'Open';
   const canSave = detail.next_deal_saves && Number.isSafeInteger(detail.deal.seen);
   const groups = Map.groupBy(steps, step => step.description.trim());
@@ -1971,7 +2022,7 @@ function openDealStepsHtml(detail, steps, today) {
     </li>`;
   }).join('');
   return `<h3 class="deal-steps-group">${label}</h3>
-    ${rows ? `<ul aria-label="Open steps" role="list">${rows}</ul>` : '<p>No next step set.</p>'}`;
+    ${rows ? `<ul aria-label="Open steps" role="list">${rows}</ul>` : '<p>No next step set.</p>'}${undo}`;
 }
 
 function dealNextStepsHtml(detail, today, { addStep, callReview, askDoc }) {
@@ -1990,6 +2041,7 @@ async function completeDealStep(button) {
   const version = dealStepVersion(step);
   if (!detail?.next_deal_saves || !version || button.getAttribute('aria-disabled') === 'true') return;
   const operationKey = completeStepKey(step.id);
+  const actor = state.selfActor;
   const notice = $('detailStepStatus');
   notice.textContent = 'Saving…';
   button.setAttribute('aria-disabled', 'true');
@@ -2002,18 +2054,57 @@ async function completeDealStep(button) {
     newKey: uuidv4,
     call: request => state.client.completeDealStep(request),
   });
+  if (actor !== state.selfActor) return;
   const saved = result.status === 'ok';
   const changed = ['version_conflict', 'step_ended', 'not_found'].includes(result.code);
-  if (saved) state.boardSync.requestRefresh('after-write');
+  if (saved) {
+    const receipt = result.response;
+    if (receipt.successor?.next_step_id && step.repeat_cadence)
+      repeatUndo = { dealId: detail.deal.id, actor, id: step.id,
+        base_version: receipt.change_id, successor: receipt.successor.next_step_id };
+    state.boardSync.requestRefresh('after-write');
+  }
   if (!notice.isConnected) return;
   if (saved || changed) await refreshPanel({ changed: true });
   if (!notice.isConnected) return;
+  if (saved && repeatUndo?.id === step.id && repeatUndo.dealId === state.panelDeal)
+    repeatUndo.successorVersion = state.panelDetail?.next_actions?.find(item => item.id === repeatUndo.successor)?.change_id;
   $('panelBody').querySelector(`[data-complete-step="${CSS.escape(step.id)}"]`)?.removeAttribute('aria-disabled');
   notice.textContent = saved
     ? $('detailReadStatus').textContent ? 'Step marked done. Refresh to update this deal.' : 'Step marked done.'
     : changed ? 'This step changed. Review the latest version.'
     : result.status === 'unknown' ? 'Could not confirm this step is done. Choose Done again to check.'
     : 'Could not mark this step done. Try again.';
+}
+
+async function undoRepeatStep(button) {
+  if (!repeatUndo || repeatUndo.dealId !== state.panelDeal || repeatUndo.actor !== state.selfActor || button.disabled) return;
+  const { dealId, actor, successor, id, base_version } = repeatUndo;
+  const operationKey = `undo-repeat:${actor}:${id}`;
+  button.disabled = true;
+  const result = await performCommand({
+    operationKey,
+    args: pendingCommand(commandState, operationKey)?.request ?? { id, action: 'reopen', base_version },
+    getState: () => commandState,
+    setState: next => { commandState = next; },
+    newKey: uuidv4,
+    call: writeStep,
+  });
+  const notice = $('detailStepStatus');
+  if (result.status === 'unknown') {
+    button.disabled = false;
+    button.textContent = 'Check outcome';
+    if (notice && state.panelDeal === dealId) notice.textContent = 'Could not confirm Undo. Check outcome.';
+    return;
+  }
+  if (repeatUndo?.successor === successor) repeatUndo = undefined;
+  state.boardSync.requestRefresh('after-write');
+  if (state.panelDeal !== dealId) return;
+  await refreshPanel({ fresh: true });
+  if (!notice?.isConnected) return;
+  notice.textContent = result.status === 'ok' ? 'Step reopened.' : 'This completion changed. Check the latest steps.';
+  if (result.status === 'ok')
+    $('panelBody').querySelector(`[data-complete-step="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 }
 
 const callReviewHtml = '<details id="panelCallReview"><summary>Review calls</summary><div></div></details>';
@@ -2061,7 +2152,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     </section>` : ''}
       </div>
       ${fromEngine ? dealNextStepsHtml(detail, stepToday, {
-        addStep: ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add step</summary>${dealUpdateFormHtml(true, today)}</details>` : '',
+        addStep: ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add step</summary>${dealUpdateFormHtml(true, today, true)}</details>` : '',
         callReview: engineMode ? callReviewHtml : '',
         askDoc: engineMode ? `<a class="btn btn-quiet" href="/doc-chats?deal=${encodeURIComponent(d.id)}&amp;workflow=deal_follow_up">Ask Doc for an update</a>` : '' })
       : ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add next step</summary>${dealUpdateFormHtml(true, today)}</details>` : ''}
@@ -2195,11 +2286,11 @@ function showActivityItem(key) {
   if (key) $('activityPaneTitle')?.focus();
   else fresh.querySelector(`[data-activity-open="${CSS.escape(current.querySelector('.activity-open[aria-current]')?.dataset.activityOpen ?? '')}"]`)?.focus();
 }
-function dealUpdateFormHtml(stepEditor, today) {
+function dealUpdateFormHtml(stepEditor, today, engine = false) {
   const stepFields = `<div class="deal-next-step-fields"><label for="dealUpdateStep">${stepEditor ? 'Your next step' : 'Next step'}</label><textarea id="dealUpdateStep" name="step" maxlength="10000" autocomplete="off"></textarea><label for="dealUpdateDate">Next date</label><input id="dealUpdateDate" name="date" type="date" min="${today}"><small id="detailUpdateDateHint" hidden>Current next date is overdue.</small></div>`;
   const noteField = `<label for="dealUpdate">${stepEditor ? 'Note' : 'Update'}</label><textarea id="dealUpdate" name="text" rows="2" maxlength="10000"${stepEditor ? '' : ' required'}></textarea>`;
   return `<form id="detailUpdateForm" class="deal-update-form" novalidate>
-    ${stepEditor ? `${stepFields}<details id="detailNoteEditor"><summary>Add a note</summary>${noteField}</details>`
+    ${stepEditor ? `${stepFields}${engine ? `<label id="dealStepRepeatLabel" for="dealStepRepeat">Repeat</label><select id="dealStepRepeat" name="cadence">${repeatOptions}</select>` : ''}<details id="detailNoteEditor"><summary>Add a note</summary>${noteField}</details>`
       : `${noteField}<details id="detailNextStepEditor"><summary>Change next step</summary>${stepFields}</details>`}
     <button class="btn btn-primary" type="submit">${stepEditor ? 'Save next step' : 'Add update'}</button>
     <button class="btn" type="button" data-review-update-step hidden>Review current next step</button>
@@ -2306,6 +2397,13 @@ async function readPanel(id) {
     $('tab-plan').hidden = !detail.plan;
     if (!$('panelBody').querySelector('.deal-opening-snapshot') || wasEngineDetail !== isEngineDealDetail(detail) || savesChanged) paintPanel(detail);
     else {
+      if ($('detailUpdateForm')?.elements.cadence && updateDraft && !updateDraft.sending &&
+        !updateDraft.text && !updateDraft.conflict && !updateStepChanged(updateDraft) &&
+        !pendingCommand(commandState, nextStepKey(id))) {
+        const before = updateDraft.reviewed.currentStep;
+        const after = partnerDealStep(detail, state.selfActor);
+        if (before?.id !== after?.id || before?.change_id !== after?.change_id) discardUpdate(id);
+      }
       if ($('detailOwner') && document.activeElement !== $('detailOwner')) $('detailOwner').value = detail.deal.owner || '';
       syncUpdateForm();
       $('detailReadStatus').textContent = '';
@@ -3246,6 +3344,8 @@ function wire() {
     const documentText = e.target.closest('[data-open-document-text]');
     if (documentText) return openFiledDocumentText(documentText.dataset.openDocumentText);
     if (e.target.closest('[data-undo-invoice]')) void undoInvoiceClose();
+    const undoRepeat = e.target.closest('[data-undo-repeat-step]');
+    if (undoRepeat) return undoRepeatStep(undoRepeat);
     const done = e.target.closest('[data-complete-step]');
     if (done) return completeDealStep(done);
     const dateAsk = e.target.closest('[data-date-ask]');
@@ -3265,7 +3365,9 @@ function wire() {
         if (updateDraft !== draft || draftActor !== state.selfActor) return;
         draft.reviewed = reviewedDealStep(detail);
         draft.conflict = false;
-        draft.message = `Current next step: ${noteText(draft.reviewed.next_step) || 'None'} (${formatCalendarDate(draft.reviewed.next_date) || 'no date'}). Retry to replace it.`;
+        const next = noteText(draft.reviewed.next_step) || 'None';
+        const date = formatCalendarDate(draft.reviewed.next_date) || 'no date';
+        draft.message = `Current next step is ${next} (${date}). Review your changes and save again.`;
         syncUpdateForm();
       }).catch(() => { if (updateDraft === draft) $('detailUpdateStatus').textContent = 'Could not read the current next step.'; });
     }
@@ -3330,7 +3432,7 @@ function wire() {
       requirementDrafts.set(state.panelDeal, draft);
     }
     if (['activityNote', 'overviewNote'].includes(e.target.id) && !e.target.form.dataset.sharedNote) activityNoteDraft = e.target.value;
-    if (e.target.closest('#detailUpdateForm') && updateDraft && ['text','step','date'].includes(e.target.name)) {
+    if (e.target.closest('#detailUpdateForm') && updateDraft && ['text','step','date','cadence'].includes(e.target.name)) {
       updateDraft[e.target.name] = e.target.value;
       if (e.target.name === 'text') updateTextDraft(updateDraft.id).write(updateDraft.text);
       syncUpdateForm();

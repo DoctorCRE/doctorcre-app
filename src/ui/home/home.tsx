@@ -24,6 +24,7 @@ import {
   savePartnerAsk,
   type TakeRequest,
   takeCoveredStep,
+  undoAutomaticCompletion,
 } from "./dashboard-read";
 import { DealsTile } from "./deals-tile";
 import { createDraftEdits, type DraftEdits, type PrivateReplyDraft } from "./draft-edits.ts";
@@ -551,6 +552,29 @@ function Inbox({
   }, []);
   const [failures, setFailures] = useState<ItemResult[]>([]);
   const [undo, setUndo] = useState<Undo[]>([]);
+  const automaticUndoKeys = useRef(new Map<string, string>());
+  async function undoAutomatic(item: InboxItem) {
+    if (!item.automaticResolution || inFlight.current.size) return;
+    const key = automaticUndoKeys.current.get(item.item_id) ?? crypto.randomUUID();
+    automaticUndoKeys.current.set(item.item_id, key);
+    blockSwitching(true);
+    await beginSave("review");
+    try {
+      const result = await undoAutomaticCompletion(item.automaticResolution, key);
+      automaticUndoKeys.current.delete(item.item_id);
+      setReviewing(null);
+      await query.refetch();
+      showNotice(
+        result === "open" ? "Step reopened." : "This completion changed. Check the latest steps.",
+        result === "changed",
+      );
+    } catch {
+      showNotice("Could not confirm Undo. Check outcome.", true);
+    } finally {
+      endSave("review");
+      blockSwitching(false);
+    }
+  }
   const [dropping, setDropping] = useState<{ item: InboxItem; opener: HTMLButtonElement } | null>(null);
   function saveCovers(item: InboxItem, change: Parameters<typeof coverCommand>[1]) {
     if (pending) return showNotice("Resolve or dismiss the previous request before starting another.");
@@ -1108,7 +1132,9 @@ function Inbox({
         aria-disabled={openingLocked}
         to={
           directUrl ??
-          (item.partnerAsk ? `/?card=${encodeURIComponent(item.item_id)}` : recordRoutes.card(item.item_id))
+          (item.partnerAsk || item.automaticResolution
+            ? `/?card=${encodeURIComponent(item.item_id)}`
+            : recordRoutes.card(item.item_id))
         }
         reloadDocument={Boolean(directUrl)}
         onClick={(event) => {
@@ -1166,6 +1192,7 @@ function Inbox({
             item.knowledgeReviewUrl && presentation?.why,
           ]
         : [
+            item.repeatMark,
             covered ? null : item.context_label,
             cue,
             item.covers && `Covers ${item.covers.length} reminders`,
@@ -1468,6 +1495,22 @@ function Inbox({
                   ? openedReason && <p>{openedReason}</p>
                   : presentation && (feedbackReview || isDoneStep(item)) && <p>{presentation.why}</p>}
                 {home && item.covers && <p>{coveredSummary(item.covers)}</p>}
+                {item.repeatMark && <p>{item.repeatMark}</p>}
+                {!finishedElsewhere && item.automaticResolution && (
+                  <div className="inbox-actions">
+                    <button
+                      type="button"
+                      disabled={saving.has("review") || !online}
+                      onClick={() => void undoAutomatic(item)}
+                    >
+                      {saving.has("review")
+                        ? "Saving…"
+                        : automaticUndoKeys.current.has(item.item_id)
+                          ? "Check outcome"
+                          : "Undo"}
+                    </button>
+                  </div>
+                )}
                 {isDoneStep(item) && <p>{completionLabel(item)}</p>}
                 {linkedRecord}
                 {!finishedElsewhere && tourDone && (

@@ -331,3 +331,9 @@ dialog::backdrop { background: var(--scrim); }
 
 .skip:not(:focus) { clip-path: inset(50%); }
 .skip:focus { min-width: var(--touch); min-height: var(--touch); align-content: center; }
+
+.party-step-fields { display: grid; min-width: 0; gap: var(--space-2); padding: 0; margin: var(--space-2) 0; border: 0; }
+.party-step-fields > label { display: grid; gap: var(--space-1); }
+[data-party-step] summary { min-height: var(--touch); line-height: var(--touch); cursor: pointer; }
+[data-step-summary] { overflow-wrap: anywhere; }
+[data-step-summary] small { color: var(--fg-muted); }

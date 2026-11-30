@@ -1,8 +1,9 @@
+import { mountPartyStep } from "./ui-step-repeat.generated.js";
 import { createSharedNote, sharedNoteForm, sharedNotesOn } from "./leads-workspace-app.js";
 import { privateSession } from "./private-session.js";
 import { directoryTilePlaceholderHtml } from "./ui-page-placeholders.generated.js";
 import { BUSINESS_TIME_ZONE } from './business-date.js';
-import { partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
+import { formatCalendarDate, partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
 import { mountLocalTicker } from './visibility-poll.mjs';
 import { createPageBudget } from './read-budget.mjs';
 import { compareInstants } from './change-receipts.mjs';
@@ -1354,10 +1355,18 @@ function renderRecordPanel() {
     }).join("");
   if (dom.panelBody) {
     // docs/screens/vendors.md orders the card: Relationships follows Conversations.
-    dom.panelBody.innerHTML = `${dataset === 'vendors' ? vendorContactsHtml(payload.record) + conversationsHtml(payload.record) + '<section id="cardSectionSlot"></section>' + partnershipHtml(payload.record) + (partySavesOn() && sharedNotesOn() ? `<section class="record-section"><h3>Shared note</h3>${sharedNoteForm}</section>` : "") : '<section id="cardSectionSlot"></section>'}<div class="detail-columns">${sections}</div>${dataset === "clients" ? clientNote(payload.record) : ""}${referenceDetails}${activityHtml(payload.record.id)}<p class="observed">${escapeHtml(updatedLabel(payload.source?.observed_at, BUSINESS_TIME_ZONE))}</p>`;
+    const stepHost = dom.panelBody.querySelector("[data-party-step]");
+    const stepSlot = partySavesOn() && document.documentElement.hasAttribute("data-home-today-from-engine")
+      ? '<section class="record-section" data-step-slot></section>' : "";
+    dom.panelBody.innerHTML = `${stepSlot}${dataset === 'vendors' ? vendorContactsHtml(payload.record) + conversationsHtml(payload.record) + '<section id="cardSectionSlot"></section>' + partnershipHtml(payload.record) + (partySavesOn() && sharedNotesOn() ? `<section class="record-section"><h3>Shared note</h3>${sharedNoteForm}</section>` : "") : '<section id="cardSectionSlot"></section>'}<div class="detail-columns">${sections}</div>${dataset === "clients" ? clientNote(payload.record) : ""}${referenceDetails}${activityHtml(payload.record.id)}<p class="observed">${escapeHtml(updatedLabel(payload.source?.observed_at, BUSINESS_TIME_ZONE))}</p>`;
     dom.panelBody.dataset.recordId = payload.record.id;
     dom.panelBody.querySelector("#cardSectionSlot")?.replaceWith(cardSectionHost(dataset, payload.record));
     restorePanelState();
+    const step = dom.panelBody.querySelector("[data-step-slot]");
+    if (step) {
+      if (stepHost?.dataset.partyStep === payload.record.id) step.replaceWith(stepHost);
+      else mountPartyStep(step, payload.record.id, formatCalendarDate);
+    }
     const form = dom.panelBody.querySelector("form.activity-note");
     if (form) {
       form.hidden = true;

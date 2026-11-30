@@ -778,3 +778,10 @@ body[data-card-open] .app-layout-main { padding-inline-end: calc(clamp(340px, 28
 html[data-vendor-territory-tiles] .business-shell:has(.vendor-territories:not([hidden])) .search-dock:not(:has(.field-search)) {
   display: none;
 }
+
+.party-step-fields { display: grid; min-width: 0; gap: var(--space-2); padding: 0; margin: var(--space-2) 0; border: 0; }
+.party-step-fields > label { display: grid; gap: var(--space-1); }
+[data-party-step] summary { min-height: var(--touch); line-height: var(--touch); cursor: pointer; }
+[data-step-summary] { overflow-wrap: anywhere; }
+[data-step-summary] small { color: var(--fg-muted); }
+.party-step-fields :is(input, textarea, select) { min-width: 0; min-height: var(--touch); padding: var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; }

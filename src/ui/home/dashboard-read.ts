@@ -1,4 +1,5 @@
 import {
+  type AutomaticResolution,
   askConflictStep,
   type CoveredCard,
   type CoveredStep,
@@ -65,14 +66,88 @@ export async function readDashboardGroups(signal: AbortSignal, cover?: "other") 
 }
 
 export async function readDashboard(signal: AbortSignal): Promise<DashboardSnapshot> {
-  const groups = await readDashboardGroups(signal);
+  const [groups, automatic] = await Promise.all([
+    readDashboardGroups(signal),
+    readAutomaticCompletions(signal).catch(() => []),
+  ]);
   const items = dashboardTiles.flatMap((tile) =>
     groups[tile].map((item): InboxItem => {
       const parsed = parseEngineDashboardCard(item, groups);
       return { ...parsed, dashboard_tile: tile };
     }),
   );
-  return { grouped: true, engine_marks: true, items };
+  return { grouped: true, engine_marks: true, items: [...items, ...automatic] };
+}
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+async function readAutomaticCompletions(signal: AbortSignal) {
+  const response = await request("/api/engine/home/held-steps", { signal });
+  if (!response.ok) return [];
+  const answer: unknown = await response.json();
+  if (!object(answer) || !Array.isArray(answer.automatic_resolutions)) return [];
+  const items = new Map<string, InboxItem>();
+  for (const row of answer.automatic_resolutions) {
+    if (
+      !object(row) ||
+      typeof row.next_step_id !== "string" ||
+      !uuid.test(row.next_step_id) ||
+      typeof row.deal_id !== "string" ||
+      !uuid.test(row.deal_id) ||
+      typeof row.change_id !== "number" ||
+      !Number.isSafeInteger(row.change_id) ||
+      row.change_id < 1 ||
+      typeof row.what !== "string" ||
+      !row.what.trim() ||
+      typeof row.deal_name !== "string" ||
+      typeof row.done_at !== "string" ||
+      !Number.isFinite(Date.parse(row.done_at))
+    )
+      continue;
+    const item_id = `automatic_completion:${row.next_step_id}:${row.change_id}`;
+    items.set(item_id, {
+      item_id,
+      source_id: row.next_step_id,
+      source_type: "notification",
+      source_version: String(row.change_id),
+      base_version: String(row.change_id),
+      source_state: "needs_attention",
+      title: row.what,
+      activity_at: row.done_at,
+      completed_at: row.done_at,
+      hold_until: null,
+      snoozed_until: null,
+      due_on: null,
+      unseen: false,
+      section: "inbox",
+      disposition: "inbox",
+      dashboard_tile: "inbox",
+      context_label: row.deal_name,
+      open_url: `/deals?deal=${row.deal_id}`,
+      kind_label: "Update",
+      deal_id: row.deal_id,
+      merged_source_ids: [],
+      action_id: null,
+      action_version: null,
+      engine_marks: true,
+      presentation: { why: "Completed automatically", primaryAction: "Open" },
+      automaticResolution: { next_step_id: row.next_step_id, change_id: row.change_id },
+    });
+  }
+  return [...items.values()];
+}
+
+export async function undoAutomaticCompletion(resolution: AutomaticResolution, idempotencyKey: string) {
+  const { next_step_id, change_id } = resolution;
+  const response = await request(`/api/engine/next-steps/${next_step_id}/undo-automatic-resolution`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idempotency_key: idempotencyKey, change_id }),
+  });
+  if (response.status === 409 || response.status === 404) return "changed";
+  const answer: unknown = await response.json().catch(() => null);
+  if (response.ok && object(answer) && answer.next_step_id === next_step_id && answer.status === "open") return "open";
+  throw Error("Could not confirm Undo. Check outcome.");
 }
 
 export async function readCoveredDashboard(signal: AbortSignal, itemId: string | null) {
