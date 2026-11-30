@@ -3,7 +3,9 @@ import carrVersion from "../contracts/carr-interface.v1/version.json" with { typ
 import { routeContract, routeKey, actionLinkRoute, isRetiredPage } from "../js/routes.js";
 import { appShellMarkup, navigationItems } from '../js/navigation.js';
 import { isEngineDealDetail } from '../js/local-deals-model.js';
-import { claudeCookieHeader, claudeRoute, isClaudeBrowserRequest, isConsentPage, isSameOriginRedirect } from './own-claude.ts';
+import {
+  claudeCookieHeader, claudeRoute, hasClaudeWriteProof, isClaudeBrowserRequest, isConsentPage, isSameOriginRedirect,
+} from './own-claude.ts';
 
 const APP_ROUTES = new Map(Object.entries(routeContract.routes));
 const REDIRECTS = new Map(Object.entries(routeContract.redirects || {}));
@@ -167,6 +169,15 @@ function claudeRestartPage(request, status) {
   });
 }
 
+function claudeReviewRefusalPage(request) {
+  return shellMessage(request, 400, {
+    title: 'Review update',
+    heading: 'Couldn’t open this review link',
+    action: '<p>Open the review link Claude gave you without changing it.</p>',
+    style: 'shell-refusal',
+  });
+}
+
 async function claudeFetch(request, env, route) {
   const headers = new Headers();
   for (const key of [...PARTNER_HEADERS, ...route.headers]) {
@@ -180,6 +191,21 @@ async function claudeFetch(request, env, route) {
 
 async function claudeResponse(request, env, route) {
   if (!engineSignIn(env)) return json({ error: 'not_found' }, 404);
+  if (route.methods && !route.methods.includes(request.method)) {
+    const response = json({ error: 'method_not_allowed' }, 405);
+    response.headers.set('allow', route.methods.join(', '));
+    return response;
+  }
+  const requestUrl = new URL(request.url);
+  if (route.review) {
+    if (requestUrl.search) return claudeReviewRefusalPage(request);
+    const gate = await pageGate(request, env, request);
+    if (gate.status !== 200) return gate;
+    return gatedResponse(gate, await assetResponse(request, env, '/claude-review.html'), env);
+  }
+  if (route.writeProof && !hasClaudeWriteProof(request, requestUrl)) {
+    return json({ error: 'forbidden' }, 403);
+  }
   if (isConsentPage(route, request)) return noStore(await assetResponse(request, env, '/claude-consent.html'));
   const browserRequest = isClaudeBrowserRequest(route, request);
   try {

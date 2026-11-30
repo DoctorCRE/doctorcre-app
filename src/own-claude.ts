@@ -7,8 +7,11 @@ export type ClaudeRoute = {
   readonly path: RegExp;
   readonly cookies: readonly string[];
   readonly headers: readonly string[];
+  readonly methods?: readonly string[];
   readonly browser?: boolean;
   readonly consent?: boolean;
+  readonly review?: boolean;
+  readonly writeProof?: boolean;
 };
 
 const browserCookies = [SESSION_COOKIE, BINDING_COOKIE] as const;
@@ -17,6 +20,15 @@ const ROUTES: readonly ClaudeRoute[] = [
   { path: /^\/auth\/oauth2\/authorize$/, cookies: browserCookies, headers: [], browser: true },
   { path: /^\/claude\/resume\/[^/]+$/, cookies: browserCookies, headers: [], browser: true },
   { path: /^\/claude\/consent\/[^/]+$/, cookies: browserCookies, headers: [], consent: true },
+  { path: /^\/claude\/review\/[^/]+$/, cookies: [SESSION_COOKIE], headers: [], methods: ["GET", "HEAD"], review: true },
+  { path: /^\/api\/engine\/claude\/review\/[^/]+$/, cookies: [SESSION_COOKIE], headers: [], methods: ["GET"] },
+  {
+    path: /^\/api\/engine\/claude\/decision$/,
+    cookies: [SESSION_COOKIE],
+    headers: [],
+    methods: ["POST"],
+    writeProof: true,
+  },
   { path: /^\/auth\/oauth2\/(?:token|revoke)$/, cookies: [], headers: ["authorization"] },
   { path: /^\/auth\/claude-connections(?:\/[^/]+\/revoke)?$/, cookies: [SESSION_COOKIE], headers: [] },
 ];
@@ -55,4 +67,12 @@ export function isSameOriginRedirect(response: Response, requestUrl: URL): boole
   if (!location) return false;
   const target = URL.parse(location, requestUrl.origin);
   return Boolean(target && target.origin === requestUrl.origin);
+}
+
+export function hasClaudeWriteProof(request: Request, requestUrl: URL): boolean {
+  return (
+    request.headers.get("origin") === requestUrl.origin &&
+    request.headers.get("sec-fetch-site") === "same-origin" &&
+    Boolean(request.headers.get("x-carr-csrf")?.trim())
+  );
 }
