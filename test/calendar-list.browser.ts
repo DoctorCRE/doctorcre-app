@@ -356,7 +356,7 @@ test("Calendar List and move Undo", async (t) => {
     await expect(page.getByRole("dialog", { name: "Record unavailable" })).toBeVisible();
   });
 
-  await t.test("a delayed Month move refreshes both views and keeps List filters through reload", async (t) => {
+  await t.test("a delayed Month move refreshes both views and keeps List filters when switching views", async (t) => {
     const { page, writes } = await newPage(t);
     const release = Promise.withResolvers<void>();
     await page.route(`${app}${movePath}`, async (route) => {
@@ -367,27 +367,37 @@ test("Calendar List and move Undo", async (t) => {
     const row = page.getByRole("button", { name: /^Call the example lead/ });
     const byDeal = page.getByRole("button", { name: "By deal" });
     const dell = page.getByRole("button", { name: "Dell", exact: true });
+    const month = page.getByRole("button", { name: "Month", exact: true });
     const chip = page.getByRole("button", { name: /Move the example step/ });
-    let listUrl: string;
+    const filters = () => {
+      const params = new URL(page.url()).searchParams;
+      return [params.get("view"), params.get("group"), params.get("owner")];
+    };
+    const expectFilteredList = async (date: string) => {
+      assert.deepEqual(filters(), ["list", "deal", "dell"]);
+      await expect(byDeal).toHaveAttribute("aria-pressed", "true");
+      await expect(dell).toHaveAttribute("aria-pressed", "true");
+      await expect(page.locator("#calList h3")).toHaveText(["Example renewal", "Other records"]);
+      await expect(row).toContainText(date);
+    };
+
+    await list(page);
+    await byDeal.click();
+    await dell.click();
+    await expectFilteredList("Thu, Oct 22, 2026");
+    const listUrl = page.url();
+    await month.click();
+    assert.deepEqual(filters(), ["month", null, null]);
     try {
       await Promise.all([page.waitForRequest(`${app}${movePath}`), chip.dragTo(target)]);
       await list(page);
-      await byDeal.click();
-      await dell.click();
-      await expect(row).toContainText("Thu, Oct 22, 2026");
-      listUrl = page.url();
+      await expectFilteredList("Thu, Oct 22, 2026");
     } finally {
       release.resolve();
     }
-    await expect(row).toContainText("Fri, Oct 23, 2026");
-    const filters = () =>
-      page.evaluate(() => {
-        const params = new URLSearchParams(location.search);
-        return [params.get("view"), params.get("group"), params.get("owner")];
-      });
-    await expect(page).toHaveURL(listUrl);
-    assert.deepEqual(await filters(), ["list", "deal", "dell"]);
-    await page.getByRole("button", { name: "Month", exact: true }).click();
+    await expectFilteredList("Fri, Oct 23, 2026");
+    await month.click();
+    assert.deepEqual(filters(), ["month", null, null]);
     await expect(chip).toHaveAttribute("data-day", "2026-10-23", { timeout: 5000 });
     await Promise.all([
       page.waitForResponse(`${app}${movePath}`),
@@ -400,13 +410,14 @@ test("Calendar List and move Undo", async (t) => {
       seen_change_id: 1,
     });
     await expect(page.getByText("Moved next step to Sat, Oct 24, 2026.", { exact: true })).toBeVisible();
+    await list(page);
+    await expectFilteredList("Sat, Oct 24, 2026");
+    await page.goBack();
+    await expect(chip).toHaveAttribute("data-day", "2026-10-24");
     await page.goBack();
     await expect(page).toHaveURL(listUrl);
     await page.reload();
-    await expect(byDeal).toHaveAttribute("aria-pressed", "true");
-    await expect(dell).toHaveAttribute("aria-pressed", "true");
-    await expect(row).toContainText("Sat, Oct 24, 2026");
-    assert.deepEqual(await filters(), ["list", "deal", "dell"]);
+    await expectFilteredList("Sat, Oct 24, 2026");
   });
 
   await t.test("only Undo sends the flag with the version returned by the move", async (t) => {

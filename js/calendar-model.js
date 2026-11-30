@@ -151,9 +151,16 @@ export function settleOpenDay(state) {
   return state.day && state.day !== UNDATED && !shown ? { ...state, day: null } : state;
 }
 
-export function calendarHref(state) {
+export function calendarHref(state, listSearch = "") {
   const params = new URLSearchParams({ view: state.view, d: state.anchor });
   if (state.day) params.set("day", state.day);
+  if (state.view === "list") {
+    const filters = new URLSearchParams(listSearch);
+    for (const name of ["group", "owner"]) {
+      const value = filters.get(name);
+      if (value !== null) params.set(name, value);
+    }
+  }
   return `/calendar?${params}`;
 }
 

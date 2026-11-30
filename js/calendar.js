@@ -25,6 +25,7 @@ const view = {
   today: localToday(),
   /** `state.day` is the open day and the only thing that opens the sheet. */
   state: null,
+  listSearch: "",
   painted: null,
   focusEntry: null,
   /** The day holding the grid's tab stop while no day is open. */
@@ -717,8 +718,9 @@ function wireStepActions(sheet) {
 function go(target, { push = true } = {}) {
   const before = view.state;
   const next = settleOpenDay(target);
+  if (before?.view === "list") view.listSearch = location.search;
   view.state = next;
-  const href = calendarHref(next);
+  const href = calendarHref(next, view.listSearch);
   if (`${location.pathname}${location.search}` !== href) {
     if (push) history.pushState({ calendar: true }, "", href);
     else history.replaceState({ calendar: true }, "", href);
