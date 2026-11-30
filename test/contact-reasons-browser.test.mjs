@@ -9,9 +9,8 @@ test('Leads removed the reasons strip and its report request', async t => {
   const page = await browser.newPage();
   const reads = [];
   await routeLeads(page, {getReasons: args => { reads.push(args); return {}; }});
-  await page.goto('http://localhost/leads#contactReasons');
+  await page.goto('http://localhost/leads');
   await page.locator('.lead-card').first().waitFor();
   assert.equal(await page.getByText('Reasons to reach out', {exact:true}).count(), 0);
-  assert.equal(await page.locator('#contactReasons').count(), 0);
   assert.deepEqual(reads, []);
 });

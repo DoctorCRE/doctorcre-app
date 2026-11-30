@@ -14,9 +14,6 @@ const cities = [
   ["Destin", "FL"],
   ["Daphne", "AL"],
 ];
-const reasons = JSON.parse(
-  await readFile(new URL("./fixtures/reasons-evidence-window/recordings.json", import.meta.url), "utf8"),
-);
 const { reachability } = JSON.parse(
   await readFile(new URL("./fixtures/lead-reachability/producer.json", import.meta.url), "utf8"),
 ).cases.reachable;
@@ -296,12 +293,6 @@ test("Leads keeps a usable stacked layout at 390x844", async (t) => {
     layout.controls.every((control) => control.left >= 0 && control.right <= 390 && control.height >= 44),
     detail,
   );
-  await page.locator("#reasonsStrip summary").click();
-  assert.equal(
-    await page.locator("#reasonsStrip").evaluate((node) => node.hasAttribute("open")),
-    true,
-    "Reasons to reach out opens from its strip",
-  );
 });
 
 test("Leads asks for leads without waiting for the identity check", async (t) => {
@@ -366,22 +357,6 @@ test("Leads names the stages off to the right and scrolls one lane per click", a
   await page.keyboard.press("Enter");
   await back.waitFor({ state: "hidden" });
   assert.equal(await ahead.evaluate((node) => node === document.activeElement), true, "focus stays on the cue");
-});
-
-test("Leads counts the reasons it shows and drops the count on sign-out", async (t) => {
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await routeLeads(page, {
-    getBoard: fullBoard,
-    getReasons: () => ({ ...reasons, cards: [...reasons.cards, { ...reasons.cards[0], id: "not-a-reason" }] }),
-  });
-  await page.goto("http://localhost/leads");
-  const count = page.locator("#reasonsCount");
-  await page.waitForFunction(() => document.getElementById("reasonsCount")?.textContent !== "");
-  assert.equal(await count.textContent(), `(${reasons.cards.length})`, "a reason the page refuses is not counted");
-  await page.evaluate(() => dispatchEvent(new Event("doctorcre-session-invalidated")));
-  assert.equal(await count.textContent(), "", "no count stays behind after sign-out");
 });
 
 for (const width of [1024, 1280, 1440])
@@ -482,8 +457,7 @@ test("Leads stage actions are quiet and markets answer the pointer", async (t) =
     .locator(".stage-head")
     .first()
     .evaluate((node) => getComputedStyle(node).borderBottomColor);
-  for (const selector of ["#reasonsStrip", "#leadTerritory"])
-    assert.equal((await style(page, selector)).borderTopColor, stageLine, `${selector} uses the faint divider`);
+  assert.equal((await style(page, "#leadTerritory")).borderTopColor, stageLine, "territory uses the faint divider");
 });
 
 test("Leads filters sit in no box on a phone", async (t) => {
