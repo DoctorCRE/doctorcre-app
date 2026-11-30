@@ -20,7 +20,7 @@ import { engagementWriterFor } from './prospect-engagement.mjs';
 import { showToast } from './toast.js';
 import { submitOnEnter } from './ui-keyboard-input.generated.js';
 import { foldEmailBody } from './ui-email-fold.generated.js';
-import { renderDealActivity, renderLatestActivity, showActivityFilter } from './ui-deal-activity.generated.js';
+import { filedSendOutcomeHtml, renderDealActivity, renderLatestActivity, showActivityFilter } from './ui-deal-activity.generated.js';
 import { dealInvoiceHtml, dealPeopleHtml } from './ui-deal-overview-side.generated.js';
 import { renderDealVendors } from './deal-vendors.js';
 import { openEngineClientWebsite, renderClientPortalLink } from './client-portal-link.js';
@@ -2146,9 +2146,12 @@ function activityThreadHtml(thread) {
   if (thread === 'failed') return '<p role="status">The conversation couldn\'t be loaded.</p><button class="btn" type="button" data-activity-retry>Retry</button>';
   if (!thread.length) return '<p>This email\'s text isn\'t in your mailbox.</p>';
   const earlier = thread.some(message => message.earlier.length);
-  return `${thread.map(message => `<article class="activity-message"><p class="deal-suggestion-from">From ${esc(message.sender)} · <time datetime="${esc(message.occurredAt)}">${esc(message.sent)}</time></p>${
-    message.paragraphs.map(text => `<p>${esc(text)}</p>`).join('')}${
-    message.earlier.length ? `<div class="activity-earlier"${activityFullEmails ? '' : ' hidden'}>${message.earlier.map(text => `<p>${esc(text)}</p>`).join('')}</div>` : ''}</article>`).join('')}${
+  return `${thread.map(message => {
+    const mark = filedSendOutcomeHtml(message.sendOutcome, message.id);
+    return `<article class="activity-message"><p class="deal-suggestion-from">From ${esc(message.sender)} · <time datetime="${esc(message.occurredAt)}">${esc(message.sent)}</time>${mark ? ` ${mark}` : ''}</p>${
+      message.paragraphs.map(text => `<p>${esc(text)}</p>`).join('')}${
+      message.earlier.length ? `<div class="activity-earlier"${activityFullEmails ? '' : ' hidden'}>${message.earlier.map(text => `<p>${esc(text)}</p>`).join('')}</div>` : ''}</article>`;
+  }).join('')}${
     earlier ? `<button class="btn btn-quiet" type="button" data-activity-full aria-expanded="${activityFullEmails}">${activityFullEmails ? 'Hide the full emails' : 'Show the full emails'}</button>` : ''}`;
 }
 async function loadActivityThread(detail) {

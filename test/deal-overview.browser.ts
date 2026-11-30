@@ -80,7 +80,7 @@ async function openDeal(
   planned: { id: string; planned_on: string }[] = [],
   dates = fourDates(),
   extra: { thread?: Record<string, unknown>[]; [fact: string]: unknown } = {},
-  engineSignIn = false,
+  { engineSignIn = false, theme }: { engineSignIn?: boolean; theme?: "light" | "dark" } = {},
 ) {
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
@@ -94,6 +94,11 @@ async function openDeal(
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height } });
+  if (theme) {
+    await page.addInitScript((choice) => {
+      localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme: choice }));
+    }, theme);
+  }
   await page.clock.setFixedTime(new Date("2026-11-25T17:00:00Z"));
   const writes: [string, unknown][] = [];
   const { thread = [], ...facts } = extra;
@@ -203,7 +208,7 @@ const box = async (locator: Locator) => {
 };
 
 test("Next steps opens Ask Doc for this deal's follow-up", async (t) => {
-  const { page, writes } = await openDeal(t, 1280, 720, [], fourDates(), {}, true);
+  const { page, writes } = await openDeal(t, 1280, 720, [], fourDates(), {}, { engineSignIn: true });
   const action = page.getByRole("region", { name: "Next steps" }).getByRole("link", { name: "Ask Doc for an update" });
   await action.waitFor({ timeout: 5000 });
   const url = new URL((await action.getAttribute("href")) ?? "", page.url());
@@ -432,6 +437,66 @@ for (const [width, height] of laptops)
     const event = await box(email);
     assert.ok(event.height <= 64 && event.height >= 34, `a two-line activity row is 34 to 64px, not ${event.height}`);
   });
+
+for (const [width, height] of [
+  [390, 844],
+  [1440, 900],
+] as const)
+  for (const theme of ["light", "dark"] as const)
+    test(`Deal Activity marks the exact outgoing message at ${width}x${height} in ${theme}`, async (t) => {
+      const neighbor = {
+        activity_id: "00000000-0000-4000-8000-00000000e010",
+        sender_name: "Example Broker",
+        happened_at: "2026-11-24T15:00:00Z",
+        body: "Can we tour the larger suite?",
+        folded: null,
+      };
+      const outgoingId = "00000000-0000-4000-8000-00000000e011";
+      const outgoing = {
+        activity_id: outgoingId,
+        sender_name: "Joe",
+        happened_at: "2026-11-24T15:30:00Z",
+        body: "The tour is confirmed.",
+        folded: null,
+        send_outcome: {
+          outcome: "confirmed_sent",
+          draft_id: "00000000-0000-4000-8000-00000000e012",
+          version: 3,
+          attempt_id: "00000000-0000-4000-8000-00000000e013",
+          email_activity_id: outgoingId,
+          failure_reason: null,
+          retry_eligible: false,
+        },
+      };
+      const correspondence = [
+        { ...neighbor, kind: "email", subject: "Suite tour request" },
+        { ...outgoing, kind: "email", subject: "Suite tour reply", direction: "outbound" },
+      ];
+      const { page } = await openDeal(t, width, height, [], fourDates(), { correspondence }, { theme });
+      assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+      for (const { activity_id } of correspondence) {
+        await page.route(`**/api/engine/deals/${dealId}/emails/${activity_id}`, (route) =>
+          route.fulfill({ json: { thread: [neighbor, outgoing] } }),
+        );
+      }
+      await page.getByRole("tab", { name: "Activity" }).click();
+      const activity = page.getByRole("tabpanel", { name: "Activity" });
+      for (const { subject } of correspondence) {
+        await activity.getByRole("button", { name: new RegExp(`^${subject}`) }).click();
+        const pane = activity.getByRole("region", { name: subject });
+        await pane.getByText(outgoing.body, { exact: true }).waitFor();
+        const messages = pane.getByRole("article");
+        const confirmed = messages.filter({ hasText: outgoing.body });
+        const unmarked = messages.filter({ hasText: neighbor.body });
+        const mark = confirmed.getByText("Confirmed sent", { exact: true });
+        assert.equal(await messages.count(), 2);
+        assert.equal(await mark.count(), 1, "the outgoing message has exactly one confirmation mark");
+        assert.ok(await mark.isVisible());
+        assert.match(await confirmed.ariaSnapshot(), /text: Confirmed sent/);
+        assert.equal(await unmarked.getByText(/^(Confirmed sent|Pending|Failed)$/).count(), 0);
+        await pane.getByRole("button", { name: /^(Close|Back)$/ }).click();
+      }
+    });
 
 const noteAt = (n: number) => ({
   id: `00000000-0000-4000-8000-0000000e10${String(n).padStart(2, "0")}`,
