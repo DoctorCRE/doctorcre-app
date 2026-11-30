@@ -217,6 +217,26 @@ for (const width of [390, 1440]) {
     await name.waitFor();
     assert.equal(await isFocused(name), true);
   });
+
+  test(`Cmd+K New deal preserves the open Add deal draft at ${width}px`, async (t) => {
+    const page = await open(t, "/deals", { width, before: useMacShortcuts });
+    await page.getByRole("button", { name: "Add deal", exact: true }).first().click();
+    const editor = page.getByRole("dialog", { name: "Add deal" });
+    const name = editor.getByRole("textbox", { name: "Deal name" });
+    const draft = "Draft Deal for Example Practice";
+    await name.fill(draft);
+
+    await page.keyboard.press("Meta+k");
+    const search = switcher(page);
+    const jump = search.getByRole("combobox", { name: "Jump to" });
+    await jump.fill("new deal");
+    await jump.press("Enter");
+
+    await search.waitFor({ state: "detached" });
+    await editor.waitFor();
+    assert.equal(await name.inputValue(), draft);
+    assert.equal(await isFocused(name), true);
+  });
 }
 
 test("Cmd+K New deal closes the modal Vendor card at 390px", async (t) => {

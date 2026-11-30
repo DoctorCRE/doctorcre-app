@@ -327,6 +327,12 @@ export function mountQuickAdd(trigger: HTMLButtonElement, host: Host) {
       if (show(opener)) event.preventDefault();
     },
     newDeal(opener: HTMLElement) {
+      const editor = root.querySelector<HTMLDialogElement>("dialog#addDealDialog[open]");
+      if (editor) {
+        if (!editor.contains(root.activeElement))
+          (editor.querySelector<HTMLElement>("[autofocus]:enabled") ?? editor).focus();
+        return;
+      }
       for (const dialog of Array.from(root.querySelectorAll(blockingDialog)).reverse()) {
         if (dialog instanceof HTMLElement && dialog.matches(":popover-open")) dialog.hidePopover();
         else if (dialog instanceof HTMLDialogElement) dialog.requestClose();
