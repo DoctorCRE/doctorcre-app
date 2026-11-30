@@ -1338,6 +1338,8 @@ const planContact = {
 const planKey = "00000000-0000-4000-8000-000000000025";
 const dateUndoKey = "00000000-0000-4000-8000-000000000026";
 const contactUndoKey = "00000000-0000-4000-8000-000000000027";
+const noticeUndoKey = "00000000-0000-4000-8000-000000000028";
+const expirationUndoKey = "00000000-0000-4000-8000-000000000029";
 const planLines = [
   {
     kind: "new_deal",
@@ -1362,6 +1364,18 @@ const planLines = [
     line_id: "rent",
     target: { line_id: "new-site" },
     fields: { kind: "rent_start", due_on: "2026-12-18", source: "Example notes" },
+  },
+  {
+    kind: "critical_date",
+    line_id: "notice",
+    target: { line_id: "new-site" },
+    fields: { kind: "option_notice", due_on: "2027-01-14", source: "Example notes" },
+  },
+  {
+    kind: "critical_date",
+    line_id: "expiration",
+    target: { line_id: "new-site" },
+    fields: { kind: "lease_end", due_on: "2027-01-28", source: "Example notes" },
   },
 ];
 
@@ -1389,6 +1403,12 @@ async function savePlanFixture(
       ? { line_id: "inspection", status: "failed", error: "target_changed" }
       : planReceipt("inspection", "critical_date", "00000000-0000-4000-8000-000000000024", dateUndoKey),
     { line_id: "rent", status: partial ? "blocked" : "skipped" },
+    partial
+      ? { line_id: "notice", status: "blocked" }
+      : planReceipt("notice", "critical_date", "00000000-0000-4000-8000-000000000030", noticeUndoKey),
+    partial
+      ? { line_id: "expiration", status: "blocked" }
+      : planReceipt("expiration", "critical_date", "00000000-0000-4000-8000-000000000031", expirationUndoKey),
   ];
   function result() {
     return {
@@ -1462,7 +1482,7 @@ for (const [width, height] of [
       ).toHaveAttribute("href", planContact.href);
       await expect(editor.getByRole("link", { name: planContact.label })).toHaveAttribute("href", planContact.href);
       const lines = editor.getByRole("listitem");
-      await expect(lines).toHaveCount(4);
+      await expect(lines).toHaveCount(6);
       await expect(lines.nth(0).getByRole("checkbox", { name: "New deal" })).toBeChecked();
       await expect(lines.nth(1).getByRole("checkbox", { name: "Link client contact" })).toBeChecked();
       await expect(lines.nth(2).getByLabel("Date", { exact: true })).toHaveValue("2026-12-04");
@@ -1478,12 +1498,14 @@ for (const [width, height] of [
       await expect(editor.getByLabel("Reason").locator("option:checked")).toHaveText("Start-up");
       await editor.getByLabel("Reason").selectOption({ label: "Not set" });
       await expect(lines.nth(1)).toContainText("Example Dental West");
+      await lines.nth(2).getByLabel("Date type").selectOption({ label: "LOI expiry" });
       await lines.nth(2).getByLabel("Date", { exact: true }).fill("2026-12-07");
       await lines.nth(3).getByRole("checkbox", { name: "Critical date" }).uncheck();
       await editor.getByRole("button", { name: "Approve selected changes" }).click();
 
-      const receipts = page.getByRole("list", { name: "Save results" }).getByRole("listitem");
-      await expect(receipts).toHaveCount(4);
+      const results = page.getByRole("list", { name: "Save results" });
+      const receipts = results.getByRole("listitem");
+      await expect(receipts).toHaveCount(6);
       assert.equal(writes.length, 1);
       const key = writes[0]?.idempotency_key;
       assert.match(key ?? "", /^[0-9a-f-]{36}$/);
@@ -1495,13 +1517,35 @@ for (const [width, height] of [
             lines: [
               { line_id: "new-site", edits: { name: "Example Dental West", owner: "dell", reason: null } },
               { line_id: "contact" },
-              { line_id: "inspection", edits: { due_on: "2026-12-07" } },
+              { line_id: "inspection", edits: { kind: "loi_expiry", due_on: "2026-12-07" } },
+              { line_id: "notice" },
+              { line_id: "expiration" },
             ],
           },
         },
       ]);
-      for (const [index, text] of ["Deal saved", "Client contact linked", "Critical date saved"].entries()) {
-        await expect(receipts.nth(index)).toContainText(text);
+      const undoContact = results.getByRole("button", { name: "Undo Sample Contact", exact: true });
+
+      async function expectSavedDates(inspection: string) {
+        for (const [index, label] of [
+          [2, inspection],
+          [4, "Option notice on Jan 14, 2027"],
+          [5, "Lease expiration on Jan 28, 2027"],
+        ] as const) {
+          const receipt = receipts.nth(index);
+          await expect(receipt).toContainText(`Critical date saved · ${label}`);
+          await expect(receipt.getByRole("button", { name: `Undo ${label}`, exact: true })).toBeVisible();
+          await expect(results.getByRole("button", { name: `Undo ${label}`, exact: true })).toHaveCount(1);
+        }
+        assert.ok(await results.evaluate((list) => list.scrollWidth <= list.clientWidth));
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      }
+
+      await expectSavedDates("LOI expiry on Dec 7, 2026");
+      await expect(receipts.nth(0)).toContainText("Deal saved · Example Dental West");
+      await expect(receipts.nth(1)).toContainText("Client contact linked · Sample Contact");
+      await expect(undoContact).toBeVisible();
+      for (const index of [0, 1, 2, 4, 5]) {
         await expect(receipts.nth(index).getByRole("link", { name: "Open deal" })).toHaveAttribute(
           "href",
           planDealHref,
@@ -1510,23 +1554,48 @@ for (const [width, height] of [
       await expect(receipts.nth(0).getByRole("button", { name: "Undo" })).toHaveCount(0);
       await expect(receipts.nth(3)).toContainText("Skipped");
       await expect(editor).toHaveCount(0);
+
+      await page.reload();
+      await expectSavedDates("Due diligence on Dec 4, 2026");
+      await expect(receipts.nth(0)).toContainText("Deal saved · Example Dental East");
       if (width !== 390 || theme !== "light") return;
 
-      await receipts.nth(1).getByRole("button", { name: "Undo", exact: true }).click();
-      await expect(receipts.nth(1)).toContainText("Contact link undone");
-      await receipts.nth(2).getByRole("button", { name: "Undo", exact: true }).click();
-      await expect(receipts.nth(2)).toContainText("Critical date undone");
+      await undoContact.click();
+      await expect(receipts.nth(1)).toContainText("Contact link undone · Sample Contact");
+      const undoNotice = results.getByRole("button", { name: "Undo Option notice on Jan 14, 2027", exact: true });
+      await undoNotice.focus();
+      await page.keyboard.press("Enter");
+      await expect(receipts.nth(4)).toContainText("Critical date undone · Option notice on Jan 14, 2027");
       assert.deepEqual(undos, [
         { path: `${confirmationPath}/contact/undo`, body: { idempotency_key: contactUndoKey } },
-        { path: `${confirmationPath}/inspection/undo`, body: { idempotency_key: dateUndoKey } },
+        { path: `${confirmationPath}/notice/undo`, body: { idempotency_key: noticeUndoKey } },
       ]);
       await page.reload();
-      await expect(receipts.nth(1)).toContainText("Contact link undone");
-      await expect(receipts.nth(2)).toContainText("Critical date undone");
-      await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
+      await expect(receipts.nth(1)).toContainText("Contact link undone · Sample Contact");
+      await expect(receipts.nth(4)).toContainText("Critical date undone · Option notice on Jan 14, 2027");
+      await expect(undoContact).toHaveCount(0);
+      await expect(undoNotice).toHaveCount(0);
+      await expect(results.getByRole("button", { name: /^Undo / })).toHaveCount(2);
     });
   }
 }
+
+test("Doc save plan identifies otherwise identical saved dates by their change number", async (t) => {
+  const { page } = await savePlanFixture(t, { width: 390, height: 844, theme: "light" });
+  const editor = page.getByRole("form", { name: "Proposed changes" });
+  const lines = editor.getByRole("listitem");
+  await lines.nth(2).getByLabel("Date type").selectOption({ label: "Option notice" });
+  await lines.nth(2).getByLabel("Date", { exact: true }).fill("2027-01-14");
+  await lines.nth(3).getByRole("checkbox").uncheck();
+  await editor.getByRole("button", { name: "Approve selected changes" }).click();
+
+  const results = page.getByRole("list", { name: "Save results" });
+  for (const change of [3, 5]) {
+    const label = `Option notice on Jan 14, 2027 (change ${change})`;
+    await expect(results.getByRole("listitem").nth(change - 1)).toContainText(`Critical date saved · ${label}`);
+    await expect(results.getByRole("button", { name: `Undo ${label}`, exact: true })).toBeVisible();
+  }
+});
 
 test("Doc save plan retries the same approval and shows exactly what ran and what failed", async (t) => {
   const { page, writes, undos } = await savePlanFixture(t, { width: 390, height: 844, theme: "dark", partial: true });
@@ -1537,7 +1606,7 @@ test("Doc save plan retries the same approval and shows exactly what ran and wha
   await page.getByRole("button", { name: "Retry", exact: true }).click();
 
   const receipts = page.getByRole("list", { name: "Save results" }).getByRole("listitem");
-  await expect(receipts).toHaveCount(4);
+  await expect(receipts).toHaveCount(6);
   assert.equal(writes.length, 2);
   assert.deepEqual(writes[1], writes[0]);
   await expect(receipts.nth(0)).toContainText("Deal saved");
@@ -1545,7 +1614,7 @@ test("Doc save plan retries the same approval and shows exactly what ran and wha
   await expect(receipts.nth(2)).toContainText("The record has changed.");
   await expect(receipts.nth(3)).toContainText("Didn’t run");
   await expect(receipts.nth(2)).not.toContainText("target_changed");
-  await receipts.nth(1).getByRole("button", { name: "Undo", exact: true }).click();
+  await receipts.nth(1).getByRole("button", { name: "Undo Sample Contact", exact: true }).click();
   await expect(receipts.nth(1)).toContainText("The deal has changed. Open the deal to review it.");
   await expect(receipts.nth(1).getByRole("link", { name: "Open deal" })).toHaveAttribute("href", planDealHref);
   await expect(receipts.nth(1)).toContainText("Client contact linked");

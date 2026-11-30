@@ -73,6 +73,7 @@ const planLineId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 const planLineIdField = z.object({ line_id: planLineId });
 const planTarget = z.union([z.strictObject(planLineIdField.shape), source.extend({ ref: dealRef })]);
 const planLineKind = z.enum(["new_deal", "client_contact", "critical_date"]);
+const planDueOn = z.iso.date();
 const dateKind = z.enum([
   "loi_expiry",
   "option_notice",
@@ -109,7 +110,7 @@ const savePlan = z.object({
           target: planTarget,
           fields: z.object({
             kind: dateKind,
-            due_on: z.iso.date(),
+            due_on: planDueOn,
             source: z.string(),
             note: z.string().nullish(),
           }),
@@ -225,9 +226,9 @@ const sendResponse = z.object({ conversation_id: z.guid(), turn: chatTurn });
 
 type Conversation = z.infer<typeof conversation>;
 type PickerRecord = z.infer<typeof pickerRecord>;
-type Turn = z.infer<typeof chatTurn>;
+type Turn = Omit<z.infer<typeof chatTurn>, "confirmation"> & { confirmation: Confirmation | null };
 type Proposal = z.infer<typeof proposal>;
-type Confirmation = z.infer<typeof confirmation>;
+type Confirmation = z.infer<typeof confirmation> & { planEdits?: ReturnType<typeof planSelection> };
 type ProposalDraft = z.infer<typeof proposalDraft>;
 type DraftField = "doc-question" | "doc-proposal";
 type Ask = Pick<Turn, "question" | "idempotency_key"> & {
@@ -817,9 +818,7 @@ function preferenceSummary(suggestion: z.infer<typeof preferenceProposal>) {
 
 function SavedProposal({ result, suggestion, turnId }: { result: Confirmation; suggestion: Proposal; turnId: string }) {
   if (suggestion.kind === "save_plan")
-    return result.kind === suggestion.kind ? (
-      <SavedPlan turnId={turnId} plan={suggestion} lines={result.lines} />
-    ) : null;
+    return result.kind === suggestion.kind ? <SavedPlan turnId={turnId} plan={suggestion} receipt={result} /> : null;
   if (result.kind !== suggestion.kind) return null;
   if (suggestion.kind === "preference")
     return (
@@ -1139,7 +1138,31 @@ const planSavedLabels = {
   critical_date: "Critical date saved",
 };
 
-function AppliedPlanLine({ turnId, line }: { turnId: string; line: Extract<SavedPlanLine, { status: "applied" }> }) {
+const planDateFormat = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
+
+function savedPlanIdentity(proposed: PlanLine, edits: PlanDraft["lines"][number]["edits"]) {
+  switch (proposed.kind) {
+    case "new_deal":
+      return edits?.name ?? proposed.fields.name;
+    case "client_contact":
+      return proposed.contact.label;
+    case "critical_date": {
+      const kind = dateKind.safeParse(edits?.kind).data ?? proposed.fields.kind;
+      const date = planDueOn.safeParse(edits?.due_on).data ?? proposed.fields.due_on;
+      return `${planDateKinds[kind]} on ${planDateFormat.format(new Date(date))}`;
+    }
+  }
+}
+
+function AppliedPlanLine({
+  turnId,
+  line,
+  identity,
+}: {
+  turnId: string;
+  line: Extract<SavedPlanLine, { status: "applied" }>;
+  identity: string;
+}) {
   const [state, setState] = useState<"saved" | "undoing" | "undone" | "changed" | "retry">("saved");
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -1147,6 +1170,7 @@ function AppliedPlanLine({ turnId, line }: { turnId: string; line: Extract<Saved
   const { line_id, result, undo } = line;
   const href = recordHref(result.href);
   const undone = line.undone || state === "undone";
+  const undoLabel = state === "undoing" ? "Undoing…" : state === "retry" ? "Retry Undo" : "Undo";
   async function revert() {
     if (!undo || request.current) return;
     const controller = new AbortController();
@@ -1179,6 +1203,8 @@ function AppliedPlanLine({ turnId, line }: { turnId: string; line: Extract<Saved
               ? "Contact link undone"
               : "Critical date undone"
             : planSavedLabels[result.kind]}
+          {" · "}
+          {identity}
           {href && (
             <>
               {" "}
@@ -1187,8 +1213,14 @@ function AppliedPlanLine({ turnId, line }: { turnId: string; line: Extract<Saved
           )}
         </span>
         {undo && result.kind !== "new_deal" && !undone && state !== "changed" && (
-          <button className="btn" type="button" onClick={() => void revert()} disabled={state === "undoing"}>
-            {state === "undoing" ? "Undoing…" : state === "retry" ? "Retry Undo" : "Undo"}
+          <button
+            className="btn"
+            type="button"
+            aria-label={`${undoLabel} ${identity}`}
+            onClick={() => void revert()}
+            disabled={state === "undoing"}
+          >
+            {undoLabel}
           </button>
         )}
       </p>
@@ -1210,18 +1242,39 @@ function planFailure(error: string) {
   }
 }
 
-function SavedPlan({ turnId, plan, lines }: { turnId: string; plan: SavePlan; lines: SavedPlanLine[] }) {
-  const byId = new Map(lines.map((line) => [line.line_id, line]));
+function SavedPlan({
+  turnId,
+  plan,
+  receipt,
+}: {
+  turnId: string;
+  plan: SavePlan;
+  receipt: Extract<Confirmation, { kind: "save_plan" }>;
+}) {
+  const byId = new Map(receipt.lines.map((line) => [line.line_id, line]));
+  const editsById = new Map(receipt.planEdits?.map((line) => [line.line_id, line.edits]));
+  const rows = plan.lines.map((proposed) => ({
+    proposed,
+    line: byId.get(proposed.line_id),
+    identity: savedPlanIdentity(proposed, editsById.get(proposed.line_id)),
+  }));
   return (
     <div className="doc-chat__proposal">
       <ol className="doc-chat__plan-lines" aria-label="Save results">
-        {plan.lines.map((proposed) => {
-          const line = byId.get(proposed.line_id);
+        {rows.map((row, index) => {
+          const { proposed, line, identity } = row;
           if (!line) return null;
+          const repeated = rows.some(
+            (other) => other !== row && other.line?.status === "applied" && other.identity === identity,
+          );
           return (
             <li key={line.line_id}>
               {line.status === "applied" ? (
-                <AppliedPlanLine turnId={turnId} line={line} />
+                <AppliedPlanLine
+                  turnId={turnId}
+                  line={line}
+                  identity={repeated ? `${identity} (change ${index + 1})` : identity}
+                />
               ) : (
                 <p>
                   {proposed.kind === "critical_date"
@@ -1300,7 +1353,7 @@ function ProposalEditor({
       if (result.kind !== kind || (result.kind === "reply_revision" && result.id !== target?.ref.id))
         throw Error("Invalid Doc confirmation");
       storage.write("");
-      onSaved(result);
+      onSaved(result.kind === "save_plan" && selected ? { ...result, planEdits: selected } : result);
       const href = "href" in result ? recordHref(result.href) : null;
       // A kept saved draft stays on the chat so the partner reads that Doc's wording was not used.
       if ((result.kind === "reply_draft" || result.kind === "reply_revision") && href && !keptSavedDraft(result))
