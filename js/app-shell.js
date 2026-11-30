@@ -1,4 +1,4 @@
-import { activeDialog, createQuickAddButton, mountQuickAdd, quickAddDeals, routeQuickAdd, takeQuickAdd } from './ui-quick-add.generated.js';
+import { activeDialog, createQuickAddButton, mountQuickAdd, quickAddDeals, quickAddParty, routeQuickAdd, stepUnavailable, takeQuickAdd } from './ui-quick-add.generated.js';
 import { isTextEntry } from './ui-keyboard-input.generated.js';
 import { mountKeyboardShortcuts } from './ui-keyboard-shortcuts.generated.js';
 import { createMcpRequests } from './mcp-requests.mjs';
@@ -10,33 +10,63 @@ import { dealsSaveToEngine, resolveDealroomBoot } from "./boot-mode.js";
 import { mountAutoRefresh } from "./auto-refresh.mjs";
 import { mountNavigation } from "./navigation.js";
 import { mountNewVersionNotice } from "./ui-new-version.generated.js";
-import { pageDocContext } from "./doc-context.js";
 
 function mountShellQuickAdd(root, pathname) {
   const plus = createQuickAddButton(root);
   plus.setAttribute('aria-keyshortcuts', 'N');
   const detailClose = root.getElementById(pathname === '/vendors' ? 'recordClose' : 'closeDetail');
   if (detailClose) detailClose.before(createQuickAddButton(root));
+  let partyClient;
+  const activeParty = () => quickAddParty.forms?.activeRecord();
+  function openPartyEditor(kind, target, opener) {
+    const { id: party_id, actor } = target;
+    if (!actor || kind === 'critical-date') return false;
+    const path = kind === 'step' ? '/api/engine/next-steps' : '/api/engine/activities';
+    const receipt = kind === 'step' ? 'next_step_id' : 'activity_id';
+    let draft;
+    return picker.editParty(kind, target, opener, async text => {
+      const current = activeParty();
+      if (current?.id !== party_id || current.actor !== actor || current.kind !== target.kind || privateSession()?.revoked)
+        return 'refused';
+      if (partyClient?.actor !== actor) {
+        const client = import('./live-client.js').then(({ createLiveClient }) => createLiveClient({ selfActor: actor }));
+        partyClient = { actor, client };
+      }
+      const client = await partyClient.client;
+      let args;
+      if (text !== undefined) {
+        draft = text;
+        args = kind === 'step' ? { party_id, what: text, owner: actor } : { kind: 'note', about: [{ party_id }], summary: text };
+      }
+      const result = await client.savePartnerRecord(path, `quick-add:${kind}:${party_id}`, receipt, args);
+      if (!result.ok) {
+        if (result.pending) return 'pending';
+        return result.problem?.error === 'open_step_exists' ? 'open-step' : 'refused';
+      }
+      if (activeParty()?.id === party_id) quickAddParty.forms.refresh();
+      return (result.sent.what ?? result.sent.summary) === draft ? 'saved' : 'previous';
+    });
+  }
   const picker = mountQuickAdd(plus, {
     disabledReason(kind) {
+      const party = activeParty();
+      if (party && (kind === 'step' || kind === 'note')) {
+        return party.disabledReason ?? null;
+      }
       if (quickAddDeals.forms) return quickAddDeals.forms.disabledReason(kind);
       const saves = dealsSaveToEngine(root);
+      if (kind === 'step' && !saves) return stepUnavailable;
       if (kind === 'prospect' && (!saves || !root.documentElement.hasAttribute('data-deals-from-engine')))
         return 'Prospect creation is unavailable.';
       if (kind === 'critical-date' && !saves) return 'Critical date saves are unavailable.';
       return null;
     },
     activeRecord() {
-      const deal = quickAddDeals.forms?.activeRecord();
-      if (deal) return deal;
-      const selected = pageDocContext?.snapshot().selected;
-      if (selected?.kind === 'lead' || selected?.kind === 'vendors')
-        return { id: selected.id, kind: selected.kind === 'lead' ? 'lead' : 'vendor', label: '' };
-      return null;
+      return activeParty() ?? quickAddDeals.forms?.activeRecord() ?? null;
     },
     canTarget(kind, target) {
-      return target.kind === 'deal' && (quickAddDeals.forms?.canAdd(kind, target.id) ??
-        (kind !== 'critical-date' || target.criticalDates === true));
+      if (target.kind !== 'deal') return kind !== 'critical-date' && Boolean(target.actor);
+      return quickAddDeals.forms?.canAdd(kind, target.id) ?? (kind === 'note' || target.engineSaves === true);
     },
     async targets() {
       if (quickAddDeals.forms) return quickAddDeals.forms.targets();
@@ -47,13 +77,17 @@ function mountShellQuickAdd(root, pathname) {
       if (!Array.isArray(board?.deals)) throw new Error('Deals are unavailable');
       return board.deals.map(row => ({
         kind: 'deal', id: row.id, label: dealName(row.name),
-        criticalDates: board.next_deal_saves === true && Number.isSafeInteger(row.seen),
+        engineSaves: board.next_deal_saves === true && Number.isSafeInteger(row.seen),
       }));
     },
-    openForm(request) {
-      if ('target' in request && request.target.kind !== 'deal') return false;
+    openForm(request, opener) {
+      if ('target' in request && request.target.kind !== 'deal') {
+        return openPartyEditor(request.kind, request.target, opener);
+      }
       const action = 'target' in request ? { kind: request.kind, deal: request.target.id } : request;
-      return quickAddDeals.forms?.openForm(action) || routeQuickAdd(action);
+      const forms = quickAddDeals.forms;
+      if (forms && 'target' in request) return forms.openForm(action);
+      return forms?.openForm(action) || routeQuickAdd(action);
     },
   });
   const win = root.defaultView;
@@ -62,6 +96,7 @@ function mountShellQuickAdd(root, pathname) {
   win.addEventListener('pagehide', picker.dismiss);
   win.addEventListener('doctorcre-session-invalidated', () => {
     takeQuickAdd(null);
+    partyClient = undefined;
     for (const trigger of root.querySelectorAll('[data-quick-add-trigger]')) trigger.disabled = true;
     picker.dispose();
   }, { once: true });

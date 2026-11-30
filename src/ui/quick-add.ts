@@ -3,14 +3,22 @@ import { blocksShortcut } from "./keyboard-input.ts";
 type CreateKind = "prospect" | "deal";
 type RecordKind = "step" | "note" | "critical-date";
 type AddKind = CreateKind | RecordKind;
-type Target = { kind: "deal" | "lead" | "vendor"; id: string; label: string; criticalDates?: boolean };
+type PartyAction = "step" | "note";
+type PartyTarget = {
+  kind: "lead" | "vendor";
+  id: string;
+  label: string;
+  actor?: "joe" | "dell";
+  disabledReason?: string;
+};
+type Target = PartyTarget | { kind: "deal"; id: string; label: string; engineSaves?: boolean };
 type AddRequest = { kind: CreateKind } | { kind: RecordKind; target: Target };
 type Host = {
   disabledReason(kind: AddKind): string | null;
   activeRecord(): Target | null;
   canTarget(kind: RecordKind, target: Target): boolean;
   targets(kind: RecordKind): readonly Target[] | Promise<readonly Target[]>;
-  openForm(request: AddRequest): boolean;
+  openForm(request: AddRequest, opener: HTMLElement): boolean;
 };
 
 type DealAction = { kind: CreateKind } | { kind: RecordKind; deal: string };
@@ -23,6 +31,11 @@ type DealForms = {
 };
 
 export const quickAddDeals: { forms?: DealForms } = {};
+export const quickAddParty: {
+  forms?: { activeRecord(): PartyTarget | null; refresh(): void };
+} = {};
+
+export const stepUnavailable = "This Deals view requires an update to save a step.";
 
 const pendingKey = "doctorcre.quick-switcher.open-add-deal";
 
@@ -112,6 +125,19 @@ export function mountQuickAdd(trigger: HTMLButtonElement, host: Host) {
     opener.focus({ preventScroll: true });
   };
 
+  const showDialog = (dialog: HTMLDialogElement, opener: HTMLElement) => {
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      dismiss();
+    });
+    dialog.addEventListener("close", () => {
+      if (active?.dialog === dialog) dismiss();
+    });
+    active = { dialog, opener };
+    root.body.append(dialog);
+    dialog.showModal();
+  };
+
   const show = (opener: HTMLElement, message?: string) => {
     const dialogInUse = activeDialog(root);
     if (active || (dialogInUse && !dialogInUse.contains(opener))) return false;
@@ -129,13 +155,6 @@ export function mountQuickAdd(trigger: HTMLButtonElement, host: Host) {
       status.textContent = message;
       heading.after(status);
     }
-    dialog.addEventListener("cancel", (event) => {
-      event.preventDefault();
-      dismiss();
-    });
-    dialog.addEventListener("close", () => {
-      if (active?.dialog === dialog) dismiss();
-    });
     const complete = (request: AddRequest) => {
       if (host.disabledReason(request.kind)) {
         showChoices();
@@ -204,15 +223,78 @@ export function mountQuickAdd(trigger: HTMLButtonElement, host: Host) {
       }
       content.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
     }
-    active = { dialog, opener };
-    root.body.append(dialog);
-    dialog.showModal();
+    showDialog(dialog, opener);
     showChoices();
     return true;
   };
 
   const openForm = (request: AddRequest, opener: HTMLElement) => {
-    if (!host.openForm(request)) show(opener, "Could not open the form. Try again.");
+    if (!host.openForm(request, opener)) show(opener, "Could not open the form. Try again.");
+  };
+
+  const editParty = (
+    kind: PartyAction,
+    target: PartyTarget,
+    opener: HTMLElement,
+    save: (text?: string) => Promise<"saved" | "refused" | "pending" | "previous" | "open-step">,
+  ) => {
+    if (active) return false;
+    const name = kind === "step" ? "Step" : "Note";
+    const dialog = root.createElement("dialog");
+    dialog.className = "quick-add";
+    dialog.setAttribute("aria-label", `Add ${kind}`);
+    const heading = root.createElement("h2");
+    heading.textContent = `Add ${kind}`;
+    const record = root.createElement("p");
+    record.textContent = target.label;
+    const form = root.createElement("form");
+    const label = root.createElement("label");
+    label.textContent = name;
+    const field = root.createElement("textarea");
+    field.rows = 3;
+    field.maxLength = 10000;
+    field.required = true;
+    label.append(field);
+    const submit = root.createElement("button");
+    submit.type = "submit";
+    submit.textContent = `Save ${kind}`;
+    const close = makeButton("Cancel", dismiss);
+    const status = root.createElement("p");
+    status.setAttribute("role", "status");
+    form.append(label, submit, status, close);
+    dialog.append(heading, record, form);
+    let pending = false;
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const text = field.value.trim();
+      if (submit.disabled || (!pending && !text)) return;
+      field.readOnly = submit.disabled = true;
+      status.textContent = "Saving…";
+      const result = await save(pending ? undefined : text).catch((): "refused" => "refused");
+      if (!dialog.open) return;
+      pending = result === "pending";
+      status.textContent = {
+        saved: `${name} saved.`,
+        previous: `Earlier save confirmed. Save your ${kind} when ready.`,
+        "open-step": "You already have an open step for this record. Finish it before adding another.",
+        pending: "The save could not be confirmed. Check outcome to retry the same request.",
+        refused: `Could not save this ${kind}. Check that the record is still open and try again.`,
+      }[result];
+      if (result === "saved") {
+        field.disabled = true;
+        submit.hidden = true;
+        close.textContent = "Done";
+        close.focus();
+      } else {
+        submit.disabled = false;
+        field.readOnly = pending;
+        submit.textContent = pending ? "Check outcome" : `Save ${kind}`;
+        (pending ? submit : field).focus();
+      }
+    });
+    showDialog(dialog, opener);
+    field.focus();
+    return true;
   };
 
   const click = (event: MouseEvent) => {
@@ -241,6 +323,7 @@ export function mountQuickAdd(trigger: HTMLButtonElement, host: Host) {
       if (host.disabledReason("deal")) show(opener);
       else if (!activeDialog(root)) openForm({ kind: "deal" }, opener);
     },
+    editParty,
     dismiss,
     dispose() {
       root.removeEventListener("click", click);

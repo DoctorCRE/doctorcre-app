@@ -15,7 +15,10 @@ test.after(async () => {
 
 type Open = { width?: number; theme?: "light" | "dark"; before?: (page: Page) => Promise<void> };
 async function open(t: TestContext, path: string, { width = 1280, theme = "light", before }: Open = {}): Promise<Page> {
-  const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
+  const page = await browser.newPage({
+    viewport: { width, height: width === 390 ? 844 : 900 },
+    reducedMotion: "reduce",
+  });
   t.after(() => page.close());
   await before?.(page);
   await page.addInitScript((theme) => {
@@ -747,57 +750,121 @@ test("N leaves an existing editor and shortcut dialog in control", async (t) => 
   assert.equal(await help.isVisible(), true);
 });
 
-for (const width of [390, 1440]) {
-  test(`a Lead detail offers an eligible Deal Note target at ${width}px`, async (t) => {
-    const page = await open(t, "/leads?mode=live", { width });
-    await page.locator(".lead-card .lead-open").first().click();
-    const lead = page.locator("#leadDetail[open]");
-    const plus = lead.getByRole("button", { name: "Quick add" });
-    const picker = page.getByRole("dialog", { name: "Add a record" });
-    await plus.focus();
-    await page.keyboard.press("n");
-    assert.equal(await picker.count(), 0);
-    await plus.click();
-    await picker.getByRole("button", { name: "Note" }).click();
-    await picker.getByText("Choose a record", { exact: true }).waitFor();
-    const target = picker.locator("[aria-live] button").first();
-    await target.waitFor();
-    const dealName = await target.textContent();
-    await page.keyboard.press("Escape");
-    await picker.waitFor({ state: "detached" });
-    assert.equal(await isFocused(plus), true);
-    await plus.click();
-    await picker.getByRole("button", { name: "Note" }).click();
-    await picker
-      .getByRole("button", { name: dealName ?? "", exact: true })
-      .first()
-      .click();
-    await page
-      .getByRole("heading", { name: dealName ?? "", exact: true })
-      .first()
-      .waitFor();
-    await page.locator("#overviewNote:focus, #dealUpdate:focus").waitFor();
-  });
+const leadDrawerId = "30000000-0000-0000-0000-000000000001";
+const leadPartyId = "30000000-0000-0000-0000-000000001000";
+const vendorDrawerId = "00000000-0000-4000-8000-000000000001";
+const vendorPartyId = "00000000-0000-4000-8000-000000000501";
+const savedId = "00000000-0000-4000-8000-000000000601";
 
-  test(`a Vendor detail offers an eligible Deal Step target at ${width}px`, async (t) => {
-    const page = await open(t, "/vendors?all=true", { width });
-    await page.locator(".record-row").first().click();
-    const panel = page.locator("#recordPanel");
-    await panel.waitFor();
-    const plus =
-      width === 390
-        ? panel.getByRole("button", { name: "Quick add" })
-        : page.getByRole("button", { name: "Quick add" });
-    const picker = page.getByRole("dialog", { name: "Add a record" });
-    await plus.click();
-    await picker.getByRole("button", { name: "Step" }).click();
-    await picker.getByText("Choose a record", { exact: true }).waitFor();
-    await picker.locator("[aria-live] button").first().waitFor();
-    await page.keyboard.press("Escape");
-    await picker.waitFor({ state: "detached" });
-    assert.equal(await isFocused(plus), true);
-    assert.equal(await panel.isVisible(), true);
-  });
+for (const width of [390, 1440]) {
+  for (const theme of ["light", "dark"] as const) {
+    for (const kind of ["Lead", "Vendor"] as const) {
+      for (const entry of ["direct link", "list drawer"]) {
+        test(`Quick add saves Step and Note for the open ${kind} from a ${entry} at ${width}px in ${theme}`, async (t) => {
+          const lead = kind === "Lead";
+          const path = lead ? "/leads?mode=live" : "/vendors?mode=live&all=true";
+          const record = lead ? `&lead=${leadDrawerId}` : `&record=${vendorDrawerId}`;
+          const checkNote = lead && entry === "direct link" && width === 1440 && theme === "light";
+          const writes: unknown[] = [];
+          const noteKeys: string[] = [];
+          const page = await open(t, path + (entry === "direct link" ? record : ""), {
+            width,
+            theme,
+            before: async (page) => {
+              await page.route("**/api/engine/next-steps", async (route) => {
+                const { party_id, what, owner, idempotency_key } = route.request().postDataJSON();
+                assert.ok(idempotency_key);
+                assert.equal(route.request().method(), "POST");
+                assert.equal(await route.request().headerValue("x-carr-csrf"), "synthetic-qa-joe");
+                writes.push({ party_id, what, owner });
+                await route.fulfill({ status: 201, json: { next_step_id: savedId } });
+              });
+              await page.route("**/api/engine/activities", async (route) => {
+                const { about, kind, summary, idempotency_key } = route.request().postDataJSON();
+                assert.ok(idempotency_key);
+                assert.equal(route.request().method(), "POST");
+                assert.equal(await route.request().headerValue("x-carr-csrf"), "synthetic-qa-joe");
+                noteKeys.push(idempotency_key);
+                if (checkNote && noteKeys.length === 1) {
+                  await route.fulfill({ status: 502, json: { error: "carr_unavailable" } });
+                  return;
+                }
+                writes.push({ about, kind, summary });
+                await route.fulfill({ status: 201, json: { activity_id: savedId } });
+              });
+              if (lead) return;
+              await page.route("**/vendors?mode=live**", async (route) => {
+                const response = await route.fetch();
+                const html = await response.text();
+                await route.fulfill({
+                  response,
+                  body: html.replace("<html", "<html data-clients-vendors-from-engine"),
+                });
+              });
+              await page.route(`**/api/v1/business/vendors/${vendorDrawerId}**`, async (route) => {
+                const response = await route.fetch();
+                const body = await response.json();
+                if (body.record) body.record.party_id = vendorPartyId;
+                await route.fulfill({ response, json: body });
+              });
+            },
+          });
+          page.setDefaultTimeout(5000);
+          const detail = page.locator(lead ? "#leadDetail[open]" : "#recordPanel");
+          if (entry === "list drawer") {
+            const row = lead
+              ? page.locator(`[data-lead-id="${leadDrawerId}"] .lead-open`)
+              : page.locator(`.record-row[data-record-id="${vendorDrawerId}"]`);
+            await row.click();
+          }
+          await detail.getByRole("heading", { name: lead ? "Contact" : "Conversations", exact: true }).waitFor();
+          const plus = (lead || width === 390 ? detail : page).getByRole("button", { name: "Quick add" });
+          const title = (await detail.locator(lead ? "#detailTitle" : "#recordTitle").textContent())?.trim() ?? "";
+          assert.ok(title);
+          for (const action of ["Step", "Note"]) {
+            await plus.click();
+            const picker = page.getByRole("dialog", { name: "Add a record" });
+            assert.equal(await picker.getByRole("button", { name: "Critical date", exact: true }).isDisabled(), true);
+            await picker.getByText("Critical date saves are unavailable.", { exact: true }).waitFor();
+            await picker.getByRole("button", { name: action, exact: true }).click();
+            const editor = page.getByRole("dialog", { name: `Add ${action.toLowerCase()}` });
+            await editor.getByText(title, { exact: true }).waitFor();
+            const field = editor.getByRole("textbox", { name: action, exact: true });
+            assert.equal(await isFocused(field), true);
+            await field.fill(`Example ${action.toLowerCase()}`);
+            await editor.getByRole("button", { name: `Save ${action.toLowerCase()}` }).click();
+            if (checkNote && action === "Note") {
+              await editor
+                .getByRole("status")
+                .getByText("The save could not be confirmed.", { exact: false })
+                .waitFor();
+              await editor.getByRole("button", { name: "Check outcome" }).click();
+              await editor.getByText("Note saved.", { exact: true }).waitFor();
+              assert.deepEqual(noteKeys, [noteKeys[0], noteKeys[0]]);
+            }
+            await editor.getByRole("status").getByText(`${action} saved.`, { exact: true }).waitFor();
+            await editor.getByRole("button", { name: "Done" }).click();
+            assert.equal(await isFocused(plus), true);
+            assert.equal(await detail.isVisible(), true);
+          }
+          const party_id = lead ? leadPartyId : vendorPartyId;
+          assert.deepEqual(writes, [
+            { party_id, what: "Example step", owner: "joe" },
+            { about: [{ party_id }], kind: "note", summary: "Example note" },
+          ]);
+        });
+      }
+    }
+    test(`legacy Deals explain why Quick add Step is unavailable at ${width}px in ${theme}`, async (t) => {
+      const page = await open(t, "/deals?mode=live&deal=qa-deal-1", { width, theme });
+      await page.getByRole("button", { name: "Add update", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Quick add" }).click();
+      const picker = page.getByRole("dialog", { name: "Add a record" });
+      assert.equal(await picker.getByRole("button", { name: "Step", exact: true }).isDisabled(), true);
+      await picker.getByText("This Deals view requires an update to save a step.", { exact: true }).waitFor();
+      assert.equal(await picker.getByRole("button", { name: "Note", exact: true }).isEnabled(), true);
+    });
+  }
 }
 
 test("Quick add Prospect opens the existing form on the Deals list", async (t) => {

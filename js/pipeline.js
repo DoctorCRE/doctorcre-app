@@ -1,4 +1,4 @@
-import { quickAddDeals, takeQuickAdd } from './ui-quick-add.generated.js';
+import { quickAddDeals, stepUnavailable, takeQuickAdd } from './ui-quick-add.generated.js';
 import { boardPlaceholderHtml, dealPlaceholderHtml, dealTabsHtml, requestedDealTab, workspaceTabs } from './ui-page-placeholders.generated.js';
 import { mountDealPlan, signingCaption } from './ui-deal-plan.generated.js';
 import { hasTourDrafts, legacyTourDraftScope, TOUR_DRAFT_KEYS } from './offline-tour-session.js';
@@ -880,6 +880,8 @@ function quickAddDisabledReason(kind) {
   if (kind === 'deal') return state.boardRead ? null : 'Deal creation is unavailable. Wait for Deals to load.';
   if (kind === 'prospect' && (!state.nextDealSaves || !$('prospectsLane')))
     return 'Prospect creation is unavailable.';
+  if (kind === 'step' && !state.nextDealSaves && !canEditOwnDealStep(state.panelDetail))
+    return stepUnavailable;
   if (kind === 'critical-date' && !state.nextDealSaves && !canAddDealDate(state.panelDetail))
     return 'Critical date saves are unavailable.';
   if (!state.selfActor) return 'Sign in to add to a record.';
@@ -897,9 +899,10 @@ function openDealEditor({ kind, deal }) {
     return true;
   }
   if (kind === 'step') {
-    if (!$('dealUpdateStep')) return false;
+    const step = $('dealUpdateStep');
+    if (!canEditOwnDealStep(state.panelDetail) || !step || step.disabled) return false;
     $('detailNextStepEditor').open = true;
-    $('dealUpdateStep').focus();
+    step.focus();
     return true;
   }
   const note = $('overviewNote') ?? $('dealUpdate');
@@ -1582,7 +1585,7 @@ function refusePanelDetail(error) {
   return true;
 }
 function canEditOwnDealStep(detail) {
-  return (state.nextDealSaves || detail.next_deal_saves) && Number.isSafeInteger(detail.deal.seen);
+  return (state.nextDealSaves || detail?.next_deal_saves) && Number.isSafeInteger(detail?.deal.seen);
 }
 function reviewedDealStep(detail) {
   if (!canEditOwnDealStep(detail)) return detail.deal;
@@ -3914,8 +3917,10 @@ async function boot() {
     targets: () => Array.from(state.deals.values(), dealTarget),
     disabledReason: quickAddDisabledReason,
     canAdd: (kind, id) => {
-      if (kind !== 'critical-date') return Boolean(state.selfActor);
-      if (state.panelDetail?.deal.id === id) return canAddDealDate(state.panelDetail);
+      if (!state.selfActor) return false;
+      if (kind === 'note') return true;
+      if (state.panelDetail?.deal.id === id)
+        return kind === 'step' ? canEditOwnDealStep(state.panelDetail) : canAddDealDate(state.panelDetail);
       return state.nextDealSaves && Number.isSafeInteger(state.deals.get(id)?.seen);
     },
     openForm: openQuickAddForm,
