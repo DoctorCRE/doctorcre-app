@@ -743,7 +743,7 @@ const unreadUpdateIds = () => (view.feed.payload?.updates ?? [])
 const markAllOperation = tab => `updates:mark-all:${tab}`;
 
 async function refreshGlobalBadge() {
-  try { renderNotificationBadge((await client.updates()).unread_count); }
+  try { renderNotificationBadge((await client.updatesCount()).unread_count); }
   catch { /* The page's last verified badge remains visible. */ }
 }
 

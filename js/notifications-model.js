@@ -200,6 +200,11 @@ export function updateFailure(error) {
   return { kind: "unavailable" };
 }
 
+export function parseUpdatesCount(payload) {
+  if (!isCount(payload?.unread_count)) throw new Error("Invalid update count");
+  return { unread_count: payload.unread_count };
+}
+
 export function parseUpdates(payload) {
   if (!isCount(payload?.unread_count) || !Array.isArray(payload.updates)) throw new Error("Invalid update list");
   const updates = new Map();

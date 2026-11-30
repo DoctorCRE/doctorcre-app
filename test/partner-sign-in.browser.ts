@@ -570,6 +570,7 @@ async function app(
           });
         }
         if (path === "/api/engine/updates") return Response.json({ unread_count: 0, updates: [] });
+        if (path === "/api/engine/updates/count") return Response.json({ unread_count: 0 });
         if (path === "/api/engine/updates/changes") return Response.json({ changes: [], next_before: null });
         if (path === "/api/engine/preferences") {
           return Response.json({ time_zone: "America/Chicago", quiet_from: null, quiet_until: null, base_version: 0 });

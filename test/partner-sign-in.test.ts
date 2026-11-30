@@ -437,6 +437,7 @@ test("Home, Today, Calendar, Updates and Doc use PartnerApp with the old routing
     ["Today", "/api/engine/home/today?owner=all"],
     ["Calendar", "/api/engine/calendar/critical-dates"],
     ["Updates", "/api/engine/updates"],
+    ["Updates count", "/api/engine/updates/count"],
     ["Doc conversation", `/api/engine/doc/conversations/${step}`],
   ] satisfies [string, string, string?, Record<string, unknown>?][];
   for (const [name, path, tool, args] of cases) {

@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 
 import { migratePreferences, mountNotificationBadge } from "../js/shell.js";
+import { createLiveClient } from "../js/live-client.js";
 
 const ROOT = new URL("../", import.meta.url);
 const read = (path) => readFile(new URL(path, ROOT), "utf8");
@@ -49,21 +50,118 @@ test("B12b-shell-1: a positive unread_count shows the badge with the number and 
   assert.equal(badge.getAttribute("aria-label"), "3 unread notifications");
 }));
 
-test("the badge counts engine updates once deal saves go to the engine", async () => {
-  const badge = new StubBadge();
-  const saved = globalThis.document;
-  globalThis.document = {
-    getElementById: (id) => (id === "navUnreadBadge" ? badge : null),
-    documentElement: { hasAttribute: (name) => name === "data-deals-saves-from-engine" },
-  };
-  try {
-    await mountNotificationBadge({
-      notificationFeed: async () => { throw new Error("the old feed is not read"); },
-      updates: async () => ({ unread_count: 2, updates: [] }),
+test("the badge counts engine updates from the lightweight count endpoint once updates come from the engine", async () => {
+  for (const attr of ["data-deals-saves-from-engine", "data-updates-from-engine"]) {
+    const badge = new StubBadge();
+    const saved = globalThis.document;
+    globalThis.document = {
+      getElementById: (id) => (id === "navUnreadBadge" ? badge : null),
+      documentElement: { hasAttribute: (name) => name === attr },
+    };
+    try {
+      await mountNotificationBadge({
+        notificationFeed: async () => { throw new Error("the old feed is not read"); },
+        updates: async () => { throw new Error("the full updates feed is not read for the badge"); },
+        updatesCount: async () => ({ unread_count: 2 }),
+      });
+      assert.equal(badge.hidden, false, attr);
+      assert.equal(badge.textContent, "2", attr);
+      assert.equal(badge.getAttribute("aria-label"), "2 unread notifications", attr);
+    } finally {
+      globalThis.document = saved;
+    }
+  }
+});
+
+test("engine badge reads call only /api/engine/updates/count for non-zero, zero, and error states", async () => {
+  const cases = [
+    { name: "plural", response: () => Response.json({ unread_count: 4 }), hidden: false, text: "4", label: "4 unread notifications" },
+    { name: "singular", response: () => Response.json({ unread_count: 1 }), hidden: false, text: "1", label: "1 unread notification" },
+    { name: "zero", response: () => Response.json({ unread_count: 0 }), hidden: true, text: "", label: null },
+    { name: "server error", response: () => Response.json({ error: "unavailable" }, { status: 503 }), hidden: true, text: "", label: null },
+    { name: "string count", response: () => Response.json({ unread_count: "3" }), hidden: true, text: "", label: null },
+    { name: "negative count", response: () => Response.json({ unread_count: -1 }), hidden: true, text: "", label: null },
+    { name: "missing count", response: () => Response.json({}), hidden: true, text: "", label: null },
+  ];
+  for (const scenario of cases) {
+    const badge = new StubBadge();
+    const paths = [];
+    const saved = globalThis.document;
+    globalThis.document = {
+      getElementById: (id) => (id === "navUnreadBadge" ? badge : null),
+      documentElement: { hasAttribute: (name) => name === "data-updates-from-engine" },
+    };
+    const client = createLiveClient({
+      docContext: false,
+      fetchImpl: async (path) => {
+        paths.push(path);
+        assert.notEqual(path, "/api/engine/updates", `${scenario.name}: must not fetch full feed`);
+        return scenario.response();
+      },
     });
-    assert.equal(badge.textContent, "2");
+    try {
+      await mountNotificationBadge(client);
+      assert.deepEqual(paths, ["/api/engine/updates/count"], scenario.name);
+      assert.equal(badge.hidden, scenario.hidden, scenario.name);
+      assert.equal(badge.textContent, scenario.text, scenario.name);
+      assert.equal(badge.getAttribute("aria-label"), scenario.label, scenario.name);
+    } finally {
+      globalThis.document = saved;
+    }
+  }
+});
+
+test("live client updatesCount rejects invalid unread_count payloads", async () => {
+  for (const payload of [{}, { unread_count: "3" }, { unread_count: -1 }, { unread_count: 1.5 }, null]) {
+    const client = createLiveClient({
+      docContext: false,
+      fetchImpl: async () => Response.json(payload),
+    });
+    await assert.rejects(() => client.updatesCount(), /Invalid update count/, JSON.stringify(payload));
+  }
+});
+
+test("engine badge visibility return polls /api/engine/updates/count and never /api/engine/updates", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const badge = new StubBadge();
+  const savedDocument = globalThis.document;
+  const savedWindow = globalThis.window;
+  const listeners = new Map();
+  const paths = [];
+  const doc = {
+    visibilityState: "visible",
+    documentElement: { hasAttribute: (name) => name === "data-updates-from-engine" },
+    getElementById: () => badge,
+    addEventListener: (name, listener) => {
+      const previous = listeners.get(`doc:${name}`);
+      listeners.set(`doc:${name}`, (event) => { previous?.(event); listener(event); });
+    },
+  };
+  globalThis.document = doc;
+  globalThis.window = { setTimeout, clearTimeout, addEventListener: (name, listener) => listeners.set(`win:${name}`, listener) };
+  let calls = 0;
+  const client = createLiveClient({
+    docContext: false,
+    fetchImpl: async (path) => {
+      paths.push(path);
+      calls += 1;
+      return Response.json({ unread_count: calls === 1 ? 3 : 0 });
+    },
+  });
+  try {
+    await mountNotificationBadge(client);
+    assert.equal(badge.textContent, "3");
+    doc.visibilityState = "hidden";
+    listeners.get("doc:visibilitychange")();
+    doc.visibilityState = "visible";
+    listeners.get("doc:visibilitychange")();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(paths, ["/api/engine/updates/count", "/api/engine/updates/count"]);
+    assert.equal(badge.hidden, true);
+    assert.equal(badge.getAttribute("aria-label"), null);
   } finally {
-    globalThis.document = saved;
+    globalThis.document = savedDocument;
+    globalThis.window = savedWindow;
   }
 });
 
