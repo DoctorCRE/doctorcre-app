@@ -2634,8 +2634,8 @@ for (const width of [1440, 390]) test(`Timeline shows read-only history from the
   const oldHistory = timeline.getByRole('region', { name: 'History from the old system' });
   const openTimeline = async () => {
     await page.getByRole('tab', { name: 'Activity' }).click();
-    assert.equal(await timeline.getByLabel('Filter by kind').count(), 1);
     await timeline.getByText('Tour plans confirmed', { exact: true }).first().waitFor();
+    assert.equal(await timeline.getByLabel('Filter by kind').count(), 1);
   };
   await page.goto(`${origin}/deals?deal=${deal}&mode=live`);
   await openTimeline();
