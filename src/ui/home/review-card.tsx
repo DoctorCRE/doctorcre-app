@@ -203,6 +203,8 @@ export function ReviewCard<Item extends ReviewItem>({
   const lock = useRef(false);
   const alive = useRef(true);
   const host = useRef<HTMLElement>(null);
+  const sourceHeading = useRef<HTMLHeadingElement>(null);
+  const sourceHeadingId = useId();
   const form = useRef<HTMLFormElement>(null);
   const draftSubject = useRef<HTMLInputElement>(null);
   const focusDraftSubject = useRef(false);
@@ -268,6 +270,16 @@ export function ReviewCard<Item extends ReviewItem>({
   const operations = readOnly ? [] : review?.operations;
   const savedDraft = review?.kind === "reply_draft" ? review : null;
   const engineReply = Boolean(item.engine_marks && savedDraft);
+  const reviewedItem = anchor.current;
+  const sourceActivity = "source_activity" in reviewedItem ? reviewedItem.source_activity : null;
+  const answeredId =
+    engineReply &&
+    reviewedItem.item_id.startsWith("reply_draft:") &&
+    object(sourceActivity) &&
+    sourceActivity.kind === "email"
+      ? sourceActivity.id
+      : null;
+  const hasAnsweredMessage = thread?.messages.some(({ id }) => id === answeredId);
   const editOperation = savedDraft?.operations.find((op) => op.verb === "edit-email-draft");
   const canSaveDraft = Boolean(editOperation);
   const staleEdit =
@@ -655,7 +667,7 @@ export function ReviewCard<Item extends ReviewItem>({
             {thread.subject && <p>{sourceExcerptText(thread.subject)}</p>}
             {thread.messages.map(({ id, sender, occurredAt, body, folded }) => (
               <article key={id}>
-                <h5>
+                <h5 {...(id === answeredId && { id: sourceHeadingId, ref: sourceHeading, tabIndex: -1 })}>
                   From {sender || "unknown sender"} ·{" "}
                   <time dateTime={occurredAt}>{threadDate.format(new Date(occurredAt))}</time>
                 </h5>
@@ -717,6 +729,19 @@ export function ReviewCard<Item extends ReviewItem>({
             {proposalLed && !engineReply && suggestionFields}
             {review.kind === "reply_draft" && draft && (
               <>
+                {hasAnsweredMessage && (
+                  <a
+                    className="home-source-jump"
+                    href={`#${sourceHeadingId}`}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      sourceHeading.current?.scrollIntoView({ block: "start" });
+                      sourceHeading.current?.focus({ preventScroll: true });
+                    }}
+                  >
+                    Jump to the source email
+                  </a>
+                )}
                 {review.correctRecipients && review.recipients ? (
                   <>
                     <label>

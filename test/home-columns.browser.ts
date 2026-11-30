@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import test, { after, before, type TestContext } from "node:test";
+import type { Locator } from "playwright";
 import { buildArtifact } from "../scripts/artifact.mjs";
 import { temporaryDirectory } from "../scripts/temp-directory.mjs";
 import { chromium } from "./browser-harness.mjs";
@@ -183,7 +184,8 @@ async function openHome(
     touch?: boolean;
     classicScrollbars?: boolean;
     weeklyReview?: typeof reviewItems;
-    theme?: "light";
+    theme?: "light" | "dark";
+    reviewReads?: ReadonlyMap<string, unknown>;
     failedRead?: "weekly review" | "critical dates";
   } = {},
 ) {
@@ -259,7 +261,17 @@ async function openHome(
         jsonrpc: "2.0",
         id: call.id,
         result: {
-          content: [{ type: "text", text: JSON.stringify({ board_from_engine: true, deals: right.deals ?? deals }) }],
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                right.reviewReads?.get(call.params.arguments?.id) ?? {
+                  board_from_engine: true,
+                  deals: right.deals ?? deals,
+                },
+              ),
+            },
+          ],
         },
       },
     });
@@ -1297,6 +1309,252 @@ test("In light mode at 1440x900 Home and an opened item draw light grounds with 
   assert.ok(drawn.contrast >= 4.5, `the item heading reads at ${drawn.contrast}:1`);
   await page.screenshot({ path: join(process.cwd(), "node_modules/.cache/home-light-1440.png") });
 });
+
+const busyReplyTitle = "Send your reply about the sample suite";
+const busyReplyId = id(700);
+const busyReplySubject = "Sample suite tour";
+const earlierText = "From: Maya Example\nPlease reserve time for the sample tour.";
+const authoredParagraphs = [
+  "Please bring the latest floor plan and a separate plan for the lobby. We want to trace the route from the entrance to the larger suite before we decide where to put reception, and it would help to see where staff can reach the back corridor.",
+  "Could we start on the second floor? Please check whether the training room is available and whether we can enter the storage room during the same visit. If there is time afterward, we would like to walk through the drop-off area and see where the sign could go.",
+  "Thanks for gathering everything for the visit. We will send our notes after the tour.\nSam",
+].join("\n\n");
+const answeredMessage = {
+  activity_id: id(702),
+  happened_at: "2026-11-25T14:00:00Z",
+  sender_name: "Sam Example",
+  body: authoredParagraphs,
+  folded: earlierText,
+};
+const busyThread = [
+  {
+    activity_id: id(701),
+    happened_at: "2026-11-25T13:00:00Z",
+    sender_name: "Maya Example",
+    body: authoredParagraphs,
+    folded: null,
+  },
+  answeredMessage,
+  {
+    activity_id: id(703),
+    happened_at: "2026-11-25T15:00:00Z",
+    sender_name: "Sam Example",
+    body: "One more note about the sample tour.",
+    folded: null,
+  },
+];
+const busySuggestions = ["Send the floor plan", "Reserve the training room", "Check the drop-off sign"].map(
+  (what, index) => ({
+    proposal_id: id(710 + index),
+    kind: "next_step",
+    target_name: `Sample practice ${index + 1}`,
+    what,
+    evidence: what,
+    source_activity: { kind: "email", id: answeredMessage.activity_id },
+  }),
+);
+const busyReply = card(700, busyReplyTitle, {
+  item_id: `reply_draft:${busyReplyId}`,
+  card_id: `reply_draft:${busyReplyId}`,
+  source_type: "email_proposal",
+  kind_label: "Reply draft",
+  primary_action: "Open",
+  reply_draft_id: busyReplyId,
+  reply_draft_status: "pending",
+  action_id: null,
+  action_version: null,
+  deal_id: null,
+  open_url: null,
+  source_activity: { kind: "email", id: answeredMessage.activity_id, happened_at: answeredMessage.happened_at },
+  suggestions: busySuggestions.map(({ proposal_id: id }) => ({
+    id,
+    activity_kind: "email",
+    activity_id: answeredMessage.activity_id,
+  })),
+  merged_source_ids: [busyReplyId, ...busySuggestions.map(({ proposal_id }) => proposal_id)],
+  tile: "inbox",
+});
+const busyHome = {
+  ...dashboard,
+  reminders: group([
+    ...dashboard.reminders.items,
+    ...Array.from({ length: 15 }, (_, index) => late(740 + index, `Call sample practice ${index + 1}`, 3)),
+  ]),
+  inbox: group([
+    busyReply,
+    ...Array.from({ length: 29 }, (_, index) => reply(770 + index, `Review sample email ${index + 1}`)),
+  ]),
+};
+const busyReplyRead = {
+  draft_id: busyReplyId,
+  version: 1,
+  status: "pending",
+  subject: `Re: ${busyReplySubject}`,
+  body: "We can bring the plans and start upstairs.",
+  to: "sam@example.test",
+  cc: "maya@example.test",
+  attachments: [],
+  source_activity: { id: answeredMessage.activity_id, subject: busyReplySubject },
+  thread: busyThread,
+};
+const busyReviewReads = new Map<string, unknown>([
+  [busyReplyId, busyReplyRead],
+  ...busySuggestions.map(({ proposal_id, ...details }) => [proposal_id, { proposal_id, ...details }] as const),
+]);
+
+async function reviewTargetInView(target: Locator) {
+  return target.evaluate((node) => {
+    const { left, top, width, height } = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(left + width / 2, top + Math.min(height / 2, 20)));
+  });
+}
+
+async function tabToReviewControl(target: Locator, label: string, key: "Tab" | "Shift+Tab" = "Tab") {
+  for (let count = 0; count < 40 && !(await target.and(target.page().locator(":focus")).count()); count++) {
+    await target.page().keyboard.press(key);
+  }
+  assert.equal(await target.and(target.page().locator(":focus")).count(), 1, `${key} reaches ${label}`);
+  assert.ok(await reviewTargetInView(target), `${key} scrolls ${label} into view`);
+}
+
+async function swipeReviewTo(review: Locator, target: Locator, label: string) {
+  const page = review.page();
+  const input = await page.context().newCDPSession(page);
+  try {
+    for (let count = 0; count < 12 && !(await reviewTargetInView(target)); count++) {
+      const panel = (await review.boundingBox()) ?? assert.fail("The review is visible");
+      const box = (await target.boundingBox()) ?? assert.fail(`${label} is drawn`);
+      const down = box.y > panel.y + panel.height / 2;
+      const x = Math.round(panel.x + panel.width - 24);
+      const y = Math.round(panel.y + panel.height * (down ? 0.8 : 0.2));
+      await input.send("Input.synthesizeScrollGesture", {
+        x,
+        y,
+        yDistance: Math.round(panel.height * (down ? -0.55 : 0.55)),
+        gestureSourceType: "touch",
+        speed: 1600,
+      });
+    }
+    assert.ok(await reviewTargetInView(target), `Swiping the review brings ${label} into view`);
+  } finally {
+    await input.detach();
+  }
+}
+
+for (const [width, height] of [
+  [390, 844],
+  [1280, 640],
+  [1440, 900],
+] as const) {
+  for (const theme of ["light", "dark"] as const) {
+    for (const input of ["keyboard", "touch"] as const) {
+      test(`Busy Home keeps reply controls reachable at ${width}x${height} in ${theme} with ${input}`, async (t) => {
+        const touch = input === "touch";
+        const page = await openHome(t, width, height, [], comingUpDates, busyHome, undefined, {
+          theme,
+          touch: touch || width === 390,
+          reviewReads: busyReviewReads,
+        });
+        assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+        const reminders = page.getByRole("region", { name: "Reminders", exact: true });
+        assert.equal(await reminders.getByRole("heading", { level: 2 }).textContent(), "Reminders 20 · 17 late");
+        const inbox = page.getByRole("region", { name: "Inbox", exact: true });
+        const expand = inbox.getByRole("button", { name: "See all 30" });
+        if (width === 390) await (touch ? expand.tap() : expand.press("Enter"));
+        assert.equal(await inbox.getByRole("article").count(), 30);
+        const assertHomeFits = async () => {
+          assert.ok(
+            await page.evaluate(() => {
+              const page = document.documentElement;
+              return page.scrollWidth <= page.clientWidth;
+            }),
+            "Home has no horizontal scroll",
+          );
+        };
+        await assertHomeFits();
+
+        const opener = inbox.getByRole("link", { name: busyReplyTitle, exact: true });
+        await (touch ? opener.tap() : opener.press("Enter"));
+        const review = page.getByRole("region", { name: `Details for ${busyReplyTitle}` });
+        const send = review.getByRole("button", { name: "Send reply", exact: true });
+        await send.waitFor();
+        assert.equal(await page.locator("button.inbox-primary:visible").and(send).count(), 1);
+        assert.equal(await page.locator("button.inbox-primary:visible").count(), 1);
+        const email = review.getByRole("region", { name: "Email thread" });
+        const messages = email.getByRole("article");
+        assert.equal(await messages.count(), 3);
+        const sourceMessage = messages.nth(1);
+        assert.equal(await sourceMessage.locator("p").first().textContent(), authoredParagraphs);
+        const history = sourceMessage.getByText(earlierText, { exact: true });
+        assert.equal(await history.isVisible(), false);
+        const disclosure = sourceMessage.getByRole("button", { name: "Show earlier text" });
+        const reach = (target: Locator, label: string) =>
+          touch ? swipeReviewTo(review, target, label) : tabToReviewControl(target, label);
+        await reach(disclosure, "Show earlier text");
+        await (touch ? disclosure.tap() : page.keyboard.press("Enter"));
+        await history.waitFor();
+        const to = review.getByText("To: sam@example.test", { exact: true });
+        const cc = review.getByText("CC: maya@example.test", { exact: true });
+        for (const recipient of [to, cc]) {
+          if (touch) await swipeReviewTo(review, recipient, "recipient");
+          else await recipient.scrollIntoViewIfNeeded();
+          assert.ok(await reviewTargetInView(recipient), "the recipient is readable");
+        }
+        await reach(send, "Send reply");
+        assert.ok(await send.isEnabled());
+        assert.ok(await review.evaluate((node) => node.scrollTop > 0), "the review scrolled to Send reply");
+        for (const target_name of busySuggestions.map(({ target_name }) => target_name)) {
+          const suggestion = review
+            .getByRole("region", { name: "Next step", exact: true })
+            .filter({ hasText: target_name });
+          await reach(suggestion.getByRole("button", { name: "Accept", exact: true }), target_name);
+        }
+        assert.ok(
+          await review.evaluate((node) => node.scrollWidth <= node.clientWidth),
+          "the review has no horizontal scroll",
+        );
+        await assertHomeFits();
+
+        const sourceLink = review.getByRole("link", { name: "Jump to the source email", exact: true });
+        assert.equal(await sourceLink.count(), 1, "the reply names an exact in-pane source");
+        const fragment = (await sourceLink.getAttribute("href")) ?? "";
+        assert.ok(fragment.startsWith("#"));
+        const sourceHeading = sourceMessage.getByRole("heading");
+        assert.equal(
+          await sourceHeading.getAttribute("id"),
+          fragment.slice(1),
+          "the link targets the answered message",
+        );
+        if (touch) {
+          const bounds = (await sourceLink.boundingBox()) ?? assert.fail("the source link is drawn");
+          assert.ok(bounds.height >= 44, "the source link has a full touch target");
+          await swipeReviewTo(review, sourceLink, "the source email link");
+        } else await tabToReviewControl(sourceLink, "the source email link", "Shift+Tab");
+        const homeUrl = page.url();
+        await (touch ? sourceLink.tap() : page.keyboard.press("Enter"));
+        assert.equal(page.url(), homeUrl, "the source jump stays inside the review");
+        assert.equal(
+          await sourceHeading.and(page.locator(":focus")).count(),
+          1,
+          "the jump focuses the answered message",
+        );
+        assert.ok(await reviewTargetInView(sourceHeading), "the source heading is in view after the jump");
+
+        if (touch) {
+          const close = review.getByRole("button", { name: /^(Close review|Back)$/ });
+          await swipeReviewTo(review, close, "Close review");
+          await close.tap();
+        } else await page.keyboard.press("Escape");
+        await review.waitFor({ state: "detached" });
+        assert.equal(
+          await opener.and(page.locator(":focus")).count(),
+          1,
+          "closing returns focus to the exact Inbox row",
+        );
+      });
+    }
+  }
+}
 
 test("On a phone the Inbox previews its first rows with See all, like Reminders", async (t) => {
   const inboxRows = [1, 2, 3, 4, 5, 6].map((n) => reply(30 + n, `Send your reply to sample practice ${n}`));
