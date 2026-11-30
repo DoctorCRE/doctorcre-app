@@ -3269,6 +3269,16 @@ const brokenDiagram = {
   mermaid: "flowchart TD\nA[Review lease] -->",
   sources: [tourSource],
 };
+const cyclicDiagrams = ["TD", "LR"].map((direction) => ({
+  kind: "diagram",
+  title: `Cyclic lease review (${direction})`,
+  mermaid: `flowchart ${direction}
+A[Step A] --> B[Step B] --> C[Step C] --> D[Step D] --> E[Step E]
+A -->|Alpha review needs the example lease before sending| E
+B -->|Bravo review needs the example lease before sending| D
+E --> A`,
+  sources: [tourSource],
+}));
 
 for (const viewport of [
   { width: 1440, height: 900 },
@@ -3303,6 +3313,12 @@ for (const viewport of [
             text: "The source record is still available.",
             visuals: [blockedDiagram, brokenDiagram, wrappedDiagram],
           },
+        },
+        {
+          ...turn,
+          id: "00000000-0000-4000-8000-000000000005",
+          position: 4,
+          answer: { ...answeredTurn.answer, text: "Here are the review cycles.", visuals: cyclicDiagrams },
         },
       ];
       let hasAsked = false;
@@ -3352,6 +3368,7 @@ for (const viewport of [
                 blockedDiagram.title,
                 brokenDiagram.title,
                 wrappedDiagram.title,
+                ...cyclicDiagrams.map(({ title }) => title),
               ]
             : []),
         ]);
@@ -3406,6 +3423,10 @@ for (const viewport of [
       }
       const wrapped = page.getByRole("img", { name: wrappedDiagram.title });
       await expect(wrapped.locator("tspan").filter({ hasText: /^Close when/ })).toBeVisible();
+      for (const { title } of cyclicDiagrams) {
+        const cycle = page.getByRole("img", { name: title });
+        await expect(cycle.locator(".doc-chat__diagram-edge-label > rect")).toHaveCount(2);
+      }
       const wide = page.getByRole("region", { name: "Suite choice diagram", exact: true });
       const scrolls = await wide.evaluate((element) => element.scrollWidth > element.clientWidth);
       assert.equal(scrolls, viewport.width === 390);

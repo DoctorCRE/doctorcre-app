@@ -472,25 +472,46 @@ function layoutFlow(root: FlowGroup, edges: FlowEdge[], groupIds: Set<string>, g
   return { nodes, groups, bounds: place(root, 0, 0) };
 }
 
-function flowConnection(from: Box, to: Box, horizontal: boolean, track: number | undefined) {
+function flowConnection(from: Box, to: Box, horizontal: boolean, track: number | undefined, offset = 0) {
   if (from === to) {
     const x = from.x + from.width / 2;
     const y = from.y;
     const right = from.x + from.width;
-    const upper = track ?? y - 14;
-    return { path: `M${right} ${y + 14} h12 V${upper} H${x} V${y}`, x: (right + x) / 2, y: upper };
+    const lane = (track ?? y - 14) + offset;
+    return {
+      points: [
+        { x: right, y: y + 14 },
+        { x: right + 12, y: y + 14 },
+        { x: right + 12, y: lane },
+        { x, y: lane },
+        { x, y: lane < y ? y : y + from.height },
+      ],
+      anchor: { x: (right + x) / 2, y: lane },
+    };
   }
   const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
   const end = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
   if (track !== undefined) {
+    const lane = track + offset;
     if (horizontal) {
-      return { path: `M${start.x} ${from.y} V${track} H${end.x} V${to.y}`, x: (start.x + end.x) / 2, y: track };
+      return {
+        points: [
+          { x: start.x, y: lane < start.y ? from.y : from.y + from.height },
+          { x: start.x, y: lane },
+          { x: end.x, y: lane },
+          { x: end.x, y: lane < end.y ? to.y : to.y + to.height },
+        ],
+        anchor: { x: (start.x + end.x) / 2, y: lane },
+      };
     }
-    const x = track;
     return {
-      path: `M${from.x + from.width} ${start.y} H${x} V${end.y} H${to.x + to.width}`,
-      x,
-      y: (start.y + end.y) / 2,
+      points: [
+        { x: lane < start.x ? from.x : from.x + from.width, y: start.y },
+        { x: lane, y: start.y },
+        { x: lane, y: end.y },
+        { x: lane < end.x ? to.x : to.x + to.width, y: end.y },
+      ],
+      anchor: { x: lane, y: (start.y + end.y) / 2 },
     };
   }
   if (horizontal) {
@@ -502,13 +523,48 @@ function flowConnection(from: Box, to: Box, horizontal: boolean, track: number |
     start.y += (sign * from.height) / 2;
     end.y -= (sign * to.height) / 2;
   }
-  return { path: `M${start.x} ${start.y} L${end.x} ${end.y}`, x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+  const anchor = {
+    x: (start.x + end.x) / 2 + (horizontal ? 0 : offset),
+    y: (start.y + end.y) / 2 + (horizontal ? offset : 0),
+  };
+  return { points: offset ? [start, anchor, end] : [start, end], anchor };
 }
 
 type MeasuredEdge = FlowEdge & { measure: ReturnType<typeof measureFlowLabel> | undefined };
 
+function placeEdgeLabel(
+  measure: NonNullable<MeasuredEdge["measure"]>,
+  anchor: Point,
+  horizontal: boolean,
+  occupied: Box[],
+) {
+  const clearance = 6;
+  const axis = horizontal ? "y" : "x";
+  const size = horizontal ? "height" : "width";
+  const step = measure[size] + clearance;
+  const preferred = { ...measure, x: anchor.x - measure.width / 2, y: anchor.y - measure.height / 2 };
+  const origin = preferred[axis];
+  const farEdge = occupied.reduce((edge, box) => Math.max(edge, box[axis] + box[size] + clearance), origin);
+  const limit = Math.ceil((farEdge - origin) / step) * step;
+  const shifted = (offset: number) => ({ ...preferred, [axis]: origin + offset });
+  // eslint-disable-next-line no-restricted-syntax -- Stop at the first offset beyond all occupied boxes.
+  for (let offset = 0; offset < limit; offset = offset > 0 ? -offset : step - offset) {
+    const label = shifted(offset);
+    const clear = occupied.every(
+      (box) =>
+        label.x + label.width + clearance <= box.x ||
+        box.x + box.width + clearance <= label.x ||
+        label.y + label.height + clearance <= box.y ||
+        box.y + box.height + clearance <= label.y,
+    );
+    if (clear) return { label, offset };
+  }
+  return { label: shifted(limit), offset: limit };
+}
+
 function layoutEdges(edges: MeasuredEdge[], nodes: Map<string, LabelBox>, groups: Map<string, LabelBox>, gap: Point) {
   const boxes = [...nodes.values()];
+  const occupied: Box[] = [...boxes];
   const lanes = new Map<string, number>();
   return edges.flatMap(({ from, to, link, measure }) => {
     const start = groups.get(from) ?? nodes.get(from);
@@ -532,9 +588,11 @@ function layoutEdges(edges: MeasuredEdge[], nodes: Map<string, LabelBox>, groups
         ? Math.min(...span.map((box) => box.y)) - inset - (measure?.height ?? 0) / 2
         : Math.max(...span.map((box) => box.x + box.width)) + inset + (measure?.width ?? 0) / 2;
     }
-    const { path, x, y } = flowConnection(start, end, horizontal, track);
-    const label = measure && { ...measure, x: x - measure.width / 2, y: y - measure.height / 2 };
-    return [{ link, path, x, y, label }];
+    const route = flowConnection(start, end, horizontal, track);
+    const placement = measure && placeEdgeLabel(measure, route.anchor, horizontal, occupied);
+    if (placement) occupied.push(placement.label);
+    const { points } = placement?.offset ? flowConnection(start, end, horizontal, track, placement.offset) : route;
+    return [{ link, points, label: placement?.label }];
   });
 }
 
@@ -550,15 +608,14 @@ function FlowchartSvg({ root, edges, groupIds, title }: NonNullable<ReturnType<t
   };
   const { nodes, groups, bounds } = layoutFlow(root, edges, groupIds, gap);
   const connections = snapshotItems(layoutEdges(measuredEdges, nodes, groups, gap));
-  const left = Math.min(0, ...connections.map(({ item: { x, label } }) => label?.x ?? x)) - diagramPadding;
-  const top = Math.min(0, ...connections.map(({ item: { y, label } }) => label?.y ?? y)) - diagramPadding;
-  const right =
-    Math.max(bounds.width, ...connections.map(({ item: { x, label } }) => (label ? label.x + label.width : x))) +
-    diagramPadding;
+  const extent = connections.flatMap(({ item: { points, label } }) =>
+    label ? [...points, label, { x: label.x + label.width, y: label.y + label.height }] : points,
+  );
+  const left = Math.min(0, ...extent.map(({ x }) => x)) - diagramPadding;
+  const top = Math.min(0, ...extent.map(({ y }) => y)) - diagramPadding;
+  const right = Math.max(bounds.width, ...extent.map(({ x }) => x)) + diagramPadding;
   const width = right - left;
-  const bottom =
-    Math.max(bounds.height, ...connections.map(({ item: { y, label } }) => (label ? label.y + label.height : y))) +
-    diagramPadding;
+  const bottom = Math.max(bounds.height, ...extent.map(({ y }) => y)) + diagramPadding;
   const height = bottom - top;
   return (
     <svg
@@ -588,10 +645,10 @@ function FlowchartSvg({ root, edges, groupIds, title }: NonNullable<ReturnType<t
           <DiagramLabel x={x + diagramPadding} y={y + labelLineHeight} lines={lines} />
         </g>
       ))}
-      {connections.map(({ item: { path, link }, key }) => (
+      {connections.map(({ item: { points, link }, key }) => (
         <g key={key} className="doc-chat__diagram-edge">
           <path
-            d={path}
+            d={points.map(({ x, y }, index) => `${index ? "L" : "M"}${x} ${y}`).join(" ")}
             markerEnd={link === "---" ? undefined : `url(#${arrow})`}
             strokeDasharray={link === "-.->" ? "4 3" : undefined}
             strokeWidth={link === "==>" ? 3 : 1.5}

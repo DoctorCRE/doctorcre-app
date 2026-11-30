@@ -256,6 +256,96 @@ test("Doc keeps multiline flowchart edge labels visible between nodes", async (t
   }
 });
 
+test("Doc keeps every edge-label pill visible in a cyclic flowchart", async (t) => {
+  for (const width of [390, 1440]) {
+    for (const theme of ["light", "dark"]) {
+      await t.test(`${width}px in ${theme}`, async (t) => {
+        const page = await visualsPage(t, width, theme);
+        for (const stylesheet of ["css/tokens.css", "css/doc-chats.css"]) {
+          await page.addStyleTag({ content: await readFile(stylesheet, "utf8") });
+        }
+        for (const orientation of ["TD", "LR"]) {
+          await t.test(orientation, async () => {
+            const title = "Cyclic lease review";
+            await showAnswer(page, [
+              {
+                kind: "diagram",
+                title,
+                mermaid: `flowchart ${orientation}
+A[Step A] --> B[Step B] --> C[Step C] --> D[Step D] --> E[Step E]
+A -->|Alpha review needs the example lease before sending| E
+B -->|Bravo review needs the example lease before sending| D
+E --> A`,
+                sources: [suiteA],
+              },
+            ]);
+            const image = page.getByRole("img", { name: title });
+            const pills = image.locator(".doc-chat__diagram-edge-label > rect");
+            const nodes = image.locator(".doc-chat__diagram-node");
+            await expect(pills).toHaveCount(2);
+            await expect(nodes).toHaveCount(5);
+            const frame = await image.boundingBox();
+            assert.ok(frame);
+            const nodeBoxes = await nodes.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()));
+            const pillBoxes = await pills.evaluateAll((pills) => pills.map((pill) => pill.getBoundingClientRect()));
+            for (const [index, pill] of pillBoxes.entries()) {
+              for (const other of [...nodeBoxes, ...pillBoxes.slice(0, index)]) {
+                assert.ok(
+                  pill.right <= other.left ||
+                    other.right <= pill.left ||
+                    pill.bottom <= other.top ||
+                    other.bottom <= pill.top,
+                  "edge-label pills must clear every node and each other",
+                );
+              }
+              assert.ok(
+                pill.left > frame.x &&
+                  pill.right < frame.x + frame.width &&
+                  pill.top > frame.y &&
+                  pill.bottom < frame.y + frame.height,
+                "the SVG frame contains the full pill",
+              );
+            }
+            const paths = image.locator(".doc-chat__diagram-edge > path");
+            await expect(paths).toHaveCount(7);
+            const pathBoxes = await paths.evaluateAll((paths) => paths.map((path) => path.getBoundingClientRect()));
+            for (const path of pathBoxes) {
+              assert.ok(
+                path.left > frame.x &&
+                  path.right < frame.x + frame.width &&
+                  path.top > frame.y &&
+                  path.bottom < frame.y + frame.height,
+                "the SVG frame contains the full edge path",
+              );
+            }
+            for (const pill of await pills.all()) {
+              await pill.scrollIntoViewIfNeeded();
+              assert.ok(
+                await pill.evaluate((rect) => {
+                  const { x, y, height } = rect.getBoundingClientRect();
+                  return document.elementFromPoint(x + 8, y + height / 2) === rect;
+                }),
+                "each pill is hit-testable",
+              );
+              const lines = await pill.locator("..").locator("tspan").all();
+              assert.ok(lines.length > 1, "the pill contains a multiline edge label");
+              for (const line of lines) {
+                assert.ok(
+                  await line.evaluate((element) => {
+                    const { x, y, width, height } = element.getBoundingClientRect();
+                    return document.elementFromPoint(x + width / 2, y + height / 2) === element;
+                  }),
+                  "each label line is hit-testable",
+                );
+              }
+            }
+          });
+        }
+      });
+    }
+  }
+});
+
 test("Doc follows directed edges regardless of flowchart declaration order", async (t) => {
   const page = await visualsPage(t, 1440);
   for (const orientation of ["LR", "TD", "RL", "BT"]) {
