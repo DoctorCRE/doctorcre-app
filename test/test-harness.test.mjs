@@ -145,6 +145,43 @@ test('routed page close waits for an active fixture response', async t => {
   }
 });
 
+for (const stall of ['route handler', 'context close']) {
+  test(`routed page close retires the browser when the ${stall} stalls`, async t => {
+    const lease = await chromium.launch();
+    const { page, close } = await lease.newRoutedPage();
+    const context = page.context();
+    const underlying = context.browser();
+    const { promise: stalled, resolve: release } = Promise.withResolvers();
+    try {
+      if (stall === 'route handler') {
+        const started = Promise.withResolvers();
+        await page.route('http://127.0.0.1:9/stalled', async route => {
+          started.resolve();
+          await stalled;
+          await route.fulfill({ body: 'fixture' }).catch(() => {});
+        });
+        void page.goto('http://127.0.0.1:9/stalled').catch(() => {});
+        await started.promise;
+      } else {
+        const closeContext = context.close.bind(context);
+        context.close = async () => { await stalled; await closeContext(); };
+      }
+
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const closing = close();
+      t.mock.timers.tick(10_000);
+      t.mock.timers.reset();
+      release();
+
+      await assert.rejects(closing, /Playwright routed page close timed out/);
+      assert.equal(underlying.isConnected(), false);
+    } finally {
+      release();
+      await lease.close();
+    }
+  });
+}
+
 test('a context-close error fails the routed page test hook', async () => {
   const harness = new URL('./browser-harness.mjs', import.meta.url).href;
   const script = `

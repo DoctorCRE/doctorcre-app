@@ -101,6 +101,18 @@ function browserEngine(engine) {
       const { browser, close } = await pooled;
       const contexts = new Set();
       let closing;
+      async function finishContextShutdown(closing, resource) {
+        try {
+          return await closeWithin(closing, resource, CONTEXT_CLOSE_MS);
+        } catch (error) {
+          if (error instanceof BrowserCloseTimeout) {
+            if (launched.get(key) === pooled) launched.delete(key);
+            await finishBrowserShutdown(close());
+          }
+          throw error;
+        }
+      }
+
       async function newContext(options = {}) {
           // Sizes follow the pointer: a phone-wide viewport stands for a phone, so it gets a touch screen.
           const context = await browser.newContext({ hasTouch: (options.viewport?.width ?? 1280) <= 760, ...options });
@@ -155,28 +167,22 @@ function browserEngine(engine) {
           const page = await newPage(options, pendingRoutes);
           return {
             page,
-            async close() {
-              // Unrouting can resume a request while its handler is still running.
-              while (pendingRoutes.size) await Promise.allSettled(pendingRoutes);
-              await page.context().close();
+            close() {
+              return finishContextShutdown((async () => {
+                // Unrouting can resume a request while its handler is still running.
+                while (pendingRoutes.size) await Promise.allSettled(pendingRoutes);
+                await page.context().close();
+              })(), 'Playwright routed page');
             },
           };
         },
         close() {
           return closing ??= (async () => {
-            try {
-              const results = await closeWithin(
-                Promise.allSettled([...contexts].map(context => context.close())), 'Playwright context', CONTEXT_CLOSE_MS,
-              );
-              const failed = results.find(result => result.status === 'rejected');
-              if (failed) throw failed.reason;
-            } catch (error) {
-              if (error instanceof BrowserCloseTimeout) {
-                if (launched.get(key) === pooled) launched.delete(key);
-                await finishBrowserShutdown(close());
-              }
-              throw error;
-            }
+            const results = await finishContextShutdown(
+              Promise.allSettled([...contexts].map(context => context.close())), 'Playwright context',
+            );
+            const failed = results.find(result => result.status === 'rejected');
+            if (failed) throw failed.reason;
           })();
         },
       };
