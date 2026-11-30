@@ -1,21 +1,19 @@
 import { setTimeout } from "node:timers/promises";
 
-const [, commit, wait, reader] = process.argv;
+import { readAppRelease } from "./app-release-reader.mjs";
+
+const [, , commit, wait] = process.argv;
 if (
   !commit ||
   !/^[a-f0-9]{40}$/u.test(commit) ||
   !wait ||
   !/^\d+$/u.test(wait) ||
-  !Number.isSafeInteger(Number(wait)) ||
-  !reader
+  !Number.isSafeInteger(Number(wait))
 ) {
-  console.error("Expected a full commit SHA, a wait in seconds, and the reviewed release reader");
+  console.error("Expected a full commit SHA and a wait in seconds");
   process.exit(1);
 }
 
-const { readAppRelease }: typeof import("../scripts/app-release-reader.mjs") = await import(
-  `data:text/javascript,${encodeURIComponent(reader)}`
-);
 const deadline = performance.now() + Number(wait) * 1000;
 let observation = "";
 do {

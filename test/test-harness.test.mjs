@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { startFixture } from '../scripts/fixture-http.mjs';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { componentDocument, chromium, pausedClock, settles, webkitSkipReason } from './browser-harness.mjs';
@@ -49,6 +50,66 @@ test('the after-hook closes successful browsers even when a cached launch reject
     });
   `;
   await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', script], { timeout: 30_000 });
+});
+
+test('routed page close waits for an active fixture response', async t => {
+  const server = await startFixture({ routes: new Map([['/fixture', { body: 'fixture' }]]) });
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  try {
+    const routed = await browser.newRoutedPage();
+    const context = routed.page.context();
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    let started;
+    const routeStarted = new Promise(resolve => { started = resolve; });
+    let routeResult;
+    const routeDone = new Promise(resolve => { routeResult = resolve; });
+    await routed.page.route('**/fixture', async route => {
+      try {
+        const response = await route.fetch();
+        started();
+        await gate;
+        await route.fulfill({ response, body: await response.body() });
+        routeResult(null);
+      } catch (error) { routeResult(error); }
+    });
+    const navigation = routed.page.goto(`${server.origin}/fixture`).catch(() => {});
+    await Promise.race([routeStarted, routeDone.then(error => { if (error) throw error; })]);
+    const closeContext = context.close.bind(context);
+    let closingContext = false;
+    context.close = async () => {
+      closingContext = true;
+      try { await closeContext(); } finally { release(); }
+    };
+    const closing = routed.close();
+    queueMicrotask(() => { if (!closingContext) release(); });
+    await closing;
+    assert.equal(await routeDone, null);
+    await navigation;
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a context-close error fails the routed page test hook', async () => {
+  const harness = new URL('./browser-harness.mjs', import.meta.url).href;
+  const script = `
+    import { test } from 'node:test';
+    import { chromium } from ${JSON.stringify(harness)};
+    test('injected close failure', async t => {
+      const browser = await chromium.launch();
+      const routed = await browser.newRoutedPage();
+      const context = routed.page.context();
+      const close = context.close.bind(context);
+      context.close = async () => { await close(); throw new Error('injected context-close failure'); };
+      t.after(() => routed.close());
+    });
+  `;
+  await assert.rejects(
+    promisify(execFile)(process.execPath, ['--experimental-strip-types', '--input-type=module', '--eval', script], { timeout: 30_000 }),
+    error => error.code !== 0 && /injected context-close failure/.test(error.stdout),
+  );
 });
 
 test('a page loaded after pausedClock runs no timer until the test moves the clock', async () => {

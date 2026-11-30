@@ -103,6 +103,8 @@ body:has(#placeBack:not([hidden])) .app-layout-topbar .app-layout-title { displa
 /* The panel's id outranks app-shell.css's plain heading color. */
 .row-name[data-relationship], #recordPanel #recordTitle[data-relationship] { color: var(--rel); }
 .row-name[data-relationship], .rel-word { display: inline-flex; align-items: center; gap: var(--space-2); }
+body[data-directory="vendors"] .record-row .row-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body[data-directory="vendors"] .record-row .rel-shape { margin-inline-end: var(--space-2); vertical-align: -1px; }
 .rel-shape { flex: none; width: 12px; height: 12px; color: var(--rel); }
 .rel-word { color: var(--fg-muted); font-size: var(--font-size-1); white-space: nowrap; }
 .want-tag { flex: none; padding: 0 6px; border-radius: 5px; background: var(--surface-3); color: var(--fg-muted); font-size: var(--font-size-1); line-height: 18px; white-space: nowrap; }
@@ -263,13 +265,12 @@ body.record-open { overflow: hidden; }
   /* The chip bar's Clear all already sits under the folded filters. */
   body[data-directory="clients"] .filter-row-actions { display: none; }
   /* A vendor is two lines: the colored name and its relationship word, then the territory and the last contact. Each line splits its own width. */
-  body[data-directory="vendors"] :is(.record-row, .record-row:has(.contact-note)) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--space-3); padding-block: var(--space-2); }
+  body[data-directory="vendors"] .record-list:has([data-quick-menu]) { margin-inline-end: calc(-1 * var(--space-3)); }
+  body[data-directory="vendors"] :is(.record-row, .record-row:has(.contact-note)) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--space-2); padding: var(--space-2) var(--space-1); }
   body[data-directory="vendors"] .record-row .row-facts { display: contents; }
   body[data-directory="vendors"] .record-row .row-facts::after { content: ""; order: 3; flex-basis: 100%; }
   body[data-directory="vendors"] .record-row :is([data-fact="Location"], [data-fact="Category"], .row-foot) { display: none; }
-  body[data-directory="vendors"] .record-row .row-head { order: 1; flex: 1 1 0; flex-wrap: nowrap; }
-  body[data-directory="vendors"] .record-row .row-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  body[data-directory="vendors"] .record-row .rel-shape { margin-inline-end: var(--space-2); vertical-align: -1px; }
+  body[data-directory="vendors"] .record-row .row-head { order: 1; flex: 1 1 0; flex-wrap: nowrap; column-gap: var(--space-1); }
   body[data-directory="vendors"] .record-row [data-fact="Relationship"] { order: 2; }
   body[data-directory="vendors"] .record-row [data-fact="Territory"] { order: 4; flex: 1 1 0; }
   body[data-directory="vendors"] .record-row [data-fact="Territory"] .fact-value { color: var(--fg-muted); }
@@ -392,7 +393,7 @@ body[data-directory="clients"] #applyFilters { display: none; }
   body[data-directory="vendors"] :is(.record-list > *, .record-row) { grid-column: 1 / -1; }
   body[data-directory="vendors"] :is(.record-item, .record-row) { display: grid; grid-template-columns: subgrid; }
   body[data-directory="vendors"] :is(.record-row, .record-row:has(.contact-note), .list-head) { grid-template-areas: "head facts note owner"; }
-  body[data-directory="vendors"] .row-facts { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); --territory: 2; }
+  body[data-directory="vendors"] .row-facts { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); column-gap: var(--space-4); --territory: 2; }
   body[data-directory="vendors"] [data-fact="Relationship"] { grid-column: 1; }
   body[data-directory="vendors"] [data-fact="Territory"] { grid-column: var(--territory); }
   body[data-directory="vendors"] :is([data-fact="Category"], [data-fact="Location"]) { display: none; }
@@ -778,3 +779,8 @@ body[data-card-open] .app-layout-main { padding-inline-end: calc(clamp(340px, 28
 html[data-vendor-territory-tiles] .business-shell:has(.vendor-territories:not([hidden])) .search-dock:not(:has(.field-search)) {
   display: none;
 }
+
+.record-list:has([data-quick-menu]) { padding-inline-end: calc(var(--touch) + var(--space-1)); }
+.record-item:has(> [data-quick-menu]) { position: relative; min-height: var(--touch); }
+.record-item > [data-quick-menu] { position: absolute; inset-block-start: 0; inset-inline-end: calc(0px - var(--touch) - var(--space-1)); width: var(--touch); height: var(--touch); padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--fg-muted); cursor: pointer; }
+.record-item > [data-quick-menu]:is(:hover, :focus-visible) { background: var(--surface-2); color: var(--fg); }

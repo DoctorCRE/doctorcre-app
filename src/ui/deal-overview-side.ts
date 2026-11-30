@@ -1,3 +1,5 @@
+import { mountDateInput } from "./date-input.ts";
+
 type Payment = { sent_on: string | null; paid_on: string | null };
 export type DealInvoice = {
   trigger: "lease_signed" | "purchase_closed" | null;
@@ -73,7 +75,8 @@ export function dealPeople(deal: PeopleDeal, parties: readonly Party[]): Person[
       role: roleLabel(party.role),
       href: partyHref(place, party.party_id),
     };
-    const key = `${person.name}|${person.role}`.toLowerCase();
+    const identity = party.party_id ? `id:${party.party_id}` : `name:${person.name.toLowerCase()}`;
+    const key = `${identity}|${party.role}`;
     if (seen.has(key)) continue;
     seen.add(key);
     people.push(person);
@@ -126,4 +129,60 @@ export function dealInvoiceHtml(invoice: unknown, dateWords: (day: string) => st
     `<div><dt>${label}</dt>${days.length ? days.map((day) => `<dd>${esc(dateWords(day))}</dd>`).join("") : "<dd>Not yet</dd>"}</div>`;
   const line = waiting && trigger ? `<p>Goes out when ${GOES_OUT[trigger]}</p>` : "";
   return `${head(line)}<dl class="deal-invoice-marks">${mark("Triggered", triggered_on ? [triggered_on] : [])}${mark("Sent", sent)}${mark("Paid", paid)}</dl></section>`;
+}
+
+export function mountDealDate(input: HTMLInputElement, label: string, changed?: (raw: string) => void) {
+  const doc = input.ownerDocument;
+  const host = doc.createElement("fieldset");
+  host.className = "deal-date-input field";
+  host.disabled = input.disabled;
+  let day: string | null | undefined = input.value || null;
+  let syncing = false;
+  let notify = () => {};
+  mountDateInput(host, {
+    label,
+    value: day,
+    required: input.required,
+    onChange(value) {
+      day = value;
+      if (!syncing) notify();
+    },
+  });
+  host.querySelector('[role="group"]')?.classList.add("field-row");
+  for (const chip of host.querySelectorAll("button")) chip.classList.add("secondary");
+  const field = host.querySelector('input[type="text"]');
+  if (!(field instanceof HTMLInputElement)) throw new Error("Date input unavailable");
+  if (changed) notify = () => changed(field.value);
+  field.id = input.id;
+  field.name = input.name;
+  field.disabled = input.disabled;
+  if (input.min) {
+    field.min = input.min;
+    const calendar = host.querySelector('input[type="date"]');
+    if (calendar instanceof HTMLInputElement) calendar.min = input.min;
+  }
+  field.defaultValue = input.defaultValue;
+  field.value = input.value;
+  if (input.dataset.detailFocus) field.dataset.detailFocus = input.dataset.detailFocus;
+  const labels = Array.from(input.labels ?? []);
+  (labels.find((node) => node.contains(input)) ?? input).replaceWith(host);
+  for (const node of labels) node.remove();
+  return {
+    field,
+    get day() {
+      return day;
+    },
+    setValue(raw: string) {
+      syncing = true;
+      try {
+        field.value = raw;
+        field.dispatchEvent(new Event("input"));
+      } finally {
+        syncing = false;
+      }
+    },
+    setDisabled(disabled: boolean) {
+      host.disabled = disabled;
+    },
+  };
 }

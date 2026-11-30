@@ -14,7 +14,7 @@ Choose Local Deals in Primary navigation or open `/deals`. Open a visible deal h
 
 Existing coverage: `test/local-deals-browser.test.mjs`, `test/dealroom-acceptance-browser.test.mjs` and the Home link tests. The fixture Playwright project also runs the parked-deal journey in `tests/fixtures/staging-controls.spec.mjs`.
 
-- Board stage headings stay above the cards while scrolling. Collapse a stage to see its count and two-name preview, then expand it with Enter. The choice survives Board/List switches for the current page. `test/deal-card-review.test.mjs` covers 100 cards, full practice names, focus visibility, and both themes at phone and desktop widths. Captures stay under `out/test-artifacts/d02-stages/`.
+- Board stage headings stay above the cards while scrolling. Fold a phase to see its name and count, then expand it with Enter. Reload to check that Board remembers each partner’s folds on the device. Switch to List to check that it has independent folds. `test/deal-card-review.test.mjs` covers 100 cards, full practice names, focus visibility, and both themes at phone and desktop widths. Captures stay under `out/test-artifacts/d02-stages/`.
 - Require a visible `.card-open`. Save its title, click, and require visible `main#recordPanel`, matching `#panelTitle` and visible `#detailUpdateForm`.
 - Use **Deals** in the top bar or browser Back, require the workspace hidden, then reopen that same heading and compare the title.
 - The deal snapshot shows the Board step and any other open step with its owner and due date. With engine reads on, matching open step wording appears once with both owners and separate Done buttons. The engine supplies the Home action title for each email follow-up. With an older engine, the heading uses the email subject with addresses removed, or “Email follow-up” when the subject is missing. Choosing Done for one owner leaves the other owner’s step open. `test/dealroom-acceptance-browser.test.mjs` covers both at phone and desktop widths. Refresh updates the summary when an action arrives or is cleared. `test/local-deals-browser.test.mjs` covers both widths. `tests/fixtures/deal-workspace.spec.mjs` checks that a filed call item stays openable from both views and that other open steps appear once.
@@ -31,6 +31,8 @@ Existing coverage: `test/local-deals-browser.test.mjs`, `test/dealroom-acceptanc
 
 - With engine sign-in, open **Review calls** in the deal overview's Next steps to see recent calls, quoted evidence, and suggestion decisions. Accept or Dismiss a pending suggestion. The review shows why Accept is unavailable for a private note or an assignee with an open next step, and still offers Dismiss. The review is complete when no suggestions are pending. An unanswered decision keeps its original key when the partner returns to the deal. From the Deals board, open Call Mode after a recording files. The report reviews the activity on every deal named in the filing receipt and only shows the summary when that activity appears in the signed-in partner’s call list. The engine cases and the Carr control run in `test/partner-sign-in.browser.ts`.
 
+- A failed note save restores the draft on the originating deal. With two deals on the Board, submit a note on the first and delay the response, then open the second and type another note. When the first save is refused, the second draft stays unchanged and the first reappears when that deal is reopened. Edit the restored note in Overview, switch to Activity and save. Activity shows and saves the revised text. `test/deal-overview.browser.ts` covers 390px and 1440px.
+
 - On the new deal read, Next steps lists Open steps (a circle marks one done), then Suggested: each with where it came from, Accept, Edit for a step's wording and date, Dismiss, and the cleaned email under the first suggestion from that email. `test/deal-next-steps.browser.ts` covers it at 1440, 1280 and 500 in light and dark.
 - On the old read, Email follow-ups appears inside each deal room. Review the quoted evidence, choose Confirm, inspect the fresh replacement preview, then Confirm change. Dismiss requires a reason. Refresh deal reloads the pending list. `test/email-followups-browser.test.mjs` covers the scoped deal flow, unavailable reads and empty states at phone and desktop widths. The shared module tests cover pagination, stale preview refusal and uncertain-write recovery.
 
@@ -43,6 +45,9 @@ Existing coverage: `test/local-deals-browser.test.mjs`, `test/dealroom-acceptanc
 - With legacy deal reads, Documents lists canonical deal files through `listDealDocuments` and `deal-documents.v1`. Open a deal, then select Documents. Rows show stored metadata and canonical UUID/hash identity, with no download or sharing controls. `node --test test/deal-documents-browser.test.mjs` verifies 390px and 1440px in both themes, loading, empty and unavailable states, retry, session expiry, bounded pagination and a late response after leaving the deal. Synthetic captures are under `out/test-artifacts/deal-documents/`.
 
 - With engine Deals reads, select Documents to download a filed file or open its extracted text. The text viewer preserves blank pages. With engine Deals saves enabled, use **Upload to this deal** to file a document. `node --test test/partner-sign-in.browser.ts` drives upload, text and download under both sign-in modes.
+
+- In Overview, People keeps distinct party IDs visible even when names and roles match. Open each link and check its record ID.
+- In Lost deals, a missing loss reason displays **Not recorded before this system** under **Reason for loss**. A recorded reason stays visible.
 
 ## Gotchas
 
@@ -82,3 +87,5 @@ companion at start. If the recording's report is still `awaiting_context`
 when this page next looks at it — the page was closed at start, or the index
 failed — it is supplied again then, and the companion processes the
 transcript it already has.
+
+The unfiltered Local Deals headline uses `board.open_deals.count` when the engine supplies it. Owner and shortcut filters count their own visible board cards. The parked count is independent of whether its lane is open. `test/dealroom-acceptance-browser.test.mjs` covers the headline and filters at phone and desktop widths.

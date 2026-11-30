@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { localDeals } from '../js/deal-review-model.js';
-import { autoHtml, automaticPhaseReceipt, renderPhaseReceipt } from '../js/deal-items.js';
+import { autoHtml, automaticPhaseReceipt, renderEndedDealList, renderPhaseReceipt } from '../js/deal-items.js';
 import { urgencyOrder, automaticMove, noteEntries, PHASE_TRIGGERS } from '../js/local-deals-model.js';
 import { carrInterface } from "./carr-contract.mjs";
 
@@ -92,4 +92,12 @@ test('automatic receipts keep their captions and offer Undo only when allowed', 
   const invoice = { ...deal, phase_change: { ...deal.phase_change, source: 'invoice', undoable: true } };
   assert.match(render(invoice), /data-undo-invoice/);
   assert.doesNotMatch(renderInvoiceClose({ ...invoice, phase_change: { ...invoice.phase_change, undoable: false } }, true), /data-undo-invoice/);
+});
+
+test('Lost deals says when its loss reason was not recorded', () => {
+  const nodes = { '#closedSearch': { value: '' }, '#closedCount': {}, '#closedDealsList': {} };
+  const view = { querySelector: key => nodes[key] };
+  const rows = [{ id: 'sample-lost', name: 'Sample Lost Deal', outcome: 'lost', lost_reason: null }];
+  renderEndedDealList(view, { rows, dealTypeLabel: () => '', lost: true });
+  assert.match(nodes['#closedDealsList'].innerHTML, /<dt>Reason for loss<\/dt><dd>Not recorded before this system<\/dd>/);
 });
