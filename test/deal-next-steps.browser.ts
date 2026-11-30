@@ -691,6 +691,33 @@ for (const width of [390, 1440])
     assert.equal(payload.due_on, "2027-01-02");
   });
 
+test("Deal checklist saves an untick after refresh finds a tick whose reply was lost", async (t) => {
+  const progress = stepItemProgressFixture(stepId);
+  const { page, tile } = await openDeal(t, { width: 1440, height: 900 }, "light", { progress });
+  const open = tile.getByRole("list", { name: "Open steps", exact: true });
+  const item = open.getByRole("checkbox", { name: "Send the sample plan", exact: true }).first();
+
+  progress.loseResponse();
+  await item.click();
+  await page.getByText("Could not confirm this item changed. Try again.", { exact: true }).waitFor();
+  assert.equal(await item.isChecked(), false);
+
+  await page.getByRole("button", { name: "Refresh deal" }).dispatchEvent("click");
+  await open.getByText("1 of 3 done", { exact: true }).waitFor();
+  assert.equal(await item.isChecked(), true);
+  const untickResponse = page.waitForResponse((response) => new URL(response.url()).pathname.startsWith(progress.path));
+  await item.click();
+  await untickResponse;
+
+  const [tick, untick] = progress.writes;
+  assert.ok(tick && untick);
+  assert.equal(untick.body.completed, false);
+  assert.equal(untick.body.base_version, 4);
+  assert.notEqual(untick.body.idempotency_key, tick.body.idempotency_key);
+  await open.getByText("0 of 3 done", { exact: true }).waitFor();
+  assert.equal(await item.isChecked(), false);
+});
+
 for (const [width, height] of [
   [1440, 900],
   [1280, 640],

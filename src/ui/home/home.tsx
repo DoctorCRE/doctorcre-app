@@ -1110,7 +1110,7 @@ function Inbox({
     const checklist = item.checklist && (
       <StepChecklist
         checklist={item.checklist}
-        disabled={busy || !!pending || !online || item.source_state !== "needs_attention" || !actor}
+        disabled={waitingCard || busy || !!pending || !online || item.source_state !== "needs_attention" || !actor}
         change={(id, completed) => void changeStepItem(item, id, completed)}
       />
     );

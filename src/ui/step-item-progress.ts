@@ -44,11 +44,17 @@ export async function saveStepItemProgress(
   change: Change,
   send: Sender,
 ): Promise<{ refresh: boolean; message: string }> {
-  const { performCommand, pendingCommand } = await import(new URL("./command-feedback.mjs", import.meta.url).href);
+  const { performCommand, pendingCommand, settleCommand } = await import(
+    new URL("./command-feedback.mjs", import.meta.url).href
+  );
   const operationKey = `step-item:${actor}:${stepId}:${itemId}`;
+  const pending = pendingCommand(commands, operationKey);
+  const retry = pending?.request.completed === change.completed ? pending.request : null;
+  // A reverse click means the displayed item already matches the unanswered request.
+  if (pending?.status === "unknown" && !retry) commands = settleCommand(commands, operationKey, { status: "ok" });
   const result = await performCommand({
     operationKey,
-    args: pendingCommand(commands, operationKey)?.request ?? change,
+    args: retry ?? change,
     getState: () => commands,
     setState: (next: object) => {
       commands = next;

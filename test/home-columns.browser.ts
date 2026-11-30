@@ -2346,6 +2346,47 @@ for (const [width, theme, actor] of [
   });
 }
 
+for (const view of ["row", "detail"] as const)
+  test(`Home shows snoozed checklist progress read-only in the Waiting ${view}`, async (t) => {
+    const progress = stepItemProgressFixture(id(179));
+    const title = "Prepare the sample packet";
+    const home = {
+      ...dashboard,
+      waiting: group([
+        card(179, title, {
+          ...progress.read(),
+          action_version: progress.version,
+          section: "snoozed",
+          disposition: "snoozed",
+          snoozed_until: "2026-12-01T15:00:00Z",
+          primary_action: null,
+        }),
+      ]),
+    };
+    const page = await openHome(t, 1440, 900, [], [], home, undefined, {
+      configure: async (page) => {
+        await page.route(`**${progress.path}*/progress`, async (route) => {
+          const item = new URL(route.request().url()).pathname.split("/").at(-2) ?? "";
+          const response = progress.save(item, route.request().postDataJSON());
+          await route.fulfill({ status: response.status, json: await response.json() });
+        });
+      },
+    });
+    const waiting = page.getByRole("region", { name: "In motion and waiting" });
+    const row = waiting.getByRole("article").filter({ hasText: title });
+    let scope = row;
+    if (view === "detail") {
+      await row.getByRole("link", { name: title, exact: true }).click();
+      scope = page.getByRole("region", { name: `Details for ${title}` });
+    }
+    await scope.getByText("0 of 3 done", { exact: true }).waitFor();
+    const item = scope.getByRole("checkbox", { name: "Send the sample plan", exact: true }).first();
+    assert.equal(await item.isDisabled(), true, `The snoozed item is read-only in its ${view}`);
+    await item.press("Space");
+    assert.equal(await item.isChecked(), false);
+    assert.deepEqual(progress.writes, []);
+  });
+
 for (const [width, height] of [
   [1440, 900],
   [1280, 640],
