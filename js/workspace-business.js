@@ -1,5 +1,6 @@
 import { mountPartyStep } from "./ui-step-repeat.generated.js";
 import { createSharedNote, sharedNoteForm, sharedNotesOn } from "./leads-workspace-app.js";
+import { quickAddParty } from "./ui-quick-add.generated.js";
 import { privateSession } from "./private-session.js";
 import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
 import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
@@ -1980,6 +1981,19 @@ function start() {
     return;
   }
   if ("scrollRestoration" in window.history) window.history.scrollRestoration = "manual";
+  quickAddParty.forms = {
+    activeRecord() {
+      if (view.dataset !== "vendors" || !view.recordId || view.signedOut) return null;
+      const payload = view.record.payload;
+      const partyId = payload?.record.party_id ?? payload?.record.id;
+      const actor = payload?.viewer;
+      const canSave = partySavesOn() && view.record.status === "ready" && payload?.record.id === view.recordId
+        && (actor === "joe" || actor === "dell");
+      return { kind: "vendor", id: partyId ?? view.recordId, label: withoutRecordCodes(payload?.record.name ?? ""),
+        ...(canSave ? { actor } : { disabledReason: partySavesOn() ? "Wait for the vendor to load before adding to it." : "Vendor saves are unavailable on this page." }) };
+    },
+    refresh() { void loadRecord(view.recordId); },
+  };
   if (partySavesOn()) import("./ui-party-editor.generated.js").then(({ mountPartyEditor }) => {
     partyEditor = mountPartyEditor({
       document, client: dealroomClient, dataset: () => view.dataset, facets: () => view.facets, phoneLabel,

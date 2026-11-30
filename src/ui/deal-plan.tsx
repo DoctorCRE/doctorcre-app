@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { savePlanChange, TypicalLengths } from "./deal-plan-lengths.tsx";
@@ -50,6 +50,7 @@ type Inputs = { today: string; viewer: string; request: typeof fetch; reload: ()
       mode: "plan";
       deal: string;
       phase: keyof typeof PHASES;
+      active: boolean;
       plan: Plan;
       steps: SourceStep[];
       canSave: boolean;
@@ -411,6 +412,11 @@ function PlanScreen(props: Inputs) {
     props.mode === "plan" && props.plan.base_version != null
       ? Math.max(props.plan.base_version, savedPlanVersion.current)
       : undefined;
+  const activeForecast = props.mode === "plan" && props.active && !props.plan.forecast_gap && !props.plan.stale;
+  const invalidMoveInUndo = !activeForecast && undo && "todo" in undo.args && undo.args.todo === "move_in";
+  useEffect(() => {
+    if (invalidMoveInUndo) setUndo(undefined);
+  }, [invalidMoveInUndo]);
   const own = props.mode === "plan" ? (props.plan.own_dates ?? {}) : {};
   const factsFor = (id: string) => {
     const [deal, item] = props.mode === "board" ? id.split("/") : ["", id];
@@ -504,7 +510,7 @@ function PlanScreen(props: Inputs) {
       saved = await update(
         planPath,
         { todo: id, target_on: day, base_version: version },
-        `${row.name} expected by ${dayText(day, today)}. What follows moved with it.`,
+        `${row.name} expected by ${dayText(day, today)}.${id === "move_in" ? "" : " What follows moved with it."}`,
         (body) =>
           body.base_version == null
             ? undefined
@@ -561,14 +567,17 @@ function PlanScreen(props: Inputs) {
       selectedFacts?.kind === "step" &&
       selectedFacts.state !== "done" &&
       stepVersion != null) ||
-    (selected?.kind === "todo" &&
-      selected.state === "expected" &&
+    (props.mode === "plan" &&
       version != null &&
-      Boolean(selectedFacts?.kind === "todo" && selectedFacts.state === "expected" && selectedFacts.expected_from_on));
+      selected?.kind === "todo" &&
+      selectedFacts?.kind === "todo" &&
+      (selected.id === "move_in"
+        ? activeForecast && (selectedFacts.state === "undated" || selectedFacts.state === "expected")
+        : selected.state === "expected" && selectedFacts.state === "expected" && selectedFacts.expected_from_on));
   function openItem(id: string) {
     setPanel({ kind: "item", id });
   }
-  const canReset = planPath && props.canSave && version != null && Object.keys(own).length > 0;
+  const canReset = activeForecast && props.canSave && version != null && Object.keys(own).length > 0;
   const statusHost = props.mode === "plan" ? props.statusHost : null;
   const reset = panel?.kind === "reset" && canReset;
   const criticalEdit =
@@ -592,7 +601,7 @@ function PlanScreen(props: Inputs) {
   const feedback = (
     <>
       {status && <small role="status">{status}</small>}
-      {undo && (
+      {undo && !invalidMoveInUndo && (
         <button
           type="button"
           className="btn btn-quiet"
@@ -757,7 +766,7 @@ function PlanScreen(props: Inputs) {
             label="New date"
             required
             disabled={busy}
-            min={"start" in selected && selected.start > today ? selected.start : today}
+            min={selected.id !== "move_in" && "start" in selected && selected.start > today ? selected.start : today}
             value={rowDay(selected)}
           />
           <button className="btn" type="submit" disabled={busy}>

@@ -20,9 +20,7 @@ export function HomeActions({
 }) {
   const add = useRef<HTMLDialogElement>(null);
   function quickAdd() {
-    const shell = document.querySelector<HTMLButtonElement>("[data-quick-add]:not([hidden]):not(:disabled)");
-    if (shell) shell.click();
-    else add.current?.showModal();
+    if (!document.querySelector(".quick-add-trigger[data-quick-add-trigger]")) add.current?.showModal();
   }
   return (
     <section aria-label="Home actions" className="home-utility">
@@ -34,7 +32,7 @@ export function HomeActions({
         <div className="home-utility-controls">
           {cover}
           <a href="/doc-chats#home=catch-up">Ask Doc: Catch me up</a>
-          <button type="button" aria-haspopup="dialog" onClick={quickAdd}>
+          <button type="button" aria-haspopup="dialog" data-quick-add-trigger="" onClick={quickAdd}>
             + Add
           </button>
           <dialog ref={add} className="home-quick-add" aria-labelledby="home-quick-add-title">

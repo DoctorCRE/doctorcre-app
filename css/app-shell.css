@@ -159,7 +159,7 @@ body.has-app-layout, html[data-first-paint] body { margin: 0; padding: 0 0 var(-
 .app-first-loading { display: none; }
 html[data-first-paint] body > .app-first-loading { display: block; margin: 0; padding: var(--pad); color: var(--fg-muted); }
 html[data-first-paint] body > :not(#appShell, .app-first-loading),
-html[data-first-paint] #appShell :is(.app-shell-search, [data-pref="theme"], #colorAssistButton, #callModeButton) { display: none; }
+html[data-first-paint] #appShell :is(.app-shell-search, [data-pref="theme"], #colorAssistButton, #callModeButton, .quick-add-trigger) { display: none; }
 
 .app-layout { --layout-left: var(--sidebar-width); --layout-right: var(--today-width); display: grid; grid-template-columns: var(--layout-left) minmax(0, 1fr) var(--layout-right); min-height: calc(100dvh - var(--layout-bottom)); isolation: isolate; }
 .app-layout[data-sidebar=closed] { --layout-left: 0px; }
@@ -610,3 +610,68 @@ body.has-app-layout:has(> .app-walkthrough[data-position=bottom]) { padding-bott
 .saved-list-views input { min-height: var(--touch); padding-inline: var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-1); color: var(--fg); font: inherit; }
 .saved-list-views [data-views] button { max-width: 100%; overflow-wrap: anywhere; }
 .saved-list-views-feedback:empty, .saved-list-views [data-feedback]:empty { display: none; }
+
+.quick-add-trigger {
+  flex: none;
+  box-sizing: border-box;
+  width: var(--touch);
+  height: var(--touch);
+  padding: 0;
+  border: var(--hairline-width) solid var(--hairline-strong);
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: var(--font-size-5);
+  cursor: pointer;
+}
+@media (max-width: 760px) {
+  .quick-add-trigger { width: 44px; height: 44px; }
+}
+.quick-add-trigger:focus-visible, .quick-add button:focus-visible {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.quick-add {
+  box-sizing: border-box;
+  width: min(24rem, calc(100vw - 2 * var(--space-3)));
+  max-height: calc(100dvh - 2 * var(--space-3));
+  padding: var(--space-4);
+  border: var(--hairline-width) solid var(--hairline-strong);
+  border-radius: var(--radius-3);
+  background: var(--surface-1);
+  color: var(--fg);
+  box-shadow: var(--shadow-overlay);
+}
+.quick-add::backdrop { background: var(--scrim); }
+.quick-add h2 { margin: 0 0 var(--space-3); font-size: var(--font-size-3); }
+.quick-add p { margin: var(--space-1) 0 var(--space-2); color: var(--fg-muted); }
+.quick-add button {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: 0 0 var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: var(--hairline-width) solid var(--hairline-strong);
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+  color: var(--fg);
+  text-align: start;
+  cursor: pointer;
+}
+.quick-add button:disabled { color: var(--fg-muted); cursor: default; }
+.record-card .quick-add-trigger { grid-row: 1; grid-column: -2; justify-self: end; }
+.record-card:not([aria-modal=true]) .quick-add-trigger { display: none; }
+.record-card[aria-modal=true]:has(.quick-add-trigger) .panel-back { grid-column: 1; }
+.quick-add textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: var(--space-1) 0 var(--space-3);
+  font: inherit;
+  color: var(--fg);
+  background: var(--surface-2);
+  border: var(--hairline-width) solid var(--hairline-strong);
+  border-radius: var(--radius-2);
+  padding: var(--space-2);
+}
+.quick-add button[hidden] { display: none; }

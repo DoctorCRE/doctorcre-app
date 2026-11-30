@@ -19,6 +19,7 @@ type Shortcut = { keys: string[]; sequence?: boolean; or?: boolean; description:
 const shortcuts: Shortcut[] = [
   ...destinations.map(({ key, label }) => ({ keys: ["g", key], sequence: true, description: `Go to ${label}` })),
   { keys: ["/"], description: "Search this page, or open the quick switcher" },
+  { keys: ["N"], description: "Quick add" },
   { keys: ["?"], description: "Show keyboard shortcuts" },
   { keys: ["⌘/Ctrl", "K"], description: "Open search" },
   { keys: ["j", "↓"], or: true, description: "Next card (Home, Deals)" },
@@ -138,7 +139,15 @@ function renderHelp(root: Document): HTMLDialogElement {
   return dialog;
 }
 
-export function mountKeyboardShortcuts({ root, openSearch }: { root: Document; openSearch: () => unknown }): {
+export function mountKeyboardShortcuts({
+  root,
+  openSearch,
+  openAdd,
+}: {
+  root: Document;
+  openSearch: () => unknown;
+  openAdd?: (event: KeyboardEvent) => void;
+}): {
   dispose(): void;
 } {
   const win = root.defaultView;
@@ -193,7 +202,8 @@ export function mountKeyboardShortcuts({ root, openSearch }: { root: Document; o
     else if (event.key === "/") {
       event.preventDefault();
       slash();
-    } else if (event.key === "?") {
+    } else if (event.key.toLowerCase() === "n") openAdd?.(event);
+    else if (event.key === "?") {
       event.preventDefault();
       showHelp();
     } else if (homeRowShortcut(root, event.key)) event.preventDefault();

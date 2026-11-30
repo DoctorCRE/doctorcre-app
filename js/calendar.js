@@ -193,6 +193,8 @@ function paintGrid(layout) {
   const kept = timeline ? { top: timeline.scrollTop, height: timeline.clientHeight, slot: timeline.dataset.slot } : null;
   grid.dataset.view = state.view;
   grid.innerHTML = header + weeks.join("");
+  const period = $("calPeriod");
+  if (period) period.textContent = layout.title;
   placeTimeline(grid, kept);
   // Restart the transition on every paint: removing the attribute and reading
   // layout lets the same direction play twice in a row.
@@ -203,8 +205,6 @@ function paintGrid(layout) {
   }
   view.painted = { ...state };
 
-  const period = $("calPeriod");
-  if (period) period.textContent = layout.title;
   $("calPrev")?.setAttribute("aria-label", `Previous ${state.view}`);
   $("calNext")?.setAttribute("aria-label", `Next ${state.view}`);
 }
@@ -430,6 +430,8 @@ function render() {
   const total = ["ready", "partial", "empty"].includes(phase) ? itemCount(periodRows) : "";
   if (count.textContent !== total) count.textContent = total;
   paintState(phase, periodRows);
+  paintComingUp();
+  $("calAsOf").textContent = ["ready", "partial"].includes(view.result.status) ? updatedLabel(view.updatedAt) : "";
   const gridNode = $("calGrid");
   gridNode.setAttribute("aria-busy", String(phase === "loading" || phase === "reading"));
   if (phase === "unauthorized" || phase === "unavailable") {
@@ -438,13 +440,8 @@ function render() {
   } else {
     paintGrid(layout);
   }
-  paintComingUp();
   paintSelection();
   if (focused) document.querySelector(focused)?.focus({ preventScroll: true });
-
-  const asOf = $("calAsOf");
-  if (["ready", "partial"].includes(view.result.status)) asOf.textContent = updatedLabel(view.updatedAt);
-  else asOf.textContent = "";
 }
 
 /* -------------------------------------------------------------- step actions */

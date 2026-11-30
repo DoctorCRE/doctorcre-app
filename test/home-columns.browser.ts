@@ -401,9 +401,10 @@ for (const [width, height] of [
           assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         });
       await add.click();
-      const quickAdd = page.getByRole("dialog", { name: "Quick add" });
-      await quickAdd.waitFor();
-      await quickAdd.getByRole("button", { name: "Close" }).click();
+      const quickAdd = page.getByRole("dialog", { name: "Add a record" });
+      await quickAdd.getByRole("button", { name: "Deal", exact: true }).waitFor({ timeout: 3000 });
+      await quickAdd.getByRole("button", { name: "Cancel", exact: true }).click();
+      assert.equal(await add.evaluate((button) => button === document.activeElement), true);
 
       const strip = page.getByRole("region", { name: "Home overview" });
       await strip

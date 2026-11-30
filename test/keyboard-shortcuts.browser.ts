@@ -15,7 +15,10 @@ test.after(async () => {
 
 type Open = { width?: number; theme?: "light" | "dark"; before?: (page: Page) => Promise<void> };
 async function open(t: TestContext, path: string, { width = 1280, theme = "light", before }: Open = {}): Promise<Page> {
-  const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
+  const page = await browser.newPage({
+    viewport: { width, height: width === 390 ? 844 : 900 },
+    reducedMotion: "reduce",
+  });
   t.after(() => page.close());
   await before?.(page);
   await page.addInitScript((theme) => {
@@ -133,6 +136,7 @@ for (const width of [390, 1440])
         "g then cGo to Calendar",
         "g then vGo to Vendors",
         "/Search this page, or open the quick switcher",
+        "NQuick add",
         "?Show keyboard shortcuts",
         "⌘/Ctrl + KOpen search",
         "j or ↓Next card (Home, Deals)",
@@ -180,6 +184,93 @@ test("closing the shortcut list returns focus to the element that had it", async
   await helpDialog(page).waitFor({ state: "detached" });
   assert.equal(await home.evaluate((node) => node === document.activeElement), true);
 });
+
+for (const width of [390, 1440]) {
+  test(`Cmd+K Escape leaves Keyboard shortcuts focused at ${width}px`, async (t) => {
+    const page = await open(t, "/", { width, before: useMacShortcuts });
+    await page.keyboard.press("?");
+    const close = helpDialog(page).getByRole("button", { name: "Close keyboard shortcuts" });
+    await close.waitFor();
+    await close.focus();
+
+    await page.keyboard.press("Meta+k");
+    const search = switcher(page);
+    await search.getByRole("combobox", { name: "Jump to" }).waitFor();
+    await page.keyboard.press("Escape");
+    await search.waitFor({ state: "detached" });
+    assert.equal(await helpDialog(page).isVisible(), true);
+    assert.equal(await isFocused(close), true);
+  });
+
+  test(`Cmd+K New deal replaces Keyboard shortcuts at ${width}px`, async (t) => {
+    const page = await open(t, "/", { width, before: useMacShortcuts });
+    await page.keyboard.press("?");
+    const help = helpDialog(page);
+    await help.waitFor();
+
+    await page.keyboard.press("Meta+k");
+    const search = switcher(page);
+    await search.getByRole("option", { name: "New deal", exact: true }).click();
+    await search.waitFor({ state: "detached" });
+    assert.equal(await help.isVisible(), false);
+    const name = page.getByRole("dialog", { name: "Add deal" }).getByRole("textbox", { name: "Deal name" });
+    await name.waitFor();
+    assert.equal(await isFocused(name), true);
+  });
+
+  test(`Cmd+K New deal preserves the open Add deal draft at ${width}px`, async (t) => {
+    const page = await open(t, "/deals", { width, before: useMacShortcuts });
+    await page.getByRole("button", { name: "Add deal", exact: true }).first().click();
+    const editor = page.getByRole("dialog", { name: "Add deal" });
+    const name = editor.getByRole("textbox", { name: "Deal name" });
+    const draft = "Draft Deal for Example Practice";
+    await name.fill(draft);
+
+    await page.keyboard.press("Meta+k");
+    const search = switcher(page);
+    const jump = search.getByRole("combobox", { name: "Jump to" });
+    await jump.fill("new deal");
+    await jump.press("Enter");
+
+    await search.waitFor({ state: "detached" });
+    await editor.waitFor();
+    assert.equal(await name.inputValue(), draft);
+    assert.equal(await isFocused(name), true);
+  });
+}
+
+test("Cmd+K New deal closes the modal Vendor card at 390px", async (t) => {
+  const page = await open(t, "/vendors?mode=live&all=true", {
+    width: 390,
+    before: async (page) => {
+      await useMacShortcuts(page);
+      await page.route("**/vendors?mode=live**", async (route) => {
+        const response = await route.fetch();
+        const html = await response.text();
+        await route.fulfill({ response, body: html.replace("<html", "<html data-clients-vendors-from-engine") });
+      });
+    },
+  });
+  await page.locator(".record-row[data-record-id]").first().click();
+  const close = page.getByRole("button", { name: "Close record" });
+  await close.waitFor();
+  await close.focus();
+
+  await page.keyboard.press("Meta+k");
+  const search = switcher(page);
+  await search.getByRole("option", { name: "New deal", exact: true }).click();
+  await search.waitFor({ state: "detached" });
+  assert.equal(await close.isVisible(), false);
+  await page.getByRole("dialog", { name: "Add deal" }).getByRole("textbox", { name: "Deal name" }).waitFor();
+
+  await page.goBack();
+  await page.waitForURL((url) => url.pathname === "/vendors" && !url.searchParams.has("record"));
+  assert.equal(await close.isVisible(), false);
+});
+
+async function useMacShortcuts(page: Page) {
+  await page.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => "MacIntel" }));
+}
 
 test("? lists Go to Calendar", async (t) => {
   const page = await open(t, "/");
@@ -350,7 +441,7 @@ const prospectRows = ["Example Prospect Alder", "Example Prospect Beech"].map((n
 }));
 
 // The seeded board, with the Prospects lane turned on and fed synthetic rows.
-async function withProspects(page: Page) {
+async function withProspects(page: Page, nextDealSaves = false) {
   await page.route("**/mcp", async (route) => {
     const request = route.request();
     const call = request.method() === "POST" ? request.postDataJSON() : null;
@@ -359,7 +450,11 @@ async function withProspects(page: Page) {
     const envelope = await response.json();
     const content = envelope?.result?.content?.[0];
     if (content?.type === "text")
-      content.text = JSON.stringify({ ...JSON.parse(content.text), engine_prospects: true });
+      content.text = JSON.stringify({
+        ...JSON.parse(content.text),
+        engine_prospects: true,
+        ...(nextDealSaves && { next_deal_saves: true }),
+      });
     return route.fulfill({ response, json: envelope });
   });
   await page.route("**/api/engine/prospects**", (route) => {
@@ -722,4 +817,237 @@ test("Escape after S returns focus to the row so j, E and S keep working", async
   assert.equal(await focused(page), names[1]?.trim());
   await page.keyboard.press("s");
   await menu.waitFor();
+});
+
+test("N leaves an existing editor and shortcut dialog in control", async (t) => {
+  const page = await open(t, "/leads");
+  const field = page.locator("#leadSearch");
+  await field.press("n");
+  assert.equal(await field.inputValue(), "n");
+  assert.equal(await isFocused(field), true);
+  const picker = page.getByRole("dialog", { name: "Add a record" });
+  assert.equal(await picker.count(), 0);
+  await page.locator(".quick-switcher-toggle").focus();
+  await page.keyboard.press("?");
+  const help = helpDialog(page);
+  await help.waitFor();
+  await help.getByRole("row", { name: "N Quick add" }).waitFor();
+  await page.keyboard.press("n");
+  assert.equal(await picker.count(), 0);
+  assert.equal(await help.isVisible(), true);
+});
+
+async function openCalendarDay(t: TestContext, width: number) {
+  const page = await open(t, "/calendar?view=month&d=2026-10-01", { width });
+  const day = page.locator('[data-select-day="2026-10-01"]');
+  await day.click();
+  const panel = page.locator("#dayPanel");
+  await panel.waitFor();
+  const plus = page.getByRole("button", { name: "Quick add", exact: true });
+  const chord = await page.locator(".quick-switcher-toggle").getAttribute("aria-keyshortcuts");
+  assert.ok(chord);
+  return { page, day, panel, plus, chord, close: panel.getByRole("button", { name: "Close day" }) };
+}
+
+for (const action of ["+", "N", "Cmd+K"]) {
+  test(`Calendar at 1440×900 leaves ${action} available with a day open`, async (t) => {
+    const { page, day, panel, plus, chord, close } = await openCalendarDay(t, 1440);
+    assert.equal(await panel.evaluate((node) => node.matches(":modal")), false);
+
+    if (action === "+") {
+      assert.equal(
+        await plus.evaluate((node) => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }),
+        true,
+        "the center of + must receive clicks",
+      );
+      await plus.click();
+    } else {
+      await day.focus();
+      await page.keyboard.press(action === "N" ? "n" : chord);
+    }
+
+    const dialog = action === "Cmd+K" ? switcher(page) : page.getByRole("dialog", { name: "Add a record" });
+    if (action === "Cmd+K") await dialog.getByRole("combobox", { name: "Jump to" }).waitFor();
+    else assert.equal(await dialog.isVisible(), true, `${action} must open Quick add`);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await isFocused(action === "+" ? plus : day), true);
+    assert.equal(await panel.isVisible(), true);
+    await close.click();
+    await panel.waitFor({ state: "hidden" });
+  });
+}
+
+test("Calendar at 390×844 blocks bare N and restores modal day focus after Cmd+K", async (t) => {
+  const { page, panel, plus, chord, close } = await openCalendarDay(t, 390);
+  assert.equal(await panel.evaluate((node) => node.matches(":modal")), true);
+  const picker = page.getByRole("dialog", { name: "Add a record" });
+  await close.focus();
+  await page.keyboard.press("n");
+  assert.equal(await picker.count(), 0);
+  assert.equal(await isFocused(close), true);
+  await page.keyboard.press(chord);
+  const search = switcher(page);
+  await search.getByRole("combobox", { name: "Jump to" }).waitFor();
+  await page.keyboard.press("Escape");
+  await search.waitFor({ state: "detached" });
+  assert.equal(await panel.isVisible(), true);
+  assert.equal(await isFocused(close), true);
+  await close.click();
+  await panel.waitFor({ state: "hidden" });
+
+  await plus.click();
+  await picker.waitFor();
+  await page.keyboard.press("Escape");
+  await picker.waitFor({ state: "detached" });
+  assert.equal(await isFocused(plus), true);
+});
+
+test("Calendar at 390×844 opens Add deal from Cmd+K and closes the day", async (t) => {
+  const { page, panel, chord } = await openCalendarDay(t, 390);
+  assert.equal(await panel.evaluate((node) => node.matches(":modal")), true);
+  await page.keyboard.press(chord);
+  await switcher(page).getByRole("option", { name: "New deal", exact: true }).click();
+  await page.getByRole("dialog", { name: "Add deal" }).getByRole("textbox", { name: "Deal name" }).waitFor();
+
+  await page.goBack();
+  await page.waitForURL("**/calendar?view=month&d=2026-10-01");
+  await panel.waitFor({ state: "hidden" });
+});
+
+const leadDrawerId = "30000000-0000-0000-0000-000000000001";
+const leadPartyId = "30000000-0000-0000-0000-000000001000";
+const vendorDrawerId = "00000000-0000-4000-8000-000000000001";
+const vendorPartyId = "00000000-0000-4000-8000-000000000501";
+const savedId = "00000000-0000-4000-8000-000000000601";
+
+for (const width of [390, 1440]) {
+  for (const theme of ["light", "dark"] as const) {
+    for (const kind of ["Lead", "Vendor"] as const) {
+      for (const entry of ["direct link", "list drawer"]) {
+        test(`Quick add saves Step and Note for the open ${kind} from a ${entry} at ${width}px in ${theme}`, async (t) => {
+          const lead = kind === "Lead";
+          const path = lead ? "/leads?mode=live" : "/vendors?mode=live&all=true";
+          const record = lead ? `&lead=${leadDrawerId}` : `&record=${vendorDrawerId}`;
+          const checkNote = lead && entry === "direct link" && width === 1440 && theme === "light";
+          const writes: unknown[] = [];
+          const noteKeys: string[] = [];
+          const page = await open(t, path + (entry === "direct link" ? record : ""), {
+            width,
+            theme,
+            before: async (page) => {
+              await page.route("**/api/engine/next-steps", async (route) => {
+                const { party_id, what, owner, idempotency_key } = route.request().postDataJSON();
+                assert.ok(idempotency_key);
+                assert.equal(route.request().method(), "POST");
+                assert.equal(await route.request().headerValue("x-carr-csrf"), "synthetic-qa-joe");
+                writes.push({ party_id, what, owner });
+                await route.fulfill({ status: 201, json: { next_step_id: savedId } });
+              });
+              await page.route("**/api/engine/activities", async (route) => {
+                const { about, kind, summary, idempotency_key } = route.request().postDataJSON();
+                assert.ok(idempotency_key);
+                assert.equal(route.request().method(), "POST");
+                assert.equal(await route.request().headerValue("x-carr-csrf"), "synthetic-qa-joe");
+                noteKeys.push(idempotency_key);
+                if (checkNote && noteKeys.length === 1) {
+                  await route.fulfill({ status: 502, json: { error: "carr_unavailable" } });
+                  return;
+                }
+                writes.push({ about, kind, summary });
+                await route.fulfill({ status: 201, json: { activity_id: savedId } });
+              });
+              if (lead) return;
+              await page.route("**/vendors?mode=live**", async (route) => {
+                const response = await route.fetch();
+                const html = await response.text();
+                await route.fulfill({
+                  response,
+                  body: html.replace("<html", "<html data-clients-vendors-from-engine"),
+                });
+              });
+              await page.route(`**/api/v1/business/vendors/${vendorDrawerId}**`, async (route) => {
+                const response = await route.fetch();
+                const body = await response.json();
+                if (body.record) body.record.party_id = vendorPartyId;
+                await route.fulfill({ response, json: body });
+              });
+            },
+          });
+          page.setDefaultTimeout(5000);
+          const detail = page.locator(lead ? "#leadDetail[open]" : "#recordPanel");
+          if (entry === "list drawer") {
+            const row = lead
+              ? page.locator(`[data-lead-id="${leadDrawerId}"] .lead-open`)
+              : page.locator(`.record-row[data-record-id="${vendorDrawerId}"]`);
+            await row.click();
+          }
+          await detail.getByRole("heading", { name: lead ? "Contact" : "Conversations", exact: true }).waitFor();
+          const plus = (lead || width === 390 ? detail : page).getByRole("button", { name: "Quick add" });
+          const title = (await detail.locator(lead ? "#detailTitle" : "#recordTitle").textContent())?.trim() ?? "";
+          assert.ok(title);
+          for (const action of ["Step", "Note"]) {
+            await plus.click();
+            const picker = page.getByRole("dialog", { name: "Add a record" });
+            assert.equal(await picker.getByRole("button", { name: "Critical date", exact: true }).isDisabled(), true);
+            await picker.getByText("Critical date saves are unavailable.", { exact: true }).waitFor();
+            await picker.getByRole("button", { name: action, exact: true }).click();
+            const editor = page.getByRole("dialog", { name: `Add ${action.toLowerCase()}` });
+            await editor.getByText(title, { exact: true }).waitFor();
+            const field = editor.getByRole("textbox", { name: action, exact: true });
+            assert.equal(await isFocused(field), true);
+            await field.fill(`Example ${action.toLowerCase()}`);
+            await editor.getByRole("button", { name: `Save ${action.toLowerCase()}` }).click();
+            if (checkNote && action === "Note") {
+              await editor
+                .getByRole("status")
+                .getByText("The save could not be confirmed.", { exact: false })
+                .waitFor();
+              await editor.getByRole("button", { name: "Check outcome" }).click();
+              await editor.getByText("Note saved.", { exact: true }).waitFor();
+              assert.deepEqual(noteKeys, [noteKeys[0], noteKeys[0]]);
+            }
+            await editor.getByRole("status").getByText(`${action} saved.`, { exact: true }).waitFor();
+            await editor.getByRole("button", { name: "Done" }).click();
+            assert.equal(await isFocused(plus), true);
+            assert.equal(await detail.isVisible(), true);
+          }
+          const party_id = lead ? leadPartyId : vendorPartyId;
+          assert.deepEqual(writes, [
+            { party_id, what: "Example step", owner: "joe" },
+            { about: [{ party_id }], kind: "note", summary: "Example note" },
+          ]);
+        });
+      }
+    }
+    test(`legacy Deals explain why Quick add Step is unavailable at ${width}px in ${theme}`, async (t) => {
+      const page = await open(t, "/deals?mode=live&deal=qa-deal-1", { width, theme });
+      await page.getByRole("button", { name: "Add update", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Quick add" }).click();
+      const picker = page.getByRole("dialog", { name: "Add a record" });
+      assert.equal(await picker.getByRole("button", { name: "Step", exact: true }).isDisabled(), true);
+      await picker.getByText("This Deals view requires an update to save a step.", { exact: true }).waitFor();
+      assert.equal(await picker.getByRole("button", { name: "Note", exact: true }).isEnabled(), true);
+    });
+  }
+}
+
+test("Quick add Prospect opens the existing form on the Deals list", async (t) => {
+  const page = await open(t, "/deals?mode=live&view=list", {
+    before: async (page) => {
+      await withProspects(page, true);
+    },
+  });
+  await page.getByRole("button", { name: "Add prospect" }).waitFor();
+  await page.keyboard.press("n");
+  const picker = page.getByRole("dialog", { name: "Add a record" });
+  await picker.getByRole("button", { name: "Prospect" }).click();
+  const name = page.getByRole("textbox", { name: "Prospect name" });
+  await name.waitFor();
+  assert.equal(await isFocused(name), true);
+  await name.press("Escape");
+  await name.waitFor({ state: "detached" });
 });
