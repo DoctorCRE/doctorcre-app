@@ -163,7 +163,7 @@ export function mountRecordPanel(options: Options) {
   const { history, location } = win;
   const subscribe = new AbortController();
   const subscription = { signal: subscribe.signal };
-  const closed = new Map<string, { selection: PanelSelection; returnKey: string | null }>();
+  let lastClosed: { hostKey: string; selection: PanelSelection; returnKey: string | null } | null = null;
   const url = (path: string) => new URL(path, location.origin);
   const route = (path: string) => routeOf(url(path), options.hostFor(url(path)));
   const fallback = (path: string) => hostUrl(url(path), options.hostFor(url(path)));
@@ -227,10 +227,13 @@ export function mountRecordPanel(options: Options) {
     );
   }
 
-  const hostKey = () => options.hostFor(url(entry.path)).key;
+  const hostKey = (path: string) => options.hostFor(url(path)).key;
   const modalOpen = () => Boolean(document.querySelector("dialog:modal"));
-  const availableSlot = () =>
-    partner && !leaving && selection.mode === "host" && !modalOpen() ? closed.get(hostKey()) : undefined;
+
+  function availableSlot() {
+    if (!partner || leaving || selection.mode !== "host" || modalOpen()) return null;
+    return lastClosed?.hostKey === hostKey(entry.path) ? lastClosed : null;
+  }
 
   function refreshReopen() {
     reopenButton.hidden = !availableSlot();
@@ -387,10 +390,11 @@ export function mountRecordPanel(options: Options) {
     if (selection.mode !== "beside" || !selection.selection || route(path).mode !== "host") return;
     const origin = currentOrigin();
     if ((origin?.path ?? pathOf(fallback(entry.path))) !== path) return;
-    closed.set(options.hostFor(url(path)).key, {
+    lastClosed = {
+      hostKey: hostKey(path),
       selection: selection.selection,
       returnKey: origin?.returnKey ?? null,
-    });
+    };
   }
 
   function go(point: Point, kind: "approved" | "restore", offset: number) {
@@ -412,25 +416,26 @@ export function mountRecordPanel(options: Options) {
     if (approved === "restore") return;
 
     const from = entry;
+    const origin = currentOrigin();
+    const restore = origin?.path === path ? origin : null;
+    const previous = entry.previous;
+    const hostIndex =
+      !incoming && restore ? (restore.index ?? (previous?.path === path ? previous.index : undefined)) : undefined;
     if (!approved && !(await allowDeparture())) {
       if (revision !== popVersion || entry !== from || leaving) return;
-      const offset = target ? entry.index - target.index : 0;
+      const offset = entry.index - (target?.index ?? hostIndex ?? entry.index);
       if (offset) go(entry, "restore", offset);
       else store(entry, "pushState");
       return;
     }
     if (revision !== popVersion || entry !== from || leaving) return;
 
-    const origin = currentOrigin();
-    const restore = origin?.path === path ? origin : null;
     if (target) {
       if (target.index < entry.index) rememberClose(path);
       show(target, restore);
       return;
     }
-    const previous = entry.previous;
-    const hostIndex = restore?.index ?? (previous?.path === path ? previous.index : undefined);
-    const restoreHost = !incoming && restore && hostIndex !== undefined;
+    const restoreHost = hostIndex !== undefined;
     // Keep the known host in this history scope so Forward can reopen the record.
     const next = restoreHost
       ? { ...entry, path, index: hostIndex, previous: null, origin: null, beside: null }
@@ -561,7 +566,7 @@ export function mountRecordPanel(options: Options) {
       popVersion++;
       traversal = null;
       confirmation = null;
-      closed.clear();
+      lastClosed = null;
       read?.abort();
       refreshReopen();
     },
@@ -599,7 +604,7 @@ export function mountRecordPanel(options: Options) {
       if (next === partner) return;
       partner = next;
       confirmation = null;
-      closed.clear();
+      lastClosed = null;
       traversal = null;
       const clean = fresh(partner, pathOf(fallback(entry.path)));
       store(clean, "replaceState");
@@ -610,7 +615,7 @@ export function mountRecordPanel(options: Options) {
       leaving = true;
       subscribe.abort();
       read?.abort();
-      closed.clear();
+      lastClosed = null;
       panel.close();
       host.hidden = false;
       reopenButton.hidden = true;

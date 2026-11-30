@@ -64,6 +64,16 @@ const click = (page: Page, id: string) => page.locator(`#${id}`).click();
 const reopen = (page: Page) => page.getByRole("button", { name: "Reopen last record" });
 const close = (page: Page) => page.getByRole("button", { name: "Close record" }).click();
 
+function reopenShortcut(page: Page, id: string) {
+  return page
+    .locator(`#${id}`)
+    .evaluate((control) =>
+      control.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "T", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      ),
+    );
+}
+
 type Action = {
   [Name in keyof RecordPanelFixture]: [Name, ...Parameters<RecordPanelFixture[Name]>];
 }[keyof RecordPanelFixture];
@@ -275,7 +285,38 @@ for (const width of [390, 1440]) {
     await expect(reopen(page)).toBeVisible();
   });
 
-  test(`${width}px reopens only eligible closes and rereads each host under current access`, async (t) => {
+  test(`${width}px returns to the exact beside record after cancelling a dirty two-entry Back`, async (t) => {
+    const page = await open(t, width);
+    await fixture(page, "unmanageHost");
+    await click(page, "deal");
+    const beside = `${origin + board}&beside=deal%3Adeal-one&beside-source=next_step%3Astep-one`;
+    await expect(page).toHaveURL(beside);
+    await page.getByRole("button", { name: "Open as page" }).click();
+    const expanded = `${origin}/deals?deal=deal-one`;
+    await expect(page).toHaveURL(expanded);
+    const recordDraft = page.getByRole("textbox", { name: "Record draft" });
+    await recordDraft.fill("Keep this edit");
+    await title(page).focus();
+
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          window.addEventListener("popstate", () => resolve(), { once: true });
+          history.go(-2);
+        }),
+    );
+    await expect(recordDraft).toBeFocused();
+    await expect(page).toHaveURL(expanded);
+    await expect(recordDraft).toHaveValue("Keep this edit");
+
+    await fixture(page, "discard");
+    await page.getByRole("button", { name: "Return beside" }).click();
+    await expect(page).toHaveURL(beside);
+    await expect(title(page)).toHaveText("Example deal");
+    await expect(title(page)).toBeFocused();
+  });
+
+  test(`${width}px offers only the latest eligible close on its host and rereads it under current access`, async (t) => {
     const page = await open(t, width);
     await click(page, "deal");
     await expect(reopen(page)).toBeHidden();
@@ -294,36 +335,21 @@ for (const width of [390, 1440]) {
     await page.goBack();
     await expect(reopen(page)).toBeVisible();
     await page.locator("#draft").focus();
-    assert.equal(
-      await page
-        .locator("#draft")
-        .evaluate((field) =>
-          field.dispatchEvent(
-            new KeyboardEvent("keydown", { key: "T", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }),
-          ),
-        ),
-      true,
-    );
+    assert.equal(await reopenShortcut(page, "draft"), true);
     await click(page, "modal");
     await expect(reopen(page)).toBeHidden();
     await click(page, "dismiss");
     await expect(reopen(page)).toBeVisible();
     await click(page, "board");
-    assert.equal(
-      await page
-        .locator("#board")
-        .evaluate((control) =>
-          control.dispatchEvent(
-            new KeyboardEvent("keydown", { key: "T", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }),
-          ),
-        ),
-      false,
-    );
-    await expect(title(page)).toHaveText("Example deal");
-    await close(page);
+    await expect(page).toHaveURL(origin + board);
+    await expect(reopen(page)).toBeHidden();
+    assert.equal(await reopenShortcut(page, "board"), true);
+    await expect(title(page)).toBeHidden();
+    await expect(page).toHaveURL(origin + board);
     await click(page, "leads");
+    await expect(reopen(page)).toBeVisible();
     await fixture(page, "leadTitle", "Renamed exact-only lead");
-    await reopen(page).click();
+    assert.equal(await reopenShortcut(page, "leads"), false);
     await expect(title(page)).toHaveText("Renamed exact-only lead");
     await expect(title(page)).toBeFocused();
     await expect(reopen(page)).toBeHidden();
