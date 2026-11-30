@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { expect } from "@playwright/test";
 import { build } from "esbuild";
 import type { Page } from "playwright";
 import { chromium, componentDocument } from "./browser-harness.mjs";
+import { ownedServer } from "./fixture-probe.ts";
 import { directoryFixture, vendorRoster } from "./fixtures/vendor-directory.synthetic.mjs";
 import { routeLeads } from "./leads-browser-fixture.mjs";
 import { id, lead, workspace } from "./leads-workspace-fixture.mjs";
@@ -198,18 +200,22 @@ for (const width of [390, 1440]) {
 const token = "synthetic-test-token";
 const vendorId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-async function directoryPage(page: Page, theme: "light" | "dark") {
-  await page.addInitScript((theme) => {
-    localStorage.setItem("dealroom-theme", theme);
-    const observer = new MutationObserver(() => {
-      if (!document.documentElement) return;
-      document.documentElement.setAttribute("data-directory-selection", "");
-      if (location.pathname === "/vendors")
-        document.documentElement.setAttribute("data-clients-vendors-from-engine", "");
-      observer.disconnect();
-    });
-    observer.observe(document, { childList: true });
-  }, theme);
+async function directoryPage(page: Page, theme: "light" | "dark", { territories = false } = {}) {
+  await page.addInitScript(
+    ({ theme, territories }) => {
+      localStorage.setItem("dealroom-theme", theme);
+      const observer = new MutationObserver(() => {
+        if (!document.documentElement) return;
+        if (location.pathname !== "/clients") document.documentElement.setAttribute("data-directory-selection", "");
+        if (location.pathname !== "/leads")
+          document.documentElement.setAttribute("data-clients-vendors-from-engine", "");
+        if (territories) document.documentElement.setAttribute("data-vendor-territory-tiles", "");
+        observer.disconnect();
+      });
+      observer.observe(document, { childList: true });
+    },
+    { theme, territories },
+  );
 }
 
 async function returnToTab(page: Page) {
@@ -229,6 +235,30 @@ async function selectRecord(page: Page, name: string, width: number) {
     await checkbox.check();
   }
   assert.equal(await checkbox.isChecked(), true);
+}
+
+async function routeVendorResults(page: Page, roster = vendorRoster()) {
+  await page.route("**/api/v1/business/vendors**", (route) => {
+    const payload = directoryFixture(route.request().url(), { roster });
+    if (Array.isArray(payload.rows)) {
+      for (const row of payload.rows) row.revision = "11";
+    }
+    return route.fulfill({ json: payload });
+  });
+  await page.route("**/api/engine/vendors/selection", (route) => {
+    const intent: Request = route.request().postDataJSON();
+    return route.fulfill({ json: { status: "saved", id: intent.id, revision: "12", undoable: true } });
+  });
+}
+
+async function collapseResults(page: Page) {
+  const results = page.getByRole("list", { name: "Selection results" });
+  await results.focus();
+  await page.keyboard.press("Escape");
+  const toggle = page.getByText("Group selection", { exact: true });
+  await expect(toggle).toBeFocused();
+  await expect(results).toBeHidden();
+  return toggle;
 }
 
 for (const [width, theme] of [
@@ -277,12 +307,13 @@ for (const [width, theme] of [
       .waitFor();
     assert.equal(await undo.count(), 20);
     if (width === 1440) {
-      const finalTop = await boardTop();
-      assert.ok(finalTop - initialTop <= 225, `board moved from ${initialTop}px to ${finalTop}px`);
-      const mainOverflow = await page
-        .locator(".app-layout-main")
-        .evaluate((element) => element.scrollHeight - element.clientHeight);
-      assert.ok(mainOverflow <= 0, `main overflowed by ${mainOverflow}px`);
+      assert.equal(initialTop, 104);
+      assert.equal(await boardTop(), initialTop);
+      const main = await page.locator(".app-layout-main").evaluate((element) => ({
+        overflow: element.scrollHeight - element.clientHeight,
+        scrollTop: element.scrollTop,
+      }));
+      assert.deepEqual(main, { overflow: 0, scrollTop: 0 });
       assert.equal(
         await page.evaluate(() => {
           const root = document.documentElement;
@@ -506,22 +537,15 @@ for (const [width, theme] of [
     const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
     await directoryPage(page, theme);
     await routeLeads(page, { actor: "joe" });
-    const roster = vendorRoster();
-    await page.route("**/api/v1/business/vendors**", (route) => {
-      const payload = directoryFixture(route.request().url(), { roster });
-      if (Array.isArray(payload.rows)) {
-        for (const row of payload.rows) row.revision = "11";
-      }
-      return route.fulfill({ json: payload });
-    });
-    await page.route("**/api/engine/vendors/selection", (route) => {
-      const intent: Request = route.request().postDataJSON();
-      return route.fulfill({ json: { status: "saved", id: intent.id, revision: "12", undoable: true } });
-    });
+    await routeVendorResults(page);
 
     await page.goto("http://localhost/vendors?all=true&sort=name&mode=live");
     const table = page.locator(".list-region");
-    const tableTop = () => table.evaluate((element) => element.getBoundingClientRect().top);
+    const tableTop = () =>
+      table.evaluate(
+        (element) =>
+          element.getBoundingClientRect().top + (element.closest(".app-layout-main")?.scrollTop ?? 0) + window.scrollY,
+      );
     await page.getByText("Demo Partner 01", { exact: true }).waitFor();
     const initialTop = await tableTop();
     for (let n = 1; n <= 20; n++) await selectRecord(page, `Demo Partner ${String(n).padStart(2, "0")}`, width);
@@ -538,9 +562,12 @@ for (const [width, theme] of [
     await page.getByText("0 selected", { exact: true }).waitFor();
     assert.equal(await undo.count(), 20);
     if (width === 1440) {
-      const finalTop = await tableTop();
-      assert.ok(finalTop - initialTop <= 225, `table moved from ${initialTop}px to ${finalTop}px`);
+      assert.equal(await tableTop(), initialTop);
     } else {
+      const toggle = await collapseResults(page);
+      const hitTarget = await toggle.boundingBox();
+      assert.ok(hitTarget && hitTarget.height >= 44);
+      await toggle.tap();
       const button = await undo.last().boundingBox();
       assert.ok(button && button.height >= 44);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -681,3 +708,109 @@ for (const [width, theme] of [
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   });
 }
+
+for (const theme of ["light", "dark"] as const) {
+  test(`Banking keeps 11 whole vendor rows with three territory rows and 20 results in ${theme}`, async (t) => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1280, height: 640 } });
+    await directoryPage(page, theme, { territories: true });
+    await routeLeads(page, { actor: "joe" });
+    await routeVendorResults(page, vendorRoster({ markets: true }));
+
+    await page.goto("http://localhost/vendors?category=banker&sort=name&mode=live");
+    const territories = page.getByRole("group", { name: "Territories" }).getByRole("button");
+    await territories.last().waitFor();
+    assert.equal(
+      await territories.evaluateAll((tiles) => new Set(tiles.map((tile) => tile.getBoundingClientRect().top)).size),
+      3,
+    );
+    const table = page.locator(".list-region");
+    const wholeRows = () =>
+      table.evaluate((element) => {
+        const top = element.querySelector(".list-head")?.getBoundingClientRect().bottom ?? 0;
+        const bottom = Math.min(element.getBoundingClientRect().bottom, innerHeight);
+        return [...element.querySelectorAll(".record-row")].filter((row) => {
+          const rect = row.getBoundingClientRect();
+          return rect.top >= top && rect.bottom <= bottom;
+        }).length;
+      });
+    await page.getByText("Demo Partner 01", { exact: true }).waitFor();
+    const initialRows = await wholeRows();
+    assert.ok(initialRows >= 11, `initial table shows ${initialRows} whole vendor rows`);
+    for (let n = 1; n <= 39; n += 2) await selectRecord(page, `Demo Partner ${String(n).padStart(2, "0")}`, 1280);
+    await page.getByLabel("Relationship for selected vendors").selectOption("core");
+    await page.getByRole("button", { name: "Set relationship for selected vendors" }).click();
+    await page
+      .getByRole("dialog", { name: "Review Set relationship" })
+      .getByRole("button", { name: "Set relationship", exact: true })
+      .click();
+
+    const results = page.getByRole("list", { name: "Selection results" });
+    await results.getByRole("button", { name: "Undo", exact: true }).nth(19).waitFor();
+    await page.getByText("0 selected", { exact: true }).waitFor();
+    await table.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    assert.equal(await wholeRows(), initialRows, "the results tray takes no height from the table");
+    const toggle = await collapseResults(page);
+    await page.keyboard.press("Enter");
+    await expect(results.getByRole("button", { name: "Undo", exact: true })).toHaveCount(20);
+    await toggle.press("Escape");
+    await selectRecord(page, "Demo Partner 21", 1280);
+    await expect(page.getByText("1 selected", { exact: true })).toBeVisible();
+  });
+}
+
+test("Duplicate-email Open from Clients reaches the live Vendors table with group selection", async (t) => {
+  const server = await ownedServer();
+  t.after(() => server.stop());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await directoryPage(page, "light");
+  await page.route("https://**", (route) => route.abort());
+  await page.route("**/auth/session", (route) =>
+    route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: token } }),
+  );
+  await page.route("**/api/v1/business/**", (route) => {
+    const payload = directoryFixture(route.request().url());
+    if (Array.isArray(payload.rows)) {
+      for (const row of payload.rows) row.revision = "11";
+    }
+    return route.fulfill({ json: payload });
+  });
+  const client = vendorId(2);
+  const vendor = vendorId(1);
+  await page.route(`**/api/engine/parties/${client}`, (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ json: { name: "Demo Practice 02", client: { status: "roster" } } })
+      : route.fulfill({
+          status: 409,
+          json: { error: "party_exists", candidates: [{ id: vendor, name: "Demo Partner 01" }] },
+        }),
+  );
+  await page.route(`**/api/engine/parties/${vendor}`, (route) =>
+    route.fulfill({ json: { name: "Demo Partner 01", vendor: { relationship_level: 3 } } }),
+  );
+
+  await page.goto(`${server.url}/clients?record=${client}&mode=live`);
+  const panel = page.locator("#recordPanel");
+  await panel.getByRole("button", { name: "Edit", exact: true }).click({ timeout: 5_000 });
+  const editor = page.getByRole("dialog", { name: "Edit Demo Practice 02" });
+  await editor.getByLabel("Email").fill("partner@example.test");
+  await editor.getByRole("button", { name: "Save changes" }).click();
+  await editor.getByRole("button", { name: "Open Demo Partner 01" }).click();
+  await panel.getByRole("heading", { name: "Demo Partner 01" }).waitFor({ timeout: 5_000 });
+  await page.locator("#recordClose").click();
+  await page.getByRole("link", { name: /^All vendors/ }).click();
+
+  const checkboxes = page.getByRole("checkbox", { name: /^Select Demo Partner/ });
+  const rows = page.locator(".record-row");
+  await expect(rows).toHaveCount(25);
+  const fromClients = await checkboxes.count();
+  await page.goto(`${server.url}/vendors?all=true&mode=live`);
+  await expect(rows).toHaveCount(25);
+  assert.equal(await checkboxes.count(), 25);
+  assert.equal(fromClients, 25);
+});

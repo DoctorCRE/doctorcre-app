@@ -324,6 +324,7 @@ const partySavesOn = () => initialBootMode.mode === "live" && document.documentE
 const dealPartySavesOn = () => partySavesOn() && document.documentElement.hasAttribute("data-deals-saves-from-engine");
 let partyEditor = null;
 let vendorSelection = null;
+const vendorSelectionHost = document.createElement("section");
 
 /**
  * The one dealroom client this page builds, for the MCP reads it makes (the
@@ -877,8 +878,30 @@ function paintSummary(status) {
   dom.summary.innerHTML = view.place ? `<span class="summary-place">${escapeHtml(view.place)}</span><span class="summary-count"> · ${escapeHtml(status)}</span>` : escapeHtml(status);
 }
 
+function syncVendorSelection() {
+  // A Clients document carries the shared engine switch; only Vendors carries the selection flag.
+  const enabled = view.dataset === "vendors" && !view.signedOut && initialBootMode.mode === "live"
+    && (partySavesOn() || document.documentElement.hasAttribute("data-directory-selection"));
+  if (!enabled) {
+    vendorSelection?.dispose();
+    vendorSelection = null;
+    vendorSelectionHost.remove();
+    return;
+  }
+  if (vendorSelection) return;
+  dom.listRegion.before(vendorSelectionHost);
+  vendorSelection = mountEngineDirectorySelection(vendorSelectionHost, {
+    dataset: "vendors", request: sessionFetch, relationships: RELATIONSHIP_WORDS,
+    refresh: () => {
+      void loadList("background");
+      if (view.recordId) void loadRecord(view.recordId);
+    },
+  });
+}
+
 function renderList() {
   const { dataset, list, query } = view;
+  syncVendorSelection();
   const tiles = showsTiles(query) && !view.signedOut;
   document.body.toggleAttribute("data-tiles", tiles);
   dom.tiles.hidden = !tiles;
@@ -1462,8 +1485,6 @@ async function loadActivity(id, record) {
  * generations — and repaints as signed out.
  */
 function expireNow() {
-  vendorSelection?.dispose();
-  vendorSelection = null;
   clearVendorMeetings();
   clearCardSection();
   pageDocContext?.clear();
@@ -1977,18 +1998,6 @@ function start() {
     partyEditor.setDataset(view.dataset);
     if (view.recordId) { renderRecordPanel(); void loadRole(view.recordId); }
   });
-  if (window.location.pathname === "/vendors" && initialBootMode.mode === "live"
-      && document.documentElement.hasAttribute("data-directory-selection")) {
-    const host = document.createElement("section");
-    dom.listRegion.before(host);
-    vendorSelection = mountEngineDirectorySelection(host, {
-      dataset: "vendors", request: sessionFetch, relationships: RELATIONSHIP_WORDS,
-      refresh: () => {
-        void loadList("background");
-        if (view.recordId) void loadRecord(view.recordId);
-      },
-    });
-  }
   wireControls();
   const searchDock = document.querySelector('.search-dock');
   savedViewsTrigger = mountSavedListViews(document.getElementById("appTabsSlot") || searchDock, {

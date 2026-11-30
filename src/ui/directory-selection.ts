@@ -337,6 +337,9 @@ function isRelationship(value: string, words: Record<RelationshipKey, string>): 
 
 export function mountEngineDirectorySelection(host: HTMLElement, options: EngineHost) {
   const document = host.ownerDocument;
+  const tray = document.createElement("details");
+  const toggle = document.createElement("summary");
+  toggle.textContent = "Group selection";
   const panel = document.createElement("div");
   const form = document.createElement("form");
   const submit = document.createElement("button");
@@ -365,7 +368,16 @@ export function mountEngineDirectorySelection(host: HTMLElement, options: Engine
   form.append(submit);
   host.className = "directory-selection";
   host.hidden = true;
-  host.replaceChildren(form, panel);
+  tray.append(toggle, form, panel);
+  host.replaceChildren(tray);
+  tray.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !tray.open || tray.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    tray.open = false;
+    toggle.focus({ preventScroll: true });
+  });
+  let previousCount = 0;
   const selection = mountDirectorySelection(panel, {
     async send(intent) {
       const response = await options.request(`/api/engine/${options.dataset}/selection`, {
@@ -391,6 +403,8 @@ export function mountEngineDirectorySelection(host: HTMLElement, options: Engine
     onSaved: options.refresh,
     onSelection(count, ready, hasResults) {
       host.hidden = count === 0 && !hasResults;
+      if (count > previousCount) tray.open = true;
+      previousCount = count;
       form.hidden = count === 0;
       submit.disabled = !ready;
     },
