@@ -50,7 +50,7 @@ type Position = z.infer<typeof positionSchema>;
 type Origin = z.infer<typeof originSchema>;
 type Point = z.infer<typeof pointSchema>;
 type Entry = z.infer<typeof entrySchema>;
-type Traversal = { point: Point; kind: "approved" | "restore" };
+type Traversal = { key: string; kind: "approved" | "restore" };
 
 type Editor =
   | { kind: "clean" }
@@ -238,16 +238,12 @@ export function mountRecordPanel(options: Options) {
   header.append(title, expand, returnButton, close);
   panel.replaceChildren(header, body);
 
-  function store(next: Entry, method: "pushState" | "replaceState") {
+  function store(next: Entry, method: "pushState" | "replaceState", keepPanelState = true) {
     const other: unknown = history.state;
-    history[method](
-      {
-        ...(other && typeof other === "object" ? other : {}),
-        recordPanel: next,
-      },
-      "",
-      next.path,
-    );
+    const state = { ...(other && typeof other === "object" ? other : {}) };
+    if (keepPanelState) Object.assign(state, { recordPanel: next });
+    else Reflect.deleteProperty(state, "recordPanel");
+    history[method](state, "", next.path);
   }
 
   const hostKey = (path: string) => options.hostFor(url(path)).key;
@@ -367,14 +363,12 @@ export function mountRecordPanel(options: Options) {
   }
 
   async function move(action: () => void) {
-    if (guarding || (navigation && traversal) || leaving || !partner) return;
+    if (guarding || traversal || leaving || !partner) return;
     const from = entry;
     const revision = popVersion;
     guarding = true;
     try {
       if ((await allowDeparture()) && entry === from && revision === popVersion && !leaving) {
-        // Legacy history.go can do nothing without sending a popstate.
-        traversal = null;
         action();
       }
     } finally {
@@ -386,7 +380,7 @@ export function mountRecordPanel(options: Options) {
     path: string,
     method: "pushState" | "replaceState",
     fields: Pick<Entry, "origin" | "beside">,
-    restore: Origin | null = null,
+    { restore = null, keepPanelState = true }: { restore?: Origin | null; keepPanelState?: boolean } = {},
   ) {
     if (url(path).origin !== location.origin) return;
     const next = { ...entry, ...fields, path };
@@ -397,7 +391,7 @@ export function mountRecordPanel(options: Options) {
         store(entry, "replaceState");
       }
     }
-    store(next, method);
+    store(next, method, keepPanelState);
     show(next, restore);
   }
 
@@ -426,12 +420,8 @@ export function mountRecordPanel(options: Options) {
     };
   }
 
-  function go(point: Point, kind: "approved" | "restore", offset: number) {
-    traversal = { point, kind };
-    history.go(offset);
-  }
-
-  function traverseTo(nav: Navigation, key: string, pending: Traversal, unavailable: () => void) {
+  function traverseTo(nav: Navigation, key: string, kind: Traversal["kind"], unavailable: () => void) {
+    const pending = { key, kind };
     traversal = pending;
     const reject = () => {
       if (traversal !== pending) return;
@@ -444,16 +434,12 @@ export function mountRecordPanel(options: Options) {
   }
 
   function backTo(point: Point | null, replace: () => void) {
-    if (!point || !immediatelyPrecedes(point, entry)) return replace();
-    if (!navigation) {
-      if (history.length > 1) return go(point, "approved", -1);
-      return replace();
-    }
+    if (!navigation || !point || !immediatelyPrecedes(point, entry)) return replace();
     const predecessor = navigation.entries()[(navigation.currentEntry?.index ?? -1) - 1];
     if (!predecessor?.sameDocument || predecessor.key !== point.key || predecessor.url !== url(point.path).href) {
       return replace();
     }
-    traverseTo(navigation, predecessor.key, { point, kind: "approved" }, replace);
+    traverseTo(navigation, predecessor.key, "approved", replace);
   }
 
   function restoreEditorAsNewEntry() {
@@ -464,36 +450,17 @@ export function mountRecordPanel(options: Options) {
     browserEntry = navigation?.currentEntry;
   }
 
-  function restoreEditorEntry(target: Entry | null) {
+  function restoreEditorEntry() {
     const key = browserEntry?.key;
     if (key && navigation) {
       const href = url(entry.path).href;
       if (navigation.currentEntry?.key === key && location.href === href) return;
       if (navigation.entries().some((item) => item.key === key && item.sameDocument && item.url === href)) {
-        traverseTo(navigation, key, { point: currentPoint(), kind: "restore" }, restoreEditorAsNewEntry);
-        return;
-      }
-    } else if (!navigation && target && history.length > 1) {
-      // Entry IDs can skip over unmanaged history, so only a recorded neighbor gives an offset.
-      if (immediatelyPrecedes(target, entry)) {
-        go(entry, "restore", 1);
-        return;
-      }
-      if (immediatelyPrecedes(entry, target)) {
-        go(entry, "restore", -1);
+        traverseTo(navigation, key, "restore", restoreEditorAsNewEntry);
         return;
       }
     }
     restoreEditorAsNewEntry();
-  }
-
-  function matchesTraversal({ point, kind }: Traversal, path: string, target: Entry | null, key?: string) {
-    if (navigation) return key !== undefined && point.key === key;
-    if (path !== point.path) return false;
-    if (target?.id === point.id) return true;
-    if (kind === "restore") return false;
-    const { mode } = route(path);
-    return mode === "host" || mode === "beside";
   }
 
   async function onPop(event: PopStateEvent) {
@@ -503,13 +470,13 @@ export function mountRecordPanel(options: Options) {
     const matching = incoming?.path === path && belongsToPartnerSession(incoming);
     const target = matching ? incoming : null;
     const destination = navigation?.currentEntry;
-    const approved = traversal && matchesTraversal(traversal, path, target, destination?.key) ? traversal.kind : null;
+    const approved = traversal && destination && traversal.key === destination.key ? traversal.kind : null;
     traversal = null;
     if (approved === "restore") return;
 
     const from = entry;
     if (!approved && !(await allowDeparture())) {
-      if (revision === popVersion && entry === from && !leaving) restoreEditorEntry(target);
+      if (revision === popVersion && entry === from && !leaving) restoreEditorEntry();
       return;
     }
     if (revision !== popVersion || entry !== from || leaving) return;
@@ -598,7 +565,15 @@ export function mountRecordPanel(options: Options) {
       const path = origin?.path ?? pathOf(fallback(entry.path));
       backTo(origin, () => {
         rememberClose(path);
-        write(path, "replaceState", { origin: null, beside: null }, origin);
+        write(
+          path,
+          "replaceState",
+          { origin: null, beside: null },
+          {
+            restore: origin,
+            keepPanelState: Boolean(navigation),
+          },
+        );
         if (!origin) restoreFocus(null);
       });
     });

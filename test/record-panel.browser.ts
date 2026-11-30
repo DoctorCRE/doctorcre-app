@@ -174,20 +174,67 @@ for (const width of [390, 1440]) {
     });
   }
 
-  test(`${width}px can still open as a page after Close finds no legacy history entry`, async (t) => {
-    const page = await open(t, width);
-    await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
-    await page.reload();
-    await click(page, "deal");
-    const beside = page.url();
-    await returnToOldestRetainedEntry(page);
-    await expect(page).toHaveURL(beside);
-    await expect(title(page)).toHaveText("Example deal");
+  for (const editor of ["clean", "dirty"]) {
+    test(`${width}px legacy Close after eviction keeps Forward independent with a ${editor} editor`, async (t) => {
+      const page = await open(t, width);
+      await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
+      await page.reload();
+      await fixture(page, "unmanageHost");
+      await page.locator("#rows").evaluate((list) => {
+        list.scrollTop = 47;
+      });
+      await fixture(page, "step");
+      const beside = page.url();
+      await returnToOldestRetainedEntry(page);
+      await expect(page).toHaveURL(beside);
+      await expect(title(page)).toHaveText("Example deal");
+      await page.goForward();
+      await expect(title(page)).toBeHidden();
+      await page.evaluate(() => history.replaceState({ laterBoard: true }, ""));
+      await page.goBack();
+      await expect(title(page)).toHaveText("Example deal");
 
-    await close(page);
-    await page.getByRole("button", { name: "Open as page" }).click();
-    await expect(page).toHaveURL(`${origin}/deals?deal=deal-one`);
-  });
+      const browser = await page.context().newCDPSession(page);
+      const before = await browser.send("Page.getNavigationHistory");
+      assert.equal(before.currentIndex, 0);
+      assert.equal(before.entries.length, 50);
+      await fixture(page, "movePosition");
+      await close(page);
+      const closed = {
+        url: page.url(),
+        focus: await page.evaluate(() => document.activeElement?.id),
+        position: await fixture(page, "position"),
+        state: await page.evaluate(() => history.state),
+        reopen: await reopen(page).isVisible(),
+        index: (await browser.send("Page.getNavigationHistory")).currentIndex,
+      };
+      await fixture(page, "movePosition");
+
+      if (editor === "dirty") {
+        const draft = page.locator("#record[open] input, body:not(:has(#record[open])) #draft");
+        await draft.fill("Keep this edit");
+        await draft.blur();
+        await page.goForward();
+        await expect(draft).toBeFocused();
+        await expect(draft).toHaveValue("Keep this edit");
+        assert.equal(await page.evaluate(() => history.state?.laterBoard), true);
+      } else {
+        await page.goForward();
+        await expect(page).toHaveURL(origin + board);
+        await expect(title(page)).toBeHidden();
+        assert.deepEqual(await fixture(page, "position"), { folds: [], loadedExtent: 5, scroll: 0 });
+        assert.deepEqual(await page.evaluate(() => history.state), { laterBoard: true });
+      }
+      assert.deepEqual(closed, {
+        url: origin + board,
+        focus: "deal",
+        position: { folds: ["Legal"], loadedExtent: 30, scroll: 47 },
+        state: { host: true },
+        reopen: true,
+        index: 0,
+      });
+    });
+  }
 
   test(`${width}px closes in place when the browser rejects the history traversal`, async (t) => {
     const page = await open(t, width);
@@ -476,10 +523,12 @@ for (const width of [390, 1440]) {
       await expect(title(page)).toHaveText("Example deal");
       await fixture(page, "movePosition");
 
+      const legacy = historyMode === "legacy history";
+      if (legacy) await page.evaluate(() => history.replaceState({ ...history.state, currentHost: true }, ""));
       await close(page);
       await expect(page).toHaveURL(origin + board);
       await expect(title(page)).toBeHidden();
-      assert.deepEqual(await page.evaluate(() => history.state), { host: true });
+      assert.deepEqual(await page.evaluate(() => history.state), legacy ? { currentHost: true } : { host: true });
       assert.deepEqual(await fixture(page, "position"), { folds: ["Legal"], loadedExtent: 30, scroll: 47 });
       await expect(page.locator("#deal")).toBeFocused();
       await expect(reopen(page)).toBeVisible();
@@ -516,11 +565,16 @@ for (const width of [390, 1440]) {
         await expect(title(page)).toHaveText("Example deal");
         await fixture(page, "movePosition");
 
-        if (departure === "Close record") await close(page);
-        else await page.goBack();
+        if (departure === "Close record") {
+          await page.evaluate(() => history.replaceState({ ...history.state, currentHost: true }, ""));
+          await close(page);
+        } else await page.goBack();
         await expect(page).toHaveURL(origin + board);
         await expect(title(page)).toBeHidden();
-        assert.deepEqual(await page.evaluate(() => history.state), hostState);
+        assert.deepEqual(
+          await page.evaluate(() => history.state),
+          legacy && departure === "Close record" ? { host: true, currentHost: true } : hostState,
+        );
         if (legacy && departure === "Back") {
           assert.deepEqual(await fixture(page, "position"), { folds: [], loadedExtent: 5, scroll: 0 });
           await expect(reopen(page)).toBeHidden();
