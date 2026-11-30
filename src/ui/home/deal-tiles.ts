@@ -38,7 +38,7 @@ export function comingUp(dates: readonly CriticalDate[], today: string): Critica
   const last = addDays(today, 14);
   return dates
     .filter(({ day }) => day >= today && day <= last)
-    .sort((a, b) => a.day.localeCompare(b.day) || a.dealName.localeCompare(b.dealName));
+    .sort((a, b) => a.day.localeCompare(b.day) || a.kind.localeCompare(b.kind) || a.dealName.localeCompare(b.dealName));
 }
 
 /** The Monday that starts the review week holding `today`. */

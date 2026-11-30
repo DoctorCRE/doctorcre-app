@@ -68,11 +68,57 @@ const suggestion = (n: number, title: string, decisions = 1): Card => ({
   tile: "inbox",
 });
 
-// `remote.cards` is what the engine holds; a test changes it to finish work elsewhere.
-async function openHome(t: TestContext, initial: Card[], remote = { cards: initial }) {
+const replyTitle = "Send your reply about the sample tour";
+const tourSubject = "Sample tour";
+const thread = [
+  {
+    activity_id: id(91),
+    happened_at: "2026-11-25T14:00:00Z",
+    sender_name: "Maya Example",
+    body: "Please confirm the tour.",
+    folded: null,
+  },
+  {
+    activity_id: id(92),
+    happened_at: "2026-11-25T15:00:00Z",
+    sender_name: "Sam Example",
+    body: "Could we visit the larger suite?",
+    folded: "Earlier tour details.",
+  },
+];
+const replyId = id(40);
+const replyDecisions = [
+  { id: id(401), kind: "file_to_deal", activity_kind: "email", activity_id: id(91) },
+  { id: id(402), kind: "phase_move", activity_kind: "email", activity_id: id(92) },
+];
+const draftCard = (version: number): Card => ({
+  ...suggestion(40, replyTitle),
+  card_id: `reply_draft:${replyId}`,
+  item_id: `reply_draft:${replyId}`,
+  source_type: "email_proposal",
+  source_version: String(version),
+  base_version: `${version}:0:inbox`,
+  kind_label: "Reply draft",
+  primary_action: "Open",
+  reply_draft_id: replyId,
+  reply_draft_status: "pending",
+  suggestions: replyDecisions,
+  merged_source_ids: [replyId, ...replyDecisions.map(({ id }) => id)],
+});
+type HomeFixture = {
+  cards: Card[];
+  draft?: { version: number; subject: string; body: string };
+};
+
+async function openHome(
+  t: TestContext,
+  initial: Card[],
+  remote: HomeFixture = { cards: initial },
+  viewport = { width: 1440, height: 900 },
+) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, timezoneId: "America/Chicago" });
+  const page = await browser.newPage({ viewport, timezoneId: "America/Chicago" });
   page.setDefaultTimeout(5000);
   await page.clock.setFixedTime(new Date("2026-11-25T16:00:00Z"));
   await page.addInitScript(() =>
@@ -145,7 +191,32 @@ async function openHome(t: TestContext, initial: Card[], remote = { cards: initi
       );
       result = { next_step_id: args.id, status: "done", change_id: 2 };
     }
-    if (name === "read-engine-home-proposal")
+    if (name === "read-engine-home-card")
+      result = remote.cards.find((card) => card.item_id === args.item_id) ?? { state: "done", item_id: args.item_id };
+    if (name === "read-engine-home-draft" && args.id === replyId && remote.draft)
+      result = {
+        ...remote.draft,
+        draft_id: replyId,
+        status: "pending",
+        to: "sam@example.test",
+        cc: "partner@example.test",
+        attachments: [],
+        source_activity: { id: id(92), subject: tourSubject },
+        thread,
+      };
+    const decision = replyDecisions.find(({ id }) => id === args.id);
+    if (name === "read-engine-home-proposal" && decision)
+      result = {
+        proposal_id: decision.id,
+        kind: decision.kind,
+        target_name: "Example Dental",
+        to_phase: "Legal",
+        evidence: "The tour moved to the larger suite.",
+        reason: "The tour moved to the larger suite.",
+        source_activity: { kind: "email", id: decision.activity_id, subject: tourSubject },
+        thread,
+      };
+    else if (name === "read-engine-home-proposal")
       result = {
         proposal_id: args.id,
         kind: "next_step",
@@ -284,3 +355,59 @@ test("Finishing the last item on Home closes the pane and puts focus on a tile h
     /^H2 Coming up/,
   );
 });
+
+for (const viewport of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+])
+  test(`At ${viewport.width}px an exact reply below the phone preview keeps both sources and its revision's edit`, async (t) => {
+    const others = Array.from({ length: 5 }, (_, n) => suggestion(31 + n, `Review sample plan ${n + 1}`));
+    const remote = {
+      cards: [...others, draftCard(3)],
+      draft: { version: 3, subject: `Re: ${tourSubject}`, body: "Here is the larger suite plan." },
+    };
+    const page = await openHome(t, remote.cards, remote, viewport);
+    const inbox = page.getByRole("region", { name: "Inbox", exact: true });
+    if (viewport.width === 390) {
+      await inbox.getByRole("button", { name: "See all 6" }).waitFor();
+      assert.equal(await inbox.getByRole("link", { name: replyTitle, exact: true }).count(), 0);
+    }
+    const exact = `/inbox/card/${encodeURIComponent(draftCard(3).item_id)}?mode=live`;
+    await page.goto(new URL(exact, server.origin).href);
+    const reply = pane(page, replyTitle);
+    const send = reply.getByRole("button", { name: "Send reply", exact: true });
+    await send.waitFor();
+    assert.equal(await send.count(), 1);
+    assert.equal(await reply.getByText("Your reply to Sam", { exact: true }).count(), 1);
+    assert.equal(await reply.getByRole("region", { name: "File this email", exact: true }).count(), 1);
+    assert.equal(await reply.getByRole("region", { name: "Deal progress", exact: true }).count(), 1);
+    const evidence = reply.getByRole("region", { name: "Email thread" });
+    const messages = evidence.getByRole("article");
+    assert.deepEqual(await messages.locator("h5").allTextContents(), ["From Maya · Nov 25", "From Sam · Nov 25"]);
+    assert.equal(await evidence.getByText("Earlier tour details.", { exact: true }).isVisible(), false);
+    await messages.nth(1).getByRole("button", { name: "Show earlier text" }).click();
+    assert.equal(await evidence.getByText("Earlier tour details.", { exact: true }).isVisible(), true);
+
+    await reply.getByRole("button", { name: "Edit", exact: true }).click();
+    const subject = reply.getByRole("textbox", { name: "Subject", exact: true });
+    const body = reply.getByRole("textbox", { name: "Message", exact: true });
+    await subject.fill("Unsaved sample subject");
+    await body.fill("Unsaved sample reply.");
+    await reply.getByRole("button", { name: /^(Close review|Back)$/ }).click();
+    await reply.waitFor({ state: "detached" });
+    await page.goto(new URL(exact, server.origin).href);
+    await subject.waitFor();
+    assert.equal(await subject.inputValue(), "Unsaved sample subject");
+    await page.reload();
+    await body.waitFor();
+    assert.equal(await body.inputValue(), "Unsaved sample reply.");
+
+    remote.draft = { version: 4, subject: "Revised saved subject", body: "Here is the revised suite plan." };
+    remote.cards = [...others, draftCard(4)];
+    await page.reload();
+    const recovered = reply.getByRole("region", { name: "Your unsaved edit" });
+    await recovered.getByText("Unsaved sample reply.", { exact: true }).waitFor();
+    assert.equal(await recovered.getByText("Unsaved sample subject", { exact: true }).count(), 1);
+    assert.equal(await reply.getByText(remote.draft.body, { exact: true }).count(), 1);
+    assert.equal(await body.count(), 0);
+  });

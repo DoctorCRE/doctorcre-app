@@ -442,6 +442,61 @@ test("Deals counts the Monday review's items and the board's phases, and Coming 
 });
 
 for (const [width, height] of [
+  [390, 844],
+  [1440, 900],
+] as const)
+  test(`At ${width}x${height} Coming up orders by day, title and deal and links each Calendar day`, async (t) => {
+    const page = await openHome(
+      t,
+      width,
+      height,
+      [],
+      [
+        { ...criticalDate(4, "2026-11-26"), kind: "Confirm inspection", deal_name: "Sample Aspen" },
+        { ...criticalDate(1, today), kind: "Review terms", deal_name: "Sample Aspen" },
+        { ...criticalDate(2, today), kind: "Confirm inspection", deal_name: "Sample Willow" },
+        { ...criticalDate(3, today), kind: "Confirm inspection", deal_name: "Sample Birch" },
+        { ...criticalDate(5, today), kind: "Completed inspection", done: true },
+        criticalDate(6, "2026-11-24"),
+        criticalDate(7, "2026-12-09"),
+        criticalDate(8, "2026-12-10"),
+      ],
+    );
+    const rows = page.getByRole("region", { name: "Coming up dates", exact: true }).getByRole("link");
+    await rows.last().waitFor();
+    assert.ok(
+      await rows.evaluateAll((links) =>
+        links.every((link) => {
+          const date = link.querySelector("time")?.getBoundingClientRect();
+          const title = link.querySelector(".home-today-title")?.getBoundingClientRect();
+          const deal = link.querySelector(".home-today-context")?.getBoundingClientRect();
+          return (
+            date && title && deal && date.top === title.top && date.right <= title.left && title.bottom <= deal.top
+          );
+        }),
+      ),
+      "the row displays the date and title before the deal",
+    );
+    assert.deepEqual(
+      await rows.evaluateAll((links) =>
+        links.map((link) => [
+          link.querySelector("time")?.getAttribute("datetime"),
+          link.querySelector(".home-today-title")?.textContent,
+          link.querySelector(".home-today-context")?.textContent?.replace(/^ · /, ""),
+          link.getAttribute("href"),
+        ]),
+      ),
+      [
+        [today, "Confirm inspection", "Sample Birch", `/calendar?day=${today}`],
+        [today, "Confirm inspection", "Sample Willow", `/calendar?day=${today}`],
+        [today, "Review terms", "Sample Aspen", `/calendar?day=${today}`],
+        ["2026-11-26", "Confirm inspection", "Sample Aspen", "/calendar?day=2026-11-26"],
+        ["2026-12-09", "Due diligence ends", "Example Deal 1", "/calendar?day=2026-12-09"],
+      ],
+    );
+  });
+
+for (const [width, height] of [
   [1440, 900],
   [1280, 640],
 ] as const)
@@ -592,7 +647,10 @@ for (const [width, height, touch, classicScrollbars, startWidth = width, datesFi
   test(`At ${width}x${height} only overflowing Home tiles scroll and every heading is in view${touch ? " with touch" : ""}${classicScrollbars ? " with 15px scrollbars" : ""}${startWidth !== width ? ` after resizing from ${startWidth}px` : ""}${datesFirst ? " with dates opened first" : ""}`, async (t) => {
     const short = height === 640;
     const dates = Array.from({ length: short ? 4 : 30 }, (_, index) => criticalDate(index + 1, today));
-    dates[0] = { ...criticalDate(1, today), kind: "Last day to confirm the revised due diligence terms" };
+    dates[0] = {
+      ...criticalDate(1, today),
+      kind: "Confirm the revised due diligence terms before the end of the week",
+    };
     const attention = Array.from({ length: short ? 5 : 30 }, (_, index) =>
       deal(index + 1, "Research", { attention: { reason: "A next step is late." } }),
     );

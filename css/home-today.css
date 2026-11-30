@@ -54,9 +54,12 @@ details.home-today-row > :not(summary) { margin: 0 0 var(--space-1); padding-inl
   padding-block: var(--space-1);
 }
 :is(.home-today-row > summary, .home-coming-up li > a) > .home-today-time { grid-area: 1 / 1; }
-:is(.home-today-row > summary, .home-coming-up li > a) > .home-today-context { grid-area: 1 / 2; }
+.home-today-row > summary > .home-today-context { grid-area: 1 / 2; }
 .home-today-row > summary > .home-today-mark { grid-area: 1 / 3; }
-:is(.home-today-row > summary, .home-coming-up li > a) > .home-today-title { grid-area: 2 / 1 / auto / -1; }
+.home-today-row > summary > .home-today-title { grid-area: 2 / 1 / auto / -1; }
+.home-coming-up li > a > .home-today-time { align-self: start; }
+.home-coming-up li > a > .home-today-title { grid-area: 1 / 2 / auto / -1; }
+.home-coming-up li > a > .home-today-context { grid-area: 2 / 1 / auto / -1; }
 .home-fold-disclosure { display: none; background: transparent; border-radius: var(--radius-2); }
 @container home (min-width: 936px) { @media (max-height: 720px) {
   .home-column.home-side { gap: var(--space-2); }
