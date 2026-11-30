@@ -750,6 +750,68 @@ test("N leaves an existing editor and shortcut dialog in control", async (t) => 
   assert.equal(await help.isVisible(), true);
 });
 
+async function openCalendarDay(t: TestContext, width: number) {
+  const page = await open(t, "/calendar?view=month&d=2026-10-01", { width });
+  const day = page.locator('[data-select-day="2026-10-01"]');
+  await day.click();
+  const panel = page.locator("#dayPanel");
+  await panel.waitFor();
+  const plus = page.getByRole("button", { name: "Quick add", exact: true });
+  const chord = await page.locator(".quick-switcher-toggle").getAttribute("aria-keyshortcuts");
+  assert.ok(chord);
+  return { page, day, panel, plus, chord, close: panel.getByRole("button", { name: "Close day" }) };
+}
+
+for (const action of ["+", "N", "Cmd+K"]) {
+  test(`Calendar at 1440×900 leaves ${action} available with a day open`, async (t) => {
+    const { page, day, panel, plus, chord, close } = await openCalendarDay(t, 1440);
+    assert.equal(await panel.evaluate((node) => node.matches(":modal")), false);
+
+    if (action === "+") {
+      assert.equal(
+        await plus.evaluate((node) => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }),
+        true,
+        "the center of + must receive clicks",
+      );
+      await plus.click();
+    } else {
+      await day.focus();
+      await page.keyboard.press(action === "N" ? "n" : chord);
+    }
+
+    const dialog = action === "Cmd+K" ? switcher(page) : page.getByRole("dialog", { name: "Add a record" });
+    if (action === "Cmd+K") await dialog.getByRole("combobox", { name: "Jump to" }).waitFor();
+    else assert.equal(await dialog.isVisible(), true, `${action} must open Quick add`);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await isFocused(action === "+" ? plus : day), true);
+    assert.equal(await panel.isVisible(), true);
+    await close.click();
+    await panel.waitFor({ state: "hidden" });
+  });
+}
+
+test("Calendar at 390×844 keeps the modal day in control until Close day", async (t) => {
+  const { page, panel, plus, chord, close } = await openCalendarDay(t, 390);
+  assert.equal(await panel.evaluate((node) => node.matches(":modal")), true);
+  const picker = page.getByRole("dialog", { name: "Add a record" });
+  await page.keyboard.press("n");
+  await page.keyboard.press(chord);
+  assert.equal(await picker.count(), 0);
+  assert.equal(await switcher(page).count(), 0);
+  await close.click();
+  await panel.waitFor({ state: "hidden" });
+
+  await plus.click();
+  await picker.waitFor();
+  await page.keyboard.press("Escape");
+  await picker.waitFor({ state: "detached" });
+  assert.equal(await isFocused(plus), true);
+});
+
 const leadDrawerId = "30000000-0000-0000-0000-000000000001";
 const leadPartyId = "30000000-0000-0000-0000-000000001000";
 const vendorDrawerId = "00000000-0000-4000-8000-000000000001";

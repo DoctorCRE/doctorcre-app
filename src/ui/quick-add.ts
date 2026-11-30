@@ -99,7 +99,7 @@ const choices = [
 
 export function activeDialog(root: Document) {
   return root.querySelector(
-    'dialog[open], [role="dialog"]:popover-open, [role="dialog"][aria-modal="true"]:not([hidden])',
+    'dialog:modal, [role="dialog"]:popover-open, :is([role="dialog"][aria-modal="true"], [role="alertdialog"]):not([hidden], dialog:not([open]))',
   );
 }
 
