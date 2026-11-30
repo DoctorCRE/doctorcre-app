@@ -229,7 +229,7 @@ for (const dealFields of [{outcome:'lost'},{closed_on:'2026-10-03'},{invoiced_on
  });
 }
 
-for (const tabDuringRefresh of ['Plan','Overview']) test(`parking and reactivating the lease clears Move-in Undo while on ${tabDuringRefresh}`,async t=>{
+async function saveMoveInDate(t) {
  const {page}=await open(t,{width:390,height:844});
  const writes=[];
  const path='**/api/engine/deals/d14/plan-dates';
@@ -251,6 +251,7 @@ for (const tabDuringRefresh of ['Plan','Overview']) test(`parking and reactivati
    const detail=await get(...args);
    const {moveInTarget,parked}=window.timelineProbe;
    if (parked) detail.deal={...detail.deal,operating_state:'parked',parking_reason:'other'};
+   if (window.timelineProbe.hidePlan) return {...detail,plan:null};
    if (moveInTarget) detail.plan={
     ...detail.plan,
     rows:detail.plan.rows.map(row=>({...row,state:'expected',expected_to_on:moveInTarget})),
@@ -274,7 +275,11 @@ for (const tabDuringRefresh of ['Plan','Overview']) test(`parking and reactivati
  const reset=status.getByRole('button',{name:'Reset to typical',exact:true});
  await undo.waitFor();
  await reset.waitFor();
+ return {page,edit,undo,reset,writes,path,target};
+}
 
+for (const tabDuringRefresh of ['Plan','Overview']) test(`parking and reactivating the lease clears Move-in Undo while on ${tabDuringRefresh}`,async t=>{
+ const {page,edit,undo,reset,writes,path,target}=await saveMoveInDate(t);
  const onOverview=tabDuringRefresh==='Overview';
  if (onOverview) await page.getByRole('tab',{name:'Overview',exact:true}).click();
  const refresh=page.locator('[data-refresh-detail][aria-label="Refresh deal"]');
@@ -301,6 +306,22 @@ for (const tabDuringRefresh of ['Plan','Overview']) test(`parking and reactivati
  }
  assert.deepEqual(writes,[{todo:'move_in',target_on:target,base_version:1}],'reactivating the lease cannot send an Undo write');
  assert.equal(await undo.count(),0,'reactivating the lease does not restore the old Undo');
+});
+
+test('a missing Plan refresh clears Move-in Undo when Plan returns',async t=>{
+ const {page,undo,reset}=await saveMoveInDate(t);
+ const refresh=page.locator('[data-refresh-detail][aria-label="Refresh deal"]');
+ const planTab=page.locator('#tab-plan');
+ await page.evaluate(()=>window.timelineProbe.hidePlan=true);
+ await refresh.dispatchEvent('click');
+ await page.getByRole('tab',{name:'Overview',selected:true}).waitFor();
+ await planTab.waitFor({state:'hidden'});
+
+ await page.evaluate(()=>window.timelineProbe.hidePlan=false);
+ await refresh.click();
+ await planTab.click();
+ await reset.waitFor();
+ assert.equal(await undo.count(),0);
 });
 
 for(const [width,height] of [[1280,599],[1280,640],[1440,779],[1440,900]]) {
@@ -346,6 +367,43 @@ test('moving another partner’s step from Plan uses its change version and can 
  await grip.focus(); await grip.press('ArrowRight'); await grip.press('Enter');
  await page.locator('#workspacePlanStatus').getByText('This step changed. Review the latest version.').waitFor();
  assert.equal(await page.locator('#workspacePlanStatus').getByRole('button',{name:'Undo',exact:true}).count(),0);
+});
+
+test('returning from Overview keeps Month zoom and a valid step Undo',async t=>{
+ const {page}=await open(t,{width:1440,height:900});
+ const saves=[];
+ await page.route('**/api/engine/next-steps/sample/changes',async route=>{
+  const save=route.request().postDataJSON();
+  saves.push(save);
+  const step={change_id:12+saves.length,due_on:save.due_on};
+  await page.evaluate(step=>window.timelineProbe.step=step,step);
+  await route.fulfill({json:{change_id:step.change_id}});
+ });
+ const tab=await showPlan(page,{canSave:true,dealFields:{kind:'lease',operating_state:'active'}});
+ const month=tab.getByRole('button',{name:'Month',exact:true});
+ await month.click();
+ await tab.getByRole('button',{name:'Call about the lease',exact:true}).first().click();
+ const detail=tab.getByRole('region',{name:'Call about the lease'});
+ await detail.getByRole('button',{name:'Change date',exact:true}).click();
+ await detail.getByLabel('New date',{exact:true}).fill('2026-10-08');
+ await detail.getByRole('button',{name:'Save date',exact:true}).click();
+ const status=page.locator('#workspacePlanStatus');
+ const undo=status.getByRole('button',{name:'Undo',exact:true});
+ await status.getByText('Call about the lease moved to Oct 8.').waitFor();
+ await undo.waitFor();
+
+ await page.getByRole('tab',{name:'Overview',exact:true}).click();
+ await page.getByRole('tab',{name:'Plan',exact:true}).click();
+ await month.waitFor();
+ assert.deepEqual(
+  {monthSelected:await month.getAttribute('aria-pressed'),undoVisible:await undo.isVisible()},
+  {monthSelected:'true',undoVisible:true},
+ );
+ await undo.click();
+ await status.getByText('Call about the lease date restored.').waitFor();
+ assert.deepEqual(saves.map(({due_on,seen_change_id,strict_version})=>[due_on,seen_change_id,strict_version]),[
+  ['2026-10-08',12,undefined],['2026-10-07',13,true],
+ ]);
 });
 
 test('a keyboard edit to the exact start day retains focus and saves',async t=>{

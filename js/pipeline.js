@@ -550,7 +550,7 @@ function renderPlan(detail) {
     return;
   }
   const host = $('workspace-plan');
-  if (!host || workspaceTab !== 'plan') return;
+  if (!host || (!dealPlan && workspaceTab !== 'plan')) return;
   dealPlan ??= mountDealPlan(host);
   dealPlan.update({
     mode: 'plan', today: businessDay(), viewer: state.selfActor, request: sessionFetch,
@@ -1806,7 +1806,6 @@ function selectWorkspaceTab(id) {
   pendingWorkspaceTab = null;
   if ($(`tab-${id}`).hidden) id = 'overview';
   if (id !== 'activity') closeActivityFind?.();
-  if (id !== 'plan') { dealPlan?.dispose(); dealPlan = null; }
   workspaceTab = id;
   for (const tab of workspaceTabs) {
     const selected = tab.id === id;
@@ -2612,7 +2611,7 @@ async function readPanel(id) {
       }
       mountPanelClientCopy(detail);
       if ($(`tab-${workspaceTab}`).hidden) selectWorkspaceTab('overview');
-      else renderPlan(detail);
+      renderPlan(detail);
       void dealToursPanel?.refresh();
       void dealDocumentsPanel?.refresh();
       loadSuggestionEmails(detail);
