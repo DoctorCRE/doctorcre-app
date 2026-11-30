@@ -229,7 +229,7 @@ for (const dealFields of [{outcome:'lost'},{closed_on:'2026-10-03'},{invoiced_on
  });
 }
 
-test('a workspace refresh that parks the lease clears Move-in Undo',async t=>{
+for (const tabDuringRefresh of ['Plan','Overview']) test(`parking and reactivating the lease clears Move-in Undo while on ${tabDuringRefresh}`,async t=>{
  const {page}=await open(t,{width:390,height:844});
  const writes=[];
  const path='**/api/engine/deals/d14/plan-dates';
@@ -275,22 +275,31 @@ test('a workspace refresh that parks the lease clears Move-in Undo',async t=>{
  await undo.waitFor();
  await reset.waitFor();
 
+ const onOverview=tabDuringRefresh==='Overview';
+ if (onOverview) await page.getByRole('tab',{name:'Overview',exact:true}).click();
  const refresh=page.locator('[data-refresh-detail][aria-label="Refresh deal"]');
+ const parked=page.locator('[data-detail-read="parking"][data-parked="true"]');
+ const refreshDeal=()=>onOverview?refresh.click():refresh.dispatchEvent('click');
  await page.evaluate(()=>window.timelineProbe.parked=true);
- await refresh.dispatchEvent('click');
- await edit.waitFor({state:'hidden'});
- assert.equal(await reset.count(),0);
+ await refreshDeal();
+ await parked.waitFor({state:'attached'});
+ if (!onOverview) {
+  await edit.waitFor({state:'hidden'});
+  assert.equal(await reset.count(),0);
+  assert.equal(await undo.count(),0,'a parked lease has no Move-in Undo');
+ }
+
+ await page.evaluate(()=>window.timelineProbe.parked=false);
+ await refreshDeal();
+ await parked.waitFor({state:'detached'});
+ if (onOverview) await page.getByRole('tab',{name:'Plan',exact:true}).click();
+ await reset.first().waitFor();
  if (await undo.isVisible()) {
   const response=page.waitForResponse(path);
   await undo.click();
   await response;
  }
- assert.deepEqual(writes,[{todo:'move_in',target_on:target,base_version:1}],'a parked deal cannot send an Undo write');
- assert.equal(await undo.count(),0);
-
- await page.evaluate(()=>window.timelineProbe.parked=false);
- await refresh.dispatchEvent('click');
- await reset.waitFor();
+ assert.deepEqual(writes,[{todo:'move_in',target_on:target,base_version:1}],'reactivating the lease cannot send an Undo write');
  assert.equal(await undo.count(),0,'reactivating the lease does not restore the old Undo');
 });
 

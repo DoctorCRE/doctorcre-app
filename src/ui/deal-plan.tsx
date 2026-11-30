@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { savePlanChange, TypicalLengths } from "./deal-plan-lengths.tsx";
@@ -413,9 +413,10 @@ function PlanScreen(props: Inputs) {
       ? Math.max(props.plan.base_version, savedPlanVersion.current)
       : undefined;
   const activeForecast = props.mode === "plan" && props.active && !props.plan.forecast_gap && !props.plan.stale;
-  if (undo && "todo" in undo.args && undo.args.todo === "move_in" && !activeForecast) {
-    setUndo(undefined);
-  }
+  const invalidMoveInUndo = !activeForecast && undo && "todo" in undo.args && undo.args.todo === "move_in";
+  useEffect(() => {
+    if (invalidMoveInUndo) setUndo(undefined);
+  }, [invalidMoveInUndo]);
   const own = props.mode === "plan" ? (props.plan.own_dates ?? {}) : {};
   const factsFor = (id: string) => {
     const [deal, item] = props.mode === "board" ? id.split("/") : ["", id];
@@ -600,7 +601,7 @@ function PlanScreen(props: Inputs) {
   const feedback = (
     <>
       {status && <small role="status">{status}</small>}
-      {undo && (
+      {undo && !invalidMoveInUndo && (
         <button
           type="button"
           className="btn btn-quiet"

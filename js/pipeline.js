@@ -545,8 +545,12 @@ async function showWorkflowTodo(item, opener) {
 let boardTimeline;
 let dealPlan;
 function renderPlan(detail) {
+  if (!detail?.plan) {
+    dealPlan?.dispose(); dealPlan = null;
+    return;
+  }
   const host = $('workspace-plan');
-  if (!host || workspaceTab !== 'plan' || !detail?.plan) return;
+  if (!host || workspaceTab !== 'plan') return;
   dealPlan ??= mountDealPlan(host);
   dealPlan.update({
     mode: 'plan', today: businessDay(), viewer: state.selfActor, request: sessionFetch,
@@ -1802,6 +1806,7 @@ function selectWorkspaceTab(id) {
   pendingWorkspaceTab = null;
   if ($(`tab-${id}`).hidden) id = 'overview';
   if (id !== 'activity') closeActivityFind?.();
+  if (id !== 'plan') { dealPlan?.dispose(); dealPlan = null; }
   workspaceTab = id;
   for (const tab of workspaceTabs) {
     const selected = tab.id === id;
