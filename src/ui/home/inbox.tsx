@@ -329,7 +329,8 @@ export function parseCoveredCard(value: unknown): CoveredCard | null {
     value.kind_label !== "Task" ||
     value.source_state !== "needs_attention" ||
     (value.section !== "inbox" && value.section !== "held") ||
-    value.primary_action !== "Take this" ||
+    (value.primary_action !== "Take this" &&
+      !(value.section === "held" && value.primary_action === null && value.waiting_reason === "On hold")) ||
     value.checklist_item_ref ||
     !Array.isArray(value.covers)
   )

@@ -1826,10 +1826,20 @@ const coveredHoldCard = card(803, "Check the sample survey", {
   section: "held",
   hold_until: "2026-12-01T15:00:00Z",
   returns_at: "2026-12-01T15:00:00Z",
-  waiting_reason: "Held until Dec 1",
-  primary_action: "Take this",
+  waiting_reason: "On hold",
+  primary_action: null,
   covers: [coveredHold],
 });
+
+async function expectHeldCoveredStep(home: Locator, width: number) {
+  const waiting = home.getByRole("region", { name: "In motion and waiting" });
+  const held = waiting.getByRole("article").filter({ hasText: coveredHoldCard.title });
+  await held.getByText("On hold", { exact: true }).waitFor({ timeout: 3000 });
+  const take = held.getByRole("button", { name: "Take this for Example Vision", exact: true });
+  await take.click({ trial: true, timeout: 3000 });
+  const box = (await take.boundingBox()) ?? assert.fail("The held step's Take this button is visible");
+  assert.ok(box.x >= 0 && box.x + box.width <= width, "The button fits the viewport");
+}
 
 for (const [width, theme, actor] of [
   [390, "light", "joe"],
@@ -1922,7 +1932,7 @@ for (const [width, theme, actor] of [
       assert.ok(await take(name).isVisible());
     }
     assert.equal(await take("Example Podiatry").count(), 0);
-    assert.ok(await coveredHome.getByText("Held until Dec 1", { exact: true }).isVisible());
+    await expectHeldCoveredStep(coveredHome, width);
 
     const expectTake = (index: number, actionId: string, baseVersion: number) => {
       const request = requests[index];
@@ -1973,43 +1983,44 @@ for (const [width, theme, actor] of [
     assert.ok(await page.getByRole("region", { name: "Inbox", exact: true }).isVisible());
     assert.equal(await coveredHome.count(), 0);
   });
-}
 
-test("Covered Home reads an exact shared card and leaves a private review link unavailable", async (t) => {
-  const page = await openHome(t, 390, 900);
-  const paths: string[] = [];
-  const exactId = `next_action:${id(803)}`;
-  const privateId = `reply_draft:${busyReplyId}`;
-  await page.route(`${ownDashboardUrl}&cover=other`, (route) =>
-    route.fulfill({
-      json: {
-        ...dashboard,
-        cover: { user_id: id(2), name: "Dell" },
-        reminders: group([]),
-        inbox: group([]),
-        waiting: group([]),
-      },
-    }),
-  );
-  await page.route("**/api/engine/home/cards/*", (route) => {
-    const url = new URL(route.request().url());
-    paths.push(decodeURIComponent(url.pathname) + url.search);
-    return route.fulfill(
-      decodeURIComponent(url.pathname).endsWith(exactId) && url.search === "?cover=other"
-        ? { json: coveredHoldCard }
-        : { status: 404, json: { error: "not_found" } },
+  test(`Covered Home opens a held exact card and keeps private links unavailable at ${width}px in ${theme}`, async (t) => {
+    const page = await openHome(t, width, 900, [], comingUpDates, busyHome, undefined, { theme, actor });
+    const coveredHome = page.getByRole("region", { name: "Covered Home" });
+    const paths: string[] = [];
+    const exactId = coveredHold.item_id;
+    const privateId = `reply_draft:${busyReplyId}`;
+    await page.route(`${ownDashboardUrl}&cover=other`, (route) =>
+      route.fulfill({
+        json: {
+          ...dashboard,
+          cover: actor === "joe" ? { user_id: id(2), name: "Dell" } : { user_id: id(1), name: "Joe" },
+          reminders: group([]),
+          inbox: group([]),
+          waiting: group([]),
+        },
+      }),
     );
-  });
-  await page.goto(`${server.origin}/?mode=live&cover=other&card=${exactId}`);
-  await page.getByRole("button", { name: "Take this for Example Vision" }).waitFor({ timeout: 3000 });
-  assert.deepEqual(paths, [`/api/engine/home/cards/${exactId}?cover=other`]);
+    await page.route("**/api/engine/home/cards/*", (route) => {
+      const url = new URL(route.request().url());
+      paths.push(decodeURIComponent(url.pathname) + url.search);
+      return route.fulfill(
+        decodeURIComponent(url.pathname).endsWith(exactId) && url.search === "?cover=other"
+          ? { json: coveredHoldCard }
+          : { status: 404, json: { error: "not_found" } },
+      );
+    });
+    await page.goto(`${server.origin}/?mode=live&cover=other&card=${exactId}`);
+    assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+    await expectHeldCoveredStep(coveredHome, width);
+    assert.deepEqual(paths, [`/api/engine/home/cards/${exactId}?cover=other`]);
 
-  await page.goto(`${server.origin}/?mode=live&cover=other&card=${privateId}`);
-  const coveredHome = page.getByRole("region", { name: "Covered Home" });
-  await coveredHome.getByText("This shared step is unavailable.").waitFor({ timeout: 3000 });
-  assert.equal(await page.getByRole("region", { name: "Inbox", exact: true }).count(), 0);
-  assert.equal(await coveredHome.getByRole("button", { name: /Take this|Review|Send/ }).count(), 0);
-  assert.ok(paths.every((path) => path.endsWith("?cover=other")));
-  await coveredHome.getByRole("button", { name: "Return to my Home" }).click();
-  await page.getByRole("region", { name: "Inbox", exact: true }).waitFor();
-});
+    await page.goto(`${server.origin}/?mode=live&cover=other&card=${privateId}`);
+    await coveredHome.getByText("This shared step is unavailable.").waitFor({ timeout: 3000 });
+    assert.equal(await page.getByRole("region", { name: "Inbox", exact: true }).count(), 0);
+    assert.equal(await coveredHome.getByRole("button", { name: /Take this|Review|Send/ }).count(), 0);
+    assert.ok(paths.every((path) => path.endsWith("?cover=other")));
+    await coveredHome.getByRole("button", { name: "Return to my Home" }).click();
+    await page.getByRole("region", { name: "Inbox", exact: true }).waitFor();
+  });
+}
