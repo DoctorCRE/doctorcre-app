@@ -297,8 +297,8 @@ export function timelineBlocks(entries) {
 
 /* ---------------------------------------------------------------- template */
 
-const RECORD_KINDS = ["deal", "vendor", "building"];
-const RECORD_WORDS = { deal: "Deal", vendor: "Vendor", building: "Building" };
+const RECORD_WORDS = { deal: "Deal", lead: "Lead", vendor: "Vendor", building: "Building" };
+const stepUrl = value => typeof value === "string" && /^\/(?:deals\?|relationships\?|leads\?lead=)/.test(value);
 const dealRecord = (id, name) => ({ kind: "deal", name, url: id ? `/deals?deal=${encodeURIComponent(id)}` : null });
 
 /** "Joe", or "Joe and Dell" for a meeting both partners attend. */
@@ -329,7 +329,7 @@ export async function readCalendar(client, { concurrency = READ_CONCURRENCY, onP
   const empty = { entries: [], undated: [], failed: [], dealCount: 0, readCount: 0 };
   if (client.getCalendarItems) {
     try {
-      const { critical_dates, next_steps = [] } = await client.getCalendarItems();
+      const { critical_dates, next_steps } = await client.getCalendarItems();
       const entries = critical_dates.map(row => {
         const day = toDay(row.due_on);
         if (!day || !row.id || !row.deal_id || typeof row.deal_name !== "string" ||
@@ -341,22 +341,27 @@ export async function readCalendar(client, { concurrency = READ_CONCURRENCY, onP
           label: row.kind, owner: row.owner, type: "date", status: row.status ?? "confirmed", settled: row.done,
         };
       });
-      entries.push(...next_steps.map(row => {
-        if (!isCalendarDay(row.due_on) || !row.id ||
+      entries.push(...(next_steps || []).map(row => {
+        if (!isCalendarDay(row.due_on) || !isText(row.id) ||
             typeof row.what !== "string" || typeof row.record_label !== "string" || typeof row.owner !== "string" ||
             !Number.isInteger(row.days_late) || row.days_late < 0 ||
-            !(row.open_url === null || (typeof row.open_url === "string" && /^\/(?:deals|relationships)\?/.test(row.open_url))))
+            !(row.open_url === null || stepUrl(row.open_url)))
           throw new Error("Calendar step unreadable");
         const label = row.what.trim().replace(/\s+/g, " ");
         const why = typeof row.why === "string" ? row.why.trim().replace(/\s+/g, " ") : "";
+        const kind = Object.hasOwn(RECORD_WORDS, row.record_kind) ? row.record_kind : null;
+        const step = row.movable === true && kind && isText(row.record_id) &&
+          Number.isSafeInteger(row.change_id) && row.change_id >= 0
+          ? { id: row.id, version: row.change_id }
+          : null;
         return {
-          key: `step:${row.id}`, type: "step", day: row.due_on, label,
+          key: `step:${row.id}`, type: "step", day: row.due_on, label, step,
           why,
           owner: row.owner, days_late: row.days_late, settled: false,
-          records: [{ kind: RECORD_KINDS.includes(row.record_kind) ? row.record_kind : null, name: row.record_label, url: row.open_url }],
+          records: [{ id: row.record_id, kind, name: row.record_label, url: row.open_url }],
         };
       }));
-      return { ...empty, status: "ready", entries };
+      return { ...empty, status: "ready", entries, stepActions: Array.isArray(next_steps) };
     } catch (error) {
       if (error?.status !== 404) return { ...empty, status: endedSession(error) ? "unauthorized" : "unavailable" };
     }

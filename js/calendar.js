@@ -4,8 +4,9 @@ import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountNotificationBadge, mountPrefs } from "./shell.js";
 import { formatCalendarDate } from "./visual-system.js";
 import { mountAutoRefresh, updatedLabel } from "./auto-refresh.mjs";
+import { buildFindArguments, queryIsSendable, validSearchRecords } from "./search-model.js";
 import {
-  addDays, approach, calendarHref, calendarLayout, calendarPhase, centralMinutes, entriesByDay, entryWhen, localToday, motionDirection,
+  addDays, approach, calendarHref, calendarLayout, calendarPhase, centralMinutes, entriesByDay, entryWhen, isCalendarDay, localToday, motionDirection,
   ownerNames, parseCalendarState, readCalendar, readMeetings, recordsFor, settleOpenDay, shortDay, stepAnchor, timelineBlocks, UNDATED, visibleRange,
 } from "./calendar-model.js";
 
@@ -39,6 +40,8 @@ const view = {
   late: [],
   sequence: 0,
   refreshFailed: false,
+  stepNotice: null,
+  stepSaving: false,
 };
 
 let client = null;
@@ -83,7 +86,8 @@ function chipHtml(entry, { withDeal, overflow, place, day = entry.day }) {
   const near = approach(entry, view.today);
   const byline = [forText(entry), ownerNames(entry)].filter(Boolean).join(" · ");
   const text = [typeLabel(entry), entryText(entry), byline, near.label].filter(Boolean).join(" · ");
-  return `<li${overflow ? ' data-overflow="true"' : ""}${place ? ` data-place="${place}"` : ""}><button class="cal-chip" type="button" data-entry="${escapeHtml(entry.key)}" data-day="${escapeHtml(day)}" data-kind="${entry.type}" data-band="${near.band}" aria-label="${escapeHtml(text)}" title="${escapeHtml(entryText(entry))}">`
+  const draggable = entry.step && view.state.view !== "day" ? ' draggable="true"' : "";
+  return `<li${overflow ? ' data-overflow="true"' : ""}${place ? ` data-place="${place}"` : ""}><button class="cal-chip" type="button"${draggable} data-entry="${escapeHtml(entry.key)}" data-day="${escapeHtml(day)}" data-kind="${entry.type}" data-band="${near.band}" aria-label="${escapeHtml(text)}" title="${escapeHtml(entryText(entry))}">`
     + `<span class="cal-mark" data-kind="${entry.type}" aria-hidden="true"></span>`
     + `<span class="cal-chip-label">${escapeHtml(entryText(entry))}</span>`
     + (withDeal && byline ? `<span class="cal-chip-deal">${escapeHtml(byline)}</span>` : "")
@@ -263,7 +267,10 @@ function dayList(rows) {
       <h3>${escapeHtml(entryLabel(entry))}</h3>
       ${entry.why ? `<p>${escapeHtml(entry.why)}</p>` : ""}
       ${record ? `<p class="cal-entry-for">${record}</p>` : ""}
-      ${when ? `<p class="cal-entry-when">${whenHtml}</p>` : ""}</li>`;
+      ${when ? `<p class="cal-entry-when">${whenHtml}</p>` : ""}
+      ${entry.step && view.state.view !== "day"
+        ? `<button class="btn cal-move-step" type="button" data-entry="${escapeHtml(entry.key)}">Move step</button>`
+        : ""}</li>`;
   }).join("")}</ol>`;
 }
 
@@ -273,6 +280,7 @@ function paintDayPanel(day) {
   $("dayPanelTitle").textContent = day === UNDATED ? "Without a date" : day ? formatCalendarDate(day) : "Choose a day";
   const body = $("dayPanelBody");
   const phase = calendarPhase(view.result);
+  paintStepActions(day, phase);
   if (day === UNDATED) {
     body.innerHTML = `<ul class="cal-undated" id="calUndatedList">${(view.result.undated || []).map(entry =>
       `<li><b>${escapeHtml(entry.label)}</b> · ${forHtml(entry)} · Date unavailable</li>`).join("")}</ul>`;
@@ -391,6 +399,269 @@ function render() {
   else asOf.textContent = "";
 }
 
+/* -------------------------------------------------------------- step actions */
+
+const STEP_PATH = "/api/engine/next-steps";
+const RECORD_CHOICES = { deal: "Deal", lead: "Lead", vendor: "Vendor" };
+const entryByKey = key => view.result.entries?.find(entry => entry.key === key);
+const STEP_DRAG_TYPE = "application/x-doctorcre-calendar-step";
+
+function paintStepActions(day, phase) {
+  const canAdd = isCalendarDay(day) && view.result.stepActions && client?.savePartnerRecord;
+  $("calAddStep").hidden = !canAdd;
+  const { message, undo, unconfirmed } = phase === "unauthorized" ? {} : view.stepNotice || {};
+  $("calStepStatus").textContent = message || "";
+  $("calUndoStep").hidden = !undo;
+  $("calCheckStep").hidden = !unconfirmed;
+}
+
+function stepDateCommand(kind, id, version, dueOn, priorDay) {
+  return {
+    kind,
+    path: `${STEP_PATH}/${encodeURIComponent(id)}/changes`,
+    id,
+    priorDay,
+    fields: { due_on: dueOn, seen_change_id: version, strict_version: true },
+  };
+}
+
+function moveStep(entry, day) {
+  if (!entry?.step || !isCalendarDay(day) || view.stepSaving || view.stepNotice?.unconfirmed) return;
+  if (entry.day === day) {
+    $("calStepEditor").close();
+    return;
+  }
+  const { id, version } = entry.step;
+  void saveStep(stepDateCommand("move", id, version, day, entry.day));
+}
+
+async function saveStep(command, checkingOutcome = false) {
+  if (view.stepSaving || (view.stepNotice?.unconfirmed && !checkingOutcome)) return;
+  view.stepSaving = true;
+  const editor = $("calStepEditor");
+  const fieldset = editor.querySelector("fieldset");
+  const cancel = editor.querySelector(".cal-step-cancel button");
+  if (fieldset) fieldset.disabled = true;
+  if (cancel) cancel.disabled = true;
+  const result = await client.savePartnerRecord(
+    command.path, "calendar-step", "next_step_id", checkingOutcome ? undefined : command.fields,
+  );
+  const problem = result.problem;
+  const conflict = problem?.error === "version_conflict";
+  const duplicate = problem?.error === "open_step_exists";
+  if (!result.ok && !conflict && !duplicate && !result.pending && editor.open) {
+    view.stepSaving = false;
+    fieldset.disabled = false;
+    cancel.disabled = false;
+    editor.querySelector("[role=alert]").textContent = "Could not save the next step. Try again.";
+    return;
+  }
+
+  const id = result.ok ? result.data.next_step_id : duplicate ? problem.next_step_id : command.id;
+  const version = result.data?.write_change_id ?? result.data?.change_id;
+  const confirmed = result.ok && (!command.id || command.id === id) && Number.isSafeInteger(version) && version >= 0;
+  const previous = view.result;
+  await load();
+  const entry = view.result !== previous && id ? entryByKey(`step:${id}`) : null;
+  const target = command.fields.deal_id ?? command.fields.party_id;
+  const readBack = target && entry?.records[0]?.id !== target ? null : entry;
+  const current = readBack ? ` It is due ${formatCalendarDate(readBack.day)}.` : "";
+  const day = command.fields.due_on;
+  let notice;
+  if (conflict) {
+    const action = command.kind === "undo" ? "Undo could not restore the date." : "The move could not be saved.";
+    notice = { message: `This step changed. ${action}${current}` };
+  } else if (duplicate) {
+    notice = { message: `You already have an open step for this record.${current}` };
+  } else if (result.pending) {
+    notice = { message: `The save could not be confirmed.${current}`, unconfirmed: command };
+  } else if (!confirmed) {
+    notice = { message: `The save could not be confirmed.${current}` };
+  } else if (readBack && readBack.day !== day) {
+    notice = { message: `The next step changed after the save.${current}` };
+  } else {
+    const action = { add: "Added next step for", move: "Moved next step to", undo: "Restored next step to" }[command.kind];
+    notice = { message: `${action} ${formatCalendarDate(day)}.` };
+    if (!readBack) notice.message += " Refresh to see the saved step.";
+    if (command.kind === "move") notice.undo = stepDateCommand("undo", id, version, command.priorDay);
+  }
+  view.stepNotice = notice;
+  view.stepSaving = false;
+  if (editor.open) editor.close();
+  if (calendarPhase(view.result) === "unauthorized") {
+    view.stepNotice = null;
+    closeDay();
+    return;
+  }
+  const destination = readBack?.day || (confirmed ? day : view.state.day || day);
+  openDay(destination, { entry: readBack?.key });
+  const status = notice.undo ? $("calUndoStep") : $("calStepStatus");
+  status.focus();
+}
+
+function editStep(day, entry) {
+  if (view.stepSaving || view.stepNotice?.unconfirmed) return;
+  const editor = $("calStepEditor");
+  const moving = Boolean(entry);
+  editor.innerHTML = `
+    <header><h2 id="calStepTitle">${moving ? "Move step" : "Add step"}</h2></header>
+    ${moving ? "" : `<form class="cal-step-form" id="calStepSearch">
+      <label>Record type<select name="kind">${Object.entries(RECORD_CHOICES).map(([kind, label]) =>
+        `<option value="${kind}">${label}</option>`).join("")}</select></label>
+      <label>Record name<input name="query" required maxlength="200"></label>
+      <button class="btn" type="submit">Search</button>
+      <p role="status"></p>
+      <div id="calStepMatches"></div>
+    </form>`}
+    <form class="cal-step-form" id="calStepForm"${moving ? "" : " hidden"}>
+      <fieldset>
+        <p id="calStepSubject">${entry ? escapeHtml(entry.label) : ""}</p>
+        ${moving ? "" : '<label>Next step<textarea name="what" required maxlength="10000"></textarea></label>'}
+        <label>Due date<input name="due" type="date" required value="${day}"></label>
+        <p role="alert"></p>
+        <button class="btn btn-primary" type="submit">${moving ? "Save date" : "Save next step"}</button>
+      </fieldset>
+    </form>
+    <form method="dialog" class="cal-step-cancel"><button class="btn" type="submit">Cancel</button></form>`;
+  const form = $("calStepForm");
+  let picked = null;
+  if (!moving) wireRecordPicker(record => {
+    picked = record;
+    $("calStepSubject").textContent = record.name;
+    $("calStepSearch").hidden = true;
+    form.hidden = false;
+    form.elements.what.focus();
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const dueOn = data.get("due");
+    if (!isCalendarDay(dueOn)) return;
+    if (moving) {
+      moveStep(entry, dueOn);
+      return;
+    }
+    const what = data.get("what")?.trim();
+    if (picked && what) {
+      const target = picked.kind === "deal" ? "deal_id" : "party_id";
+      void saveStep({ kind: "add", path: STEP_PATH, fields: { [target]: picked.id, what, due_on: dueOn } });
+    }
+  });
+  editor.showModal();
+  if (moving) form.elements.due.focus();
+}
+
+function wireRecordPicker(pick) {
+  const form = $("calStepSearch");
+  const matches = $("calStepMatches");
+  const status = form.querySelector("[role=status]");
+  let search = 0;
+  form.addEventListener("input", () => {
+    search += 1;
+    matches.replaceChildren();
+    status.textContent = "";
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const kind = form.elements.kind.value;
+    const query = form.elements.query.value.trim();
+    if (!queryIsSendable(query)) return;
+    const sequence = ++search;
+    matches.replaceChildren();
+    status.textContent = "Searching…";
+    try {
+      const data = await client.find(buildFindArguments(query), { searchRecords: true });
+      if (sequence !== search || !form.isConnected) return;
+      if (!validSearchRecords(data)) throw Error("Record search unavailable");
+      const rows = kind === "deal" ? data.deals : data.parties.filter(row => row.roles.includes(kind));
+      for (const row of rows) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn";
+        button.textContent = row.name;
+        const detail = row.city || [row.phase, row.owner && ownerNames(row)].filter(Boolean).join(" · ");
+        if (detail) {
+          const note = document.createElement("small");
+          note.textContent = detail;
+          button.append(note);
+        }
+        button.addEventListener("click", () => pick({ id: row.id, name: row.name, kind }));
+        matches.append(button);
+      }
+      status.textContent = rows.length ? "" : "No matching records.";
+    } catch {
+      if (sequence === search) status.textContent = "Records could not be loaded. Try again.";
+    }
+  });
+}
+
+function wireStepActions(sheet) {
+  sheet.querySelector("header").insertAdjacentHTML("afterend", `
+    <div class="cal-step-actions">
+      <p id="calStepStatus" role="status" tabindex="-1"></p>
+      <button class="btn" type="button" id="calUndoStep" hidden>Undo</button>
+      <button class="btn" type="button" id="calCheckStep" hidden>Check outcome</button>
+      <button class="btn" type="button" id="calAddStep" hidden>Add step</button>
+    </div>`);
+  $("main").insertAdjacentHTML("beforeend",
+    '<dialog class="dialog cal-step-editor" id="calStepEditor" aria-labelledby="calStepTitle"></dialog>');
+  $("calStepEditor").addEventListener("cancel", event => {
+    if (view.stepSaving) event.preventDefault();
+  });
+  $("calAddStep").addEventListener("click", () => editStep(view.state.day));
+  $("calUndoStep").addEventListener("click", () => {
+    if (view.stepNotice?.undo) void saveStep(view.stepNotice.undo);
+  });
+  $("calCheckStep").addEventListener("click", () => {
+    if (view.stepNotice?.unconfirmed) void saveStep(view.stepNotice.unconfirmed, true);
+  });
+  $("dayPanelBody").addEventListener("click", event => {
+    const button = event.target.closest(".cal-move-step");
+    const entry = button && entryByKey(button.dataset.entry);
+    if (entry?.step) editStep(entry.day, entry);
+  });
+
+  const grid = $("calGrid");
+  let dragged = null;
+  const cellAt = event => event.target.closest('.cal-day[data-out-month="false"]');
+  const dropDay = event => dragged && event.dataTransfer.types.includes(STEP_DRAG_TYPE) && cellAt(event);
+  const clearTarget = () => grid.querySelector("[data-drop-step]")?.removeAttribute("data-drop-step");
+  grid.addEventListener("dragstart", event => {
+    const chip = event.target.closest('.cal-chip[draggable="true"]');
+    const entry = chip && entryByKey(chip.dataset.entry);
+    if (!entry?.step || view.stepSaving || view.stepNotice?.unconfirmed) return;
+    dragged = entry;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(STEP_DRAG_TYPE, "step");
+  });
+  grid.addEventListener("dragover", event => {
+    const cell = dropDay(event);
+    if (!cell) return;
+    event.preventDefault();
+    if (!cell.hasAttribute("data-drop-step")) {
+      clearTarget();
+      cell.setAttribute("data-drop-step", "");
+    }
+    event.dataTransfer.dropEffect = "move";
+  });
+  grid.addEventListener("dragleave", event => {
+    const cell = cellAt(event);
+    if (cell && !cell.contains(event.relatedTarget)) cell.removeAttribute("data-drop-step");
+  });
+  grid.addEventListener("drop", event => {
+    const cell = dropDay(event);
+    if (!cell) return;
+    event.preventDefault();
+    moveStep(dragged, cell.dataset.day);
+    dragged = null;
+    clearTarget();
+  });
+  grid.addEventListener("dragend", () => {
+    dragged = null;
+    clearTarget();
+  });
+}
+
 /* -------------------------------------------------------------- navigation */
 
 function go(target, { push = true } = {}) {
@@ -496,12 +767,13 @@ function wire() {
   $("calRefresh")?.addEventListener("click", () => load());
   const sheet = $("dayPanel");
   $("dayPanelClose")?.addEventListener("click", closeDay);
+  wireStepActions(sheet);
   // A phone's back gesture asks the modal sheet to close; the open day decides, so the dialog never closes itself.
   sheet.addEventListener("cancel", (event) => { event.preventDefault(); closeDay(); });
   sheet.addEventListener("click", (event) => { if (event.target === sheet) closeDay(); });
   // Escape inside the page, or with nothing focused, closes the open day and goes no further, so a menu outside it keeps its own Escape.
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || event.defaultPrevented || !view.state.day) return;
+    if (event.key !== "Escape" || event.defaultPrevented || !view.state.day || $("calStepEditor").open) return;
     if (event.target !== document.body && !$("main").contains(event.target)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -594,6 +866,7 @@ async function load() {
   }
   view.refreshFailed = meetingsFailed;
   view.result = result;
+  if (result.status === "unauthorized") view.stepNotice = null;
   const selected = pageDocContext?.snapshot().selected;
   if(selected?.kind === "deal" && result.status === "ready") void client.getDeal(selected.id).catch(() => {});
   if (["ready", "partial"].includes(result.status) && !meetingsFailed) view.updatedAt = new Date().toISOString();

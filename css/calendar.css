@@ -256,3 +256,24 @@
 @media (max-width: 640px) {
   .cal-grid[data-view="day"] .cal-day > .cal-chips { padding-inline-start: 6px; }
 }
+
+.cal-chip[draggable="true"] { cursor: grab; }
+.cal-chip[draggable="true"]:active { cursor: grabbing; }
+.cal-day[data-drop-step] { box-shadow: inset 0 0 0 var(--focus-width) var(--focus-ring); }
+.cal-day-entry .cal-move-step { margin-top: var(--space-2); }
+.cal-step-actions:not(:has(> :not([hidden], :empty))) { display: none; }
+.cal-step-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
+#calStepStatus { flex-basis: 100%; margin: 0; }
+#calStepStatus:empty, .cal-step-editor p:empty { display: none; }
+.cal-step-editor { width: min(460px, calc(100vw - 24px)); }
+.cal-step-editor h2 { margin: 0; font-size: var(--font-size-3); }
+.cal-step-form, .cal-step-form fieldset { display: grid; justify-items: start; gap: var(--space-3); }
+.cal-step-form { padding: var(--space-4); }
+.cal-step-form fieldset { width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; }
+.cal-step-form label { display: grid; width: 100%; gap: var(--space-1); }
+.cal-step-form :is(input, select, textarea) { min-width: 0; min-height: var(--touch); padding: var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; }
+.cal-step-form p { margin: 0; }
+#calStepMatches:not(:empty) { display: grid; gap: var(--space-2); }
+#calStepMatches button { display: grid; text-align: start; }
+#calStepMatches small { color: var(--fg-muted); }
+.cal-step-cancel { padding: 0 var(--space-4) var(--space-4); }
