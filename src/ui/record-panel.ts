@@ -30,13 +30,12 @@ const positionSchema = z.object({
   loadedExtent: z.number().int().nonnegative(),
   scroll: z.record(z.string(), z.number()),
 });
-const pointSchema = z.object({ path: localPath, index: z.number().int().nonnegative() });
-const originSchema = pointSchema.partial({ index: true }).extend({
-  key: z.string().optional(),
+const pointSchema = z.object({ path: localPath, id: z.uuid(), key: z.string().optional() });
+const originSchema = pointSchema.extend({
   returnKey: z.string().nullable(),
   position: positionSchema,
 });
-const entrySchema = pointSchema.extend({
+const entrySchema = pointSchema.omit({ key: true }).extend({
   partner: z.string().nullable(),
   scope: z.string(),
   previous: pointSchema.nullable(),
@@ -45,15 +44,13 @@ const entrySchema = pointSchema.extend({
 });
 
 const sessionKey = "doctorcre.recordPanel.sessionScope";
-const sessionSchema = entrySchema.pick({ partner: true, scope: true }).extend({
-  nextIndex: z.number().int().nonnegative().default(0),
-});
+const sessionSchema = entrySchema.pick({ partner: true, scope: true });
 
 type Position = z.infer<typeof positionSchema>;
 type Origin = z.infer<typeof originSchema>;
 type Point = z.infer<typeof pointSchema>;
 type Entry = z.infer<typeof entrySchema>;
-type Traversal = { point: Point; kind: "approved" | "restore" } | { key: string; kind: "restore" };
+type Traversal = { point: Point; kind: "approved" | "restore" };
 
 type Editor =
   | { kind: "clean" }
@@ -154,18 +151,20 @@ function panelState(state: unknown) {
 }
 
 function partnerSession(win: Window, partner: string | null) {
+  let session: z.infer<typeof sessionSchema> = { partner, scope: win.crypto.randomUUID() };
   try {
     const { sessionStorage } = win;
     if (partner === null) {
       sessionStorage.removeItem(sessionKey);
     } else {
       const saved = sessionSchema.safeParse(JSON.parse(sessionStorage.getItem(sessionKey) ?? "null"));
-      if (saved.success && saved.data.partner === partner) return saved.data;
+      if (saved.success && saved.data.partner === partner) session = saved.data;
+      sessionStorage.setItem(sessionKey, JSON.stringify(session));
     }
   } catch {
     // History stays usable within this document when session storage is blocked.
   }
-  return { partner, scope: win.crypto.randomUUID(), nextIndex: 0 };
+  return session;
 }
 
 function button(document: Document, label: string, action: () => void) {
@@ -192,22 +191,6 @@ export function mountRecordPanel(options: Options) {
   let partner = options.partner;
   let session = partnerSession(win, partner);
   const belongsToPartnerSession = (saved: Entry) => saved.partner === partner && saved.scope === session.scope;
-  function advanceIndex(index: number) {
-    if (index < session.nextIndex) return;
-    session.nextIndex = index + 1;
-    if (!partner) return;
-    try {
-      win.sessionStorage.setItem(sessionKey, JSON.stringify(session));
-    } catch {
-      // The index can still advance in this document.
-    }
-  }
-
-  function allocateIndex() {
-    const index = session.nextIndex;
-    advanceIndex(index);
-    return index;
-  }
   const restored = panelState(history.state);
   const initialPath = pathOf(new URL(location.href));
   const allowedPath =
@@ -216,7 +199,7 @@ export function mountRecordPanel(options: Options) {
   const newEntry = (path: string): Entry => ({
     partner,
     path,
-    index: allocateIndex(),
+    id: win.crypto.randomUUID(),
     scope: session.scope,
     previous: null,
     origin: null,
@@ -340,7 +323,6 @@ export function mountRecordPanel(options: Options) {
 
   function show(next: Entry, restore: Origin | null = null) {
     entry = next;
-    advanceIndex(next.index);
     browserEntry = navigation?.currentEntry;
     selection = partner ? route(entry.path) : { mode: "host" };
     const besideOrigin = selection.mode === "beside" ? currentOrigin() : null;
@@ -403,24 +385,24 @@ export function mountRecordPanel(options: Options) {
     restore: Origin | null = null,
   ) {
     if (url(path).origin !== location.origin) return;
-    const next = {
-      ...entry,
-      ...fields,
-      path,
-      ...(method === "pushState" && {
-        previous: { index: entry.index, path: entry.path },
-        index: allocateIndex(),
-      }),
-    };
-    if (method === "pushState" && !panelState(history.state) && pathOf(new URL(location.href)) === entry.path) {
-      store(entry, "replaceState");
+    const next = { ...entry, ...fields, path };
+    if (method === "pushState") {
+      next.previous = currentPoint();
+      next.id = win.crypto.randomUUID();
+      if (pathOf(new URL(location.href)) === entry.path && panelState(history.state)?.id !== entry.id) {
+        store(entry, "replaceState");
+      }
     }
     store(next, method);
     show(next, restore);
   }
 
+  function currentPoint(): Point {
+    return { path: entry.path, id: entry.id, key: browserEntry?.key };
+  }
+
   function immediatelyPrecedes(point: Point, next: Entry) {
-    return next.previous?.path === point.path && next.previous.index === point.index;
+    return next.previous?.path === point.path && next.previous.id === point.id;
   }
 
   function currentOrigin() {
@@ -448,7 +430,7 @@ export function mountRecordPanel(options: Options) {
   function restoreEditorAsNewEntry() {
     const { origin, beside } = entry;
     // A new entry can still show the same record, but its old neighbors are unrelated.
-    entry = { ...newEntry(entry.path), origin: origin && { ...origin, index: undefined }, beside };
+    entry = { ...newEntry(entry.path), origin, beside };
     store(entry, "pushState");
     browserEntry = navigation?.currentEntry;
   }
@@ -459,7 +441,7 @@ export function mountRecordPanel(options: Options) {
       const href = url(entry.path).href;
       if (navigation.currentEntry?.key === key && location.href === href) return;
       if (navigation.entries().some((item) => item.key === key && item.sameDocument && item.url === href)) {
-        const restoring: Traversal = { key, kind: "restore" };
+        const restoring: Traversal = { point: currentPoint(), kind: "restore" };
         traversal = restoring;
         void navigation.traverseTo(key).committed?.catch(() => {
           if (traversal !== restoring) return;
@@ -482,6 +464,15 @@ export function mountRecordPanel(options: Options) {
     restoreEditorAsNewEntry();
   }
 
+  function matchesTraversal({ point, kind }: Traversal, path: string, target: Entry | null, key?: string) {
+    if (navigation) return key !== undefined && point.key === key;
+    if (path !== point.path) return false;
+    if (target?.id === point.id) return true;
+    if (kind === "restore") return false;
+    const { mode } = route(path);
+    return mode === "host" || mode === "beside";
+  }
+
   async function onPop(event: PopStateEvent) {
     const revision = ++popVersion;
     const path = pathOf(new URL(location.href));
@@ -489,15 +480,7 @@ export function mountRecordPanel(options: Options) {
     const matching = incoming?.path === path && belongsToPartnerSession(incoming);
     const target = matching ? incoming : null;
     const destination = navigation?.currentEntry;
-    const approved =
-      traversal &&
-      ("key" in traversal
-        ? traversal.key === destination?.key
-        : path === traversal.point.path &&
-          (target?.index === traversal.point.index ||
-            (!incoming && traversal.kind === "approved" && route(path).mode === "host")))
-        ? traversal.kind
-        : null;
+    const approved = traversal && matchesTraversal(traversal, path, target, destination?.key) ? traversal.kind : null;
     traversal = null;
     if (approved === "restore") return;
 
@@ -508,23 +491,24 @@ export function mountRecordPanel(options: Options) {
     }
     if (revision !== popVersion || entry !== from || leaving) return;
 
-    const back =
-      destination && browserEntry
-        ? destination.index < browserEntry.index
-        : target
-          ? target.index < entry.index
-          : approved === "approved";
     const origin = currentOrigin();
-    const returnedToOrigin =
-      origin?.path === path &&
-      (approved === "approved" ||
-        (destination ? origin.key === destination.key : target && origin.index === target.index));
-    const eligibleBack = back && (target || !incoming);
-    const restore = eligibleBack && returnedToOrigin ? origin : null;
+    const originAtDestination = origin?.path === path ? origin : null;
+    // Legacy history can identify the origin by ID, but unmanaged entries cannot establish Back or Reopen.
+    const returnedToOrigin = Boolean(
+      originAtDestination &&
+        (navigation
+          ? destination && originAtDestination.key === destination.key
+          : target?.id === originAtDestination.id),
+    );
+    const back = navigation
+      ? Boolean(destination && browserEntry && destination.index < browserEntry.index)
+      : returnedToOrigin || (target && target.id === entry.previous?.id);
+    const eligibleBack = approved === "approved" || (back && (matching || !incoming));
+    const restore = eligibleBack && (returnedToOrigin || approved === "approved") ? originAtDestination : null;
     if (eligibleBack && (!origin || restore)) rememberClose(path);
 
     const next = target ?? newEntry(incoming ? pathOf(fallback(path)) : path);
-    if (!target && incoming) store(next, "replaceState");
+    if (next.path !== path) store(next, "replaceState");
     show(next, restore);
   }
 
@@ -534,11 +518,14 @@ export function mountRecordPanel(options: Options) {
       if (selection.mode !== "host" && !replacing) return;
       const hostRoute = fallback(entry.path);
       if (!options.hostFor(hostRoute).besideKinds.includes(exact.parent.kind)) return;
-      const previousOrigin = currentOrigin();
-      const path = previousOrigin?.path ?? pathOf(hostRoute);
-      const index = replacing ? previousOrigin?.index : entry.index;
-      const key = replacing ? previousOrigin?.key : browserEntry?.key;
-      const origin = { path, index, key, returnKey, position: options.capturePosition() };
+      const previousOrigin = replacing ? currentOrigin() : null;
+      const origin = {
+        path: previousOrigin?.path ?? pathOf(hostRoute),
+        id: previousOrigin?.id ?? entry.id,
+        key: replacing ? previousOrigin?.key : browserEntry?.key,
+        returnKey,
+        position: options.capturePosition(),
+      };
       write(besidePath(hostRoute, exact), replacing ? "replaceState" : "pushState", { origin, beside: null });
     });
   }
@@ -547,9 +534,7 @@ export function mountRecordPanel(options: Options) {
     return move(() => {
       if (selection.mode !== "host") return;
       const origin = {
-        path: entry.path,
-        index: entry.index,
-        key: browserEntry?.key,
+        ...currentPoint(),
         returnKey,
         position: options.capturePosition(),
       };
@@ -560,7 +545,7 @@ export function mountRecordPanel(options: Options) {
   function expandRecord() {
     return move(() => {
       if (selection.mode !== "beside" || !selection.selection) return;
-      const beside = { path: entry.path, index: entry.index };
+      const beside = currentPoint();
       write(pagePath(selection.selection.parent), "pushState", { origin: entry.origin, beside });
     });
   }
@@ -589,8 +574,8 @@ export function mountRecordPanel(options: Options) {
       if (selection.mode === "host") return;
       const origin = currentOrigin();
       const path = origin?.path ?? pathOf(fallback(entry.path));
-      if (origin && entry.previous?.path === path) {
-        go(entry.previous, "approved", -1);
+      if (origin && immediatelyPrecedes(origin, entry)) {
+        go(origin, "approved", -1);
       } else {
         rememberClose(path);
         write(path, "replaceState", { origin: null, beside: null }, origin);
@@ -673,7 +658,7 @@ export function mountRecordPanel(options: Options) {
     subscription,
   );
 
-  store(entry, "replaceState");
+  if (entry.path !== initialPath || selection.mode !== "host") store(entry, "replaceState");
   show(entry);
   refreshEditor();
 
