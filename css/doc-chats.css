@@ -320,6 +320,11 @@
     inset: 100% calc(-1 * var(--space-3)) calc(-1 * var(--space-3));
     background: var(--ground);
   }
+  .doc-chat__plan-lines .doc-chat__saved a {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 44px;
+  }
   .doc-chat__mac[data-ready] { display: none; }
   .doc-chat__chats-toggle, .doc-chat__topbar-new { display: inline-grid; }
   /* The phone top bar is only the list icon, the chat's title and the New chat pencil at the right edge. */

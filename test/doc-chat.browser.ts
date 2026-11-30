@@ -5270,6 +5270,18 @@ async function planEmailFixture(
     async (request) => {
       const path = new URL(request.url).pathname;
       switch (path) {
+        case "/api/engine/home/today":
+          return Response.json({
+            ok: true,
+            schema_version: "home-today.v1",
+            today: "2026-01-01",
+            viewer: "joe",
+            meetings: { state: "empty", items: [] },
+          });
+        case "/api/engine/doc/link":
+          return Response.json({ status: "ready", backend: "codex" });
+        case "/api/engine/doc/shares":
+          return Response.json({ shares: [] });
         case "/api/engine/doc/conversations":
           return Response.json({ conversations: [conversation], next_before: null });
         case detailPath:
@@ -5365,12 +5377,24 @@ async function planEmailFixture(
     undefined,
     { viewport: { width, height } },
   );
+  const consoleErrors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    const { url } = message.location();
+    const error = message.text();
+    if (
+      url === origin + confirmationPath &&
+      error.startsWith("Failed to load resource: the server responded with a status of 503")
+    )
+      return;
+    consoleErrors.push(`${url} ${error}`);
+  });
   await page.addInitScript((theme) => {
     localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
   }, theme);
   page.setDefaultTimeout(5000);
   await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
-  return { page, requests };
+  return { page, requests, consoleErrors };
 }
 
 for (const [width, height] of [
@@ -5379,7 +5403,7 @@ for (const [width, height] of [
 ] as const) {
   for (const theme of ["light", "dark"]) {
     test(`Doc requirement email in a save plan stays separate from sending at ${width}×${height} in ${theme}`, async (t) => {
-      const { page, requests } = await planEmailFixture(t, { width, height, theme });
+      const { page, requests, consoleErrors } = await planEmailFixture(t, { width, height, theme });
       const plan = page.getByRole("form", { name: "Proposed changes" });
       const row = plan
         .getByRole("listitem")
@@ -5417,7 +5441,14 @@ for (const [width, height] of [
 
       const receipt = page.getByRole("list", { name: "Save results" }).getByRole("listitem").nth(1);
       await expect(receipt).toContainText("Requirement email draft saved");
-      await expect(receipt.getByRole("link", { name: "Open deal" })).toHaveAttribute("href", planDealHref);
+      const openDeal = receipt.getByRole("link", { name: "Open deal" });
+      await expect(openDeal).toHaveAttribute("href", planDealHref);
+      if (width === 390) {
+        const linkHeight = (await openDeal.boundingBox())?.height ?? 0;
+        assert.ok(linkHeight >= 44, `Open deal target is ${linkHeight}px tall`);
+      }
+      assert.ok(await receipt.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await expect(receipt.getByRole("button", { name: "Undo" })).toHaveCount(0);
       assert.equal(requests.confirmations.length, 2);
       assert.deepEqual(requests.confirmations[0], requests.confirmations[1]);
@@ -5470,6 +5501,7 @@ for (const [width, height] of [
         subject: "Revised plan subject",
         body: "Partner-edited body",
       });
+      assert.deepEqual(consoleErrors, []);
     });
   }
 }
