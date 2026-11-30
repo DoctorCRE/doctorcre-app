@@ -340,6 +340,8 @@ export function mountEngineDirectorySelection(host: HTMLElement, options: Engine
   const tray = document.createElement("details");
   const toggle = document.createElement("summary");
   toggle.textContent = "Group selection";
+  const content = document.createElement("div");
+  content.className = "directory-selection-content";
   const panel = document.createElement("div");
   const form = document.createElement("form");
   const submit = document.createElement("button");
@@ -368,7 +370,8 @@ export function mountEngineDirectorySelection(host: HTMLElement, options: Engine
   form.append(submit);
   host.className = "directory-selection";
   host.hidden = true;
-  tray.append(toggle, form, panel);
+  content.append(form, panel);
+  tray.append(toggle, content);
   host.replaceChildren(tray);
   tray.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !tray.open || tray.querySelector("dialog[open]")) return;

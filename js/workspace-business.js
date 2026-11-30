@@ -325,6 +325,10 @@ const dealPartySavesOn = () => partySavesOn() && document.documentElement.hasAtt
 let partyEditor = null;
 let vendorSelection = null;
 const vendorSelectionHost = document.createElement("section");
+const vendorTableControls = document.createElement("div");
+vendorTableControls.className = "vendor-table-controls";
+const tableToolbar = document.createElement("div");
+tableToolbar.className = "table-toolbar";
 
 /**
  * The one dealroom client this page builds, for the MCP reads it makes (the
@@ -739,10 +743,10 @@ function renderVendorTerritories() {
     : query.no_category ? summary?.no_category : summary?.all;
   if (!dom.territories) return;
   dom.territories.hidden = !counts?.markets;
-  if (counts?.markets && dom.territories.nextElementSibling !== dom.tableFilters) {
-    dom.territories.after(dom.tableFilters);
-  } else if (!counts?.markets && dom.territories.nextElementSibling === dom.tableFilters) {
-    document.querySelector(".search-dock .hero-meta").before(dom.tableFilters);
+  if (counts?.markets && dom.territories.nextElementSibling !== tableToolbar) {
+    vendorTableControls.append(tableToolbar);
+  } else if (!counts?.markets && dom.territories.nextElementSibling === tableToolbar) {
+    document.querySelector(".search-dock .hero-meta").before(tableToolbar);
   }
   if (!counts?.markets) return;
   const markets = new Map(counts.markets.map((market) => [market.name, market]));
@@ -889,7 +893,7 @@ function syncVendorSelection() {
     return;
   }
   if (vendorSelection) return;
-  dom.listRegion.before(vendorSelectionHost);
+  tableToolbar.append(vendorSelectionHost);
   vendorSelection = mountEngineDirectorySelection(vendorSelectionHost, {
     dataset: "vendors", request: sessionFetch, relationships: RELATIONSHIP_WORDS,
     refresh: () => {
@@ -1998,6 +2002,10 @@ function start() {
     partyEditor.setDataset(view.dataset);
     if (view.recordId) { renderRecordPanel(); void loadRole(view.recordId); }
   });
+  dom.territories.before(vendorTableControls);
+  vendorTableControls.append(dom.territories);
+  dom.tableFilters.before(tableToolbar);
+  tableToolbar.append(dom.tableFilters);
   wireControls();
   const searchDock = document.querySelector('.search-dock');
   savedViewsTrigger = mountSavedListViews(document.getElementById("appTabsSlot") || searchDock, {

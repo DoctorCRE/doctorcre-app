@@ -444,7 +444,7 @@ for (const [width, theme] of [
     await page.locator("#leadSearch").fill("Dr. Example 1");
     await page.getByText("1 matching lead", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Claim selected leads" }).click();
-    const review = page.getByRole("dialog", { name: "Review Claim" });
+    const review = page.getByRole("dialog", { name: "Review Claim", includeHidden: true });
     await review.getByText("2 selected records are hidden").waitFor();
     assert.deepEqual(
       await review
@@ -504,6 +504,7 @@ for (const [width, theme] of [
     await review.getByText("1 selected record is hidden", { exact: true }).waitFor();
     assert.equal(await review.getByRole("listitem").count(), 1);
     await review.getByRole("button", { name: "Cancel" }).click();
+    await review.waitFor({ state: "detached" });
     await result(3).getByText("Changed", { exact: true }).waitFor();
 
     await page.locator("#leadSearch").fill("");
@@ -716,7 +717,9 @@ for (const theme of ["light", "dark"] as const) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 640 } });
     await directoryPage(page, theme, { territories: true });
     await routeLeads(page, { actor: "joe" });
-    await routeVendorResults(page, vendorRoster({ markets: true }));
+    const roster = vendorRoster({ markets: true });
+    for (const row of roster.rows) row.territory ??= "Demo South";
+    await routeVendorResults(page, roster);
 
     await page.goto("http://localhost/vendors?category=banker&sort=name&mode=live");
     const territories = page.getByRole("group", { name: "Territories" }).getByRole("button");
@@ -735,6 +738,20 @@ for (const theme of ["light", "dark"] as const) {
           return rect.top >= top && rect.bottom <= bottom;
         }).length;
       });
+    const obscuredFacts = () =>
+      table.evaluate((element) =>
+        [...element.querySelectorAll(".record-row")].slice(0, 11).flatMap((row, index) =>
+          ["Territory", "Location"].flatMap((fact) => {
+            const value = row.querySelector(`[data-fact="${fact}"] .fact-value`);
+            if (!value) return [`row ${index + 1} ${fact} is missing`];
+            const text = document.createRange();
+            text.selectNodeContents(value);
+            const rect = text.getBoundingClientRect();
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+            return hit && value.closest(".row-fact")?.contains(hit) ? [] : [`row ${index + 1} ${fact}`];
+          }),
+        ),
+      );
     await page.getByText("Demo Partner 01", { exact: true }).waitFor();
     const initialRows = await wholeRows();
     assert.ok(initialRows >= 11, `initial table shows ${initialRows} whole vendor rows`);
@@ -753,10 +770,21 @@ for (const theme of ["light", "dark"] as const) {
       element.scrollTop = 0;
     });
     assert.equal(await wholeRows(), initialRows, "the results tray takes no height from the table");
+    const afterSave = await obscuredFacts();
     const toggle = await collapseResults(page);
+    assert.deepEqual(
+      { afterSave, afterEscape: await obscuredFacts() },
+      { afterSave: [], afterEscape: [] },
+      "all 11 Territory and Location values stay readable",
+    );
+    assert.equal(await wholeRows(), initialRows, "collapsing the results takes no height from the table");
+    await toggle.press("Enter");
+    const undo = results.getByRole("button", { name: "Undo", exact: true });
+    await expect(undo).toHaveCount(20);
+    await undo.last().focus();
     await page.keyboard.press("Enter");
-    await expect(results.getByRole("button", { name: "Undo", exact: true })).toHaveCount(20);
-    await toggle.press("Escape");
+    await expect(results.getByText("Undone", { exact: true })).toBeVisible();
+    await collapseResults(page);
     await selectRecord(page, "Demo Partner 21", 1280);
     await expect(page.getByText("1 selected", { exact: true })).toBeVisible();
   });
