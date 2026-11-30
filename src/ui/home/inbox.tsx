@@ -1,5 +1,6 @@
 import { repeatMark } from "../repeat-cadence.ts";
 import type { SendOutcome } from "../send-outcome.ts";
+import { stepChecklist } from "../step-checklist.ts";
 import type { EmailThread } from "./email-thread.ts";
 import { cardKey, type MarkUndo, markArgs, markDropTarget, markTarget } from "./engine-marks.ts";
 import {
@@ -73,6 +74,7 @@ export type InboxItem = BaseItem &
     undo_completion?: true;
     automaticResolution?: AutomaticResolution;
     repeatMark?: string;
+    checklist?: NonNullable<ReturnType<typeof stepChecklist>>;
     home_mark_drop?: true;
     home_proposal_drop?: true;
     waiting_on?: Waiting | null;
@@ -448,6 +450,7 @@ export function parseItem(value: unknown, v3 = false, v4 = false, engineMarks = 
     checklist_item_ref,
     covers: _covers,
     knowledgeReviewUrl: _knowledgeReviewUrl,
+    checklist: _checklist,
     ...fields
   } = value;
   const covers = task && engineMarks ? parseCovers(value.covers, legacy.item_id) : undefined;
@@ -700,6 +703,8 @@ export function parseEngineDashboardCard(item: unknown, capabilities: Record<str
   if (!object(item)) return card;
   if (item.kind === "partner_ask") return { ...card, partnerAsk: parsePartnerAsk(item.partner_ask, card.item_id) };
   const url = knowledgeReviewUrl(card, item.knowledge_review);
+  const checklist = card.action_id !== null ? stepChecklist(item) : null;
+  if (checklist) return { ...card, checklist };
   return url && text(item.why)
     ? { ...card, knowledgeReviewUrl: url, presentation: { why: item.why, primaryAction: "Open" as const } }
     : card;

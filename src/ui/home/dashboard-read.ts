@@ -1,3 +1,4 @@
+import { saveStepItemProgress } from "../step-item-progress.ts";
 import {
   type AutomaticResolution,
   askConflictStep,
@@ -45,6 +46,16 @@ async function request(path: string, init: RequestInit): Promise<Response> {
     ...init,
     signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(init.signal ? [init.signal] : [])]),
   });
+}
+
+export function saveHomeStepItem(
+  actor: string,
+  stepId: string,
+  itemId: string,
+  base_version: number,
+  completed: boolean,
+) {
+  return saveStepItemProgress(actor, stepId, itemId, { base_version, completed }, request);
 }
 
 export async function readDashboardGroups(signal: AbortSignal, cover?: "other") {

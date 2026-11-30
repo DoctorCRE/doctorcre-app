@@ -19,9 +19,9 @@ function assertNoWrites(calls) {
 }
 
 async function open(t, { width = 1440, height = 960, actor = 'joe', live = false, minimal = false, simulatedClock = false,
-  reducedMotion = 'no-preference', firstSignIn = false, signoutMode = 'success', engineSignIn = false, callUnavailable = false } = {}) {
+  reducedMotion = 'no-preference', hasTouch, firstSignIn = false, signoutMode = 'success', engineSignIn = false, callUnavailable = false } = {}) {
   const browser = await chromium.launch(); t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width, height }, reducedMotion });
+  const page = await browser.newPage({ viewport: { width, height }, reducedMotion, ...(hasTouch === undefined ? {} : { hasTouch }) });
   if (!firstSignIn) await page.addInitScript(() => {
     if (!localStorage.getItem('doctorcre.visual-preferences')) localStorage.setItem('doctorcre.visual-preferences', JSON.stringify({ walkthroughSeen: { joe: true, dell: true } }));
   });
@@ -588,4 +588,58 @@ test('session revocation during the lazy walkthrough load does not expose or rem
   await page.goto('http://localhost/?mode=live');
   await page.getByRole('dialog', { name: 'How DoctorCRE works', exact: true }).waitFor();
   assert.deepEqual(errors, []);
+});
+
+for (const hasTouch of [false, true]) test(`rail footer controls stay separated and usable in both themes with ${hasTouch ? 'touch' : 'a mouse'}`, async t => {
+  const { page } = await open(t, { width: 1280, hasTouch, live: true });
+  const plus = page.getByRole('button', { name: 'Quick add', exact: true });
+  const avatar = page.locator('#selfAvatar');
+  for (const theme of ['dark', 'light']) {
+    assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
+    const a = await plus.boundingBox(), b = await avatar.boundingBox();
+    assert.ok(a && b);
+    assert.deepEqual([a.width, a.height, b.width, b.height], Array(4).fill(hasTouch ? 44 : 32));
+    assert.ok(b.y - (a.y + a.height) >= 8, 'footer controls have breathing room');
+    assert.ok(Math.abs(a.x + a.width / 2 - b.x - b.width / 2) < 1, 'footer controls align');
+    await plus.click();
+    assert.equal(await page.locator('dialog.quick-add').isVisible(), true);
+    await page.keyboard.press('Escape');
+    await avatar.click();
+    assert.equal(await page.locator('#accountMenu').isVisible(), true);
+    await page.keyboard.press('Escape');
+    if (theme === 'dark') await page.getByLabel('Dark mode', { exact: true }).click();
+  }
+});
+
+for (const height of [340, 360]) test(`rail footer stays visible at 1280x${height}`, async t => {
+  const { page } = await open(t, { width: 1280, height, live: true });
+  for (const theme of ['dark', 'light']) {
+    assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
+    const home = page.locator('.app-shell-navigation > a').first();
+    await home.focus();
+    assert.ok(await home.evaluate(node => {
+      const menu = node.closest('.app-shell-menu').getBoundingClientRect();
+      const rect = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      return rect.top - parseFloat(style.outlineWidth) - parseFloat(style.outlineOffset) >= menu.top;
+    }), 'Home focus outline fits inside the scrolling menu');
+    const boxes = await page.locator('.app-shell-controls :is(.quick-add-trigger, #selfAvatar)').evaluateAll(nodes => nodes.map(node => {
+      const r = node.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+    }));
+    assert.equal(boxes.length, 2);
+    for (const box of boxes) assert.ok(box.top >= 0 && box.bottom <= height && box.left >= 0 && box.right <= 1280, 'control fits viewport');
+    assert.ok(boxes[1].top - boxes[0].bottom >= 8, 'controls are separated');
+    if (theme === 'dark') await page.getByLabel('Dark mode', { exact: true }).click();
+  }
+});
+
+test('touch bottom bar retains its controls at 820px', async t => {
+  const { page } = await open(t, { width: 820, height: 600, hasTouch: true, live: true });
+  const controls = page.locator('.app-shell-controls');
+  assert.equal(await controls.evaluate(node => getComputedStyle(node).flexDirection), 'row');
+  const avatar = page.locator('#selfAvatar');
+  assert.equal(await avatar.evaluate(node => getComputedStyle(node).borderRadius), '50%');
+  const box = await avatar.boundingBox();
+  assert.ok(box && box.y >= 0 && box.y + box.height <= 600);
 });

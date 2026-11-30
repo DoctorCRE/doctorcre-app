@@ -29,6 +29,42 @@ export function completionLabel(item: InboxItem) {
   return `${label} ${completionFormat.format(new Date(item.completed_at))}`;
 }
 
+export function StepChecklist({
+  checklist,
+  disabled,
+  change,
+}: {
+  checklist: NonNullable<InboxItem["checklist"]>;
+  disabled: boolean;
+  change: (id: string, completed: boolean) => void;
+}) {
+  return (
+    <div className="step-checklist">
+      <p aria-live="polite">{checklist.summary}</p>
+      {checklist.items.map(({ id, text, date, checked }) => (
+        <label key={id}>
+          <input
+            type="checkbox"
+            checked={checked}
+            aria-disabled={disabled || undefined}
+            onChange={() => {
+              if (!disabled) change(id, !checked);
+            }}
+          />
+          <span>
+            {date && (
+              <>
+                <time dateTime={date}>{date}</time> ·{" "}
+              </>
+            )}
+            {text}
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
 export const tilePreviewCount = 5;
 // A stacked list tile on a phone previews this many rows above See all.
 const phonePreviewCount = 4;

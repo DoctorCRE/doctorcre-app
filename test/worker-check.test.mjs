@@ -360,6 +360,40 @@ test("Deals List date command follows both Deals switches and forwards the exact
   }
 });
 
+test("Step item progress follows both Deals switches and preserves the exact command and refusal", async () => {
+  const step = '00000000-0000-4000-8000-000000000091';
+  const item = '00000000-0000-4000-8000-000000000093';
+  const path = `/api/engine/next-steps/${step}/items/${item}/progress`;
+  const payload = { base_version: 0, completed: false, idempotency_key: '00000000-0000-4000-8000-000000000092' };
+  const dealRead = 'deals-from-engine';
+  const dealSave = 'deals-saves-from-engine';
+  const refusal = { error: 'step_ended', status: 'done' };
+
+  for (const switches of [[dealRead], [dealSave], [dealRead, dealSave]]) {
+    const forwarded = [];
+    const env = {
+      ...environment(),
+      ENGINE_ROUTING: { get: async (key) => switches.includes(key) ? 'on' : null },
+      ENGINE: { fetch: async (req) => {
+        assert.equal(new URL(req.url).pathname, path);
+        forwarded.push(await req.json());
+        return Response.json(refusal, { status: 409 });
+      } },
+    };
+    const post = (command) => handleDoctorcreRequest(request(path, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(command),
+    }), env);
+    const response = await post(payload);
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), switches.length === 1 ? { error: 'reload_deals' } : refusal);
+    assert.deepEqual(forwarded, switches.length === 1 ? [] : [payload]);
+    if (switches.length === 2) {
+      assert.equal((await post({ ...payload, completed: "false" })).status, 400);
+      assert.deepEqual(forwarded, [payload]);
+    }
+  }
+});
+
 test("document text proxy preserves the exact extraction request and engine refusal", async () => {
   const deal = "00000000-0000-4000-8000-000000000091";
   const document = "00000000-0000-4000-8000-000000000092";
