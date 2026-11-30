@@ -4,7 +4,7 @@ import { routeContract, routeKey, actionLinkRoute, isRetiredPage } from "../js/r
 import { appShellMarkup, navigationItems } from '../js/navigation.js';
 import { isEngineDealDetail } from '../js/local-deals-model.js';
 import {
-  claudeCookieHeader, claudeRoute, hasClaudeWriteProof, isClaudeBrowserRequest, isConsentPage, isSameOriginRedirect,
+  claudeCookieHeader, claudeRoute, hasClaudeWriteProof, hasRequestBody, isClaudeBrowserRequest, isConsentPage, isSameOriginRedirect,
 } from './own-claude.ts';
 
 const APP_ROUTES = new Map(Object.entries(routeContract.routes));
@@ -186,6 +186,14 @@ async function claudeFetch(request, env, route) {
   }
   const cookie = claudeCookieHeader(request.headers.get('cookie'), route.cookies);
   if (cookie) headers.set('cookie', cookie);
+  if (route.noBody) {
+    if (await hasRequestBody(request)) return json({ error: 'invalid_request' }, 400);
+    headers.delete('content-length');
+    headers.delete('content-type');
+    return noStore(await env.PARTNER_APP.fetch(new Request(request.url, {
+      method: request.method, headers, body: null, redirect: 'manual',
+    })));
+  }
   return noStore(await env.PARTNER_APP.fetch(new Request(request, { headers, redirect: 'manual' })));
 }
 
@@ -215,7 +223,7 @@ async function claudeResponse(request, env, route) {
         void response.body?.cancel().catch(() => {});
         return copySessionCookies(response, claudeRestartPage(request, response.status));
       }
-      if (response.status >= 300 && response.status < 400 && !isSameOriginRedirect(response, new URL(request.url))) {
+      if (response.status >= 300 && response.status < 400 && !isSameOriginRedirect(response, requestUrl)) {
         void response.body?.cancel().catch(() => {});
         return copySessionCookies(response, claudeRestartPage(request, 400));
       }

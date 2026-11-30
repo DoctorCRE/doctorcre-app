@@ -12,6 +12,7 @@ export type ClaudeRoute = {
   readonly consent?: boolean;
   readonly review?: boolean;
   readonly writeProof?: boolean;
+  readonly noBody?: boolean;
 };
 
 const browserCookies = [SESSION_COOKIE, BINDING_COOKIE] as const;
@@ -30,7 +31,8 @@ const ROUTES: readonly ClaudeRoute[] = [
     writeProof: true,
   },
   { path: /^\/auth\/oauth2\/(?:token|revoke)$/, cookies: [], headers: ["authorization"] },
-  { path: /^\/auth\/claude-connections(?:\/[^/]+\/revoke)?$/, cookies: [SESSION_COOKIE], headers: [] },
+  { path: /^\/auth\/claude-connections$/, cookies: [SESSION_COOKIE], headers: [] },
+  { path: /^\/auth\/claude-connections\/[^/]+\/revoke$/, cookies: [SESSION_COOKIE], headers: [], noBody: true },
 ];
 
 export function claudeRoute(pathname: string): ClaudeRoute | null {
@@ -75,4 +77,25 @@ export function hasClaudeWriteProof(request: Request, requestUrl: URL): boolean 
     request.headers.get("sec-fetch-site") === "same-origin" &&
     Boolean(request.headers.get("x-carr-csrf")?.trim())
   );
+}
+
+// workerd gives body-less POSTs with Content-Length: 0 a non-null empty ReadableStream.
+export async function hasRequestBody(request: Request): Promise<boolean> {
+  if (!request.body) return false;
+  const reader = request.body.getReader();
+  try {
+    // eslint-disable-next-line no-restricted-syntax -- Cap empty-body stream reads at eight chunks and cancel on first byte.
+    for (let reads = 0; reads < 8; reads += 1) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      if (value.byteLength > 0) {
+        await reader.cancel().catch(() => {});
+        return true;
+      }
+    }
+    await reader.cancel().catch(() => {});
+    return true;
+  } finally {
+    reader.releaseLock();
+  }
 }

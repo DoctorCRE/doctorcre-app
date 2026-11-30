@@ -359,6 +359,45 @@ test("Settings lists and disconnects connections with the partner session and wr
   assert.deepEqual(calls.carr, []);
 });
 
+test("Settings disconnect forwards a body-less POST when given an empty body and Content-Length 0", async () => {
+  const { send, calls } = fixture(() => new Response(null, { status: 204 }));
+  const path = `/auth/claude-connections/${connection}/revoke`;
+  const response = await send(path, {
+    method: "POST",
+    headers: {
+      ...writeProofs,
+      cookie: `${session}; ${binding}`,
+      "content-length": "0",
+      "content-type": "text/plain;charset=UTF-8",
+    },
+    body: "",
+  });
+  assert.equal(response.status, 204);
+  assert.equal(calls.partner.length, 1);
+  const request = forwarded(calls);
+  assert.equal(request.url, app + path);
+  assert.equal(request.method, "POST");
+  assert.equal(request.body, null);
+  assert.equal(request.headers.get("content-length"), null);
+  assert.equal(request.headers.get("content-type"), null);
+  assert.equal(request.headers.get("cookie"), session);
+  for (const [name, value] of Object.entries(writeProofs)) assert.equal(request.headers.get(name), value);
+});
+
+test("Settings disconnect refuses a non-empty request body with 400 without calling PartnerApp", async () => {
+  const { send, calls } = fixture(() => new Response(null, { status: 204 }));
+  const path = `/auth/claude-connections/${connection}/revoke`;
+  const response = await send(path, {
+    method: "POST",
+    headers: { ...writeProofs, cookie: session, "content-type": "application/json" },
+    body: JSON.stringify({ unexpected: true }),
+  });
+  assert.equal(response.status, 400);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { error: "invalid_request" });
+  assert.deepEqual(calls.partner, []);
+});
+
 test("Google sign-in and sign-out keep their own proofs and leave Claude connections alone", async () => {
   const { send, calls } = fixture(() => new Response(null, { status: 302, headers: { location: "/" } }));
   const cookie = `${session}; ${binding}; __Host-doctorcre_oauth_state=synthetic-state`;
