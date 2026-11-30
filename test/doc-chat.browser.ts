@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
 import { expect, type Locator } from "@playwright/test";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
 import { chromium, pausedClock } from "./browser-harness.mjs";
+import { directoryFixture } from "./fixtures/vendor-directory.synthetic.mjs";
 import { FixtureHtmlRewriter } from "./fixtures/worker-html.ts";
+import { detail, emptyQuietFollowUps, lead, workspace } from "./leads-workspace-fixture.mjs";
 
 Object.defineProperty(globalThis, "HTMLRewriter", { configurable: true, value: FixtureHtmlRewriter });
 
@@ -558,8 +562,10 @@ for (const storageBlocked of [false, true]) {
       await composer.fill("Unsent first question");
       await page.reload();
       await expect(composer).toHaveValue("Unsent first question");
+      // Retire the old document before the fixture starts answering as the next partner.
+      await page.goto("about:blank");
       actor = "dell";
-      await page.reload();
+      await page.goto(start, { waitUntil: "commit" });
       await expect(composer).toBeEnabled();
       await expect(composer).toHaveValue("");
       await page.goto(chat);
@@ -576,8 +582,10 @@ for (const storageBlocked of [false, true]) {
     await expect(composer).toBeEnabled();
     await expect(composer).toHaveValue("");
     if (!storageBlocked) {
+      // Leave the old account’s document before it can replace the next navigation with a session reload.
+      await page.goto("about:blank");
       actor = "joe";
-      await page.goto(chat);
+      await page.goto(chat, { waitUntil: "commit" });
       await expect(composer).toBeEnabled();
       await expect(composer).toHaveValue("");
       await page.goto(start);
@@ -613,6 +621,174 @@ async function questionDraftFixture(
     return new Response(null, { status: 404 });
   });
 }
+
+const questionPdf = { name: "Example.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 example") };
+const questionPhoto = {
+  name: "Example.png",
+  mimeType: "image/png",
+  buffer: Buffer.from("89504e470d0a1a0a", "hex"),
+};
+
+test("Doc sends only the selected question files and asks for fresh uploads after a lost claim", async (t) => {
+  const asks: {
+    ask: { question: string; idempotency_key: string; conversation_id?: string };
+    files: [string, string, Buffer][];
+    multipart: boolean;
+  }[] = [];
+  let uploadedTurn: (Omit<typeof answeredTurn, "answer"> & { answer: null; idempotency_key: string }) | undefined;
+  let loseReceipt = true;
+  let claimLost = false;
+  let engineReportsFiles = false;
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/engine/doc/conversations") return Response.json({ conversations: [], next_before: null });
+    if (path === `/api/engine/doc/conversations/${id}`)
+      return Response.json({
+        conversation,
+        turns: uploadedTurn
+          ? [
+              {
+                ...uploadedTurn,
+                state: claimLost ? "failed" : "waiting",
+                ...(engineReportsFiles && { has_question_files: true }),
+              },
+            ]
+          : [],
+      });
+    if (path !== "/api/engine/doc/turns") return new Response(null, { status: 404 });
+    const type = request.headers.get("content-type");
+    const form = type?.startsWith("multipart/form-data") ? await request.formData() : undefined;
+    const askPart = form?.get("ask");
+    const ask = form ? JSON.parse(typeof askPart === "string" ? askPart : "null") : await request.json();
+    const files = await Promise.all(
+      (form?.getAll("files") ?? []).map(async (file) => {
+        assert.ok(file instanceof File);
+        return [file.name, file.type, Buffer.from(await file.arrayBuffer())] satisfies [string, string, Buffer];
+      }),
+    );
+    asks.push({ ask, files, multipart: !!form });
+    if (form && loseReceipt) {
+      loseReceipt = false;
+      return Response.json({}, { status: 503 });
+    }
+    const turn = {
+      ...answeredTurn,
+      id: form ? answeredTurn.id : otherId,
+      position: form ? 1 : 2,
+      question: ask.question,
+      idempotency_key: ask.idempotency_key,
+      state: form ? "waiting" : "answered",
+      answer: form ? null : answeredTurn.answer,
+    };
+    if (form) uploadedTurn = { ...turn, answer: null };
+    return Response.json({ conversation_id: id, turn }, { status: 202 });
+  });
+  await page.clock.install();
+  await page.goto(`${origin}/doc-chats?mode=live`);
+  const field = page.getByLabel("Question for Doc");
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  const guidance = page.getByText("Doc couldn’t finish this question. Attach the files again and send a new question.");
+  await field.fill("Read the example photo");
+  await field.evaluate((node) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(["%PDF-1.7 example"], "Example.pdf", { type: "application/pdf" }));
+    node.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+  });
+  const [picker] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Attach files" }).click(),
+  ]);
+  await picker.setFiles(questionPhoto);
+  await expect(page.getByText(questionPdf.name, { exact: true })).toBeVisible();
+  await expect(page.getByText(questionPhoto.name, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: `Remove ${questionPdf.name}` }).click();
+  await send.click();
+  const photo = page.getByRole("button", { name: `Remove ${questionPhoto.name}` });
+  await expect(photo).toBeVisible();
+  await retry.click();
+  await expect(page.getByText("Sends when Doc finishes")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+  claimLost = true;
+  await page.clock.runFor(5_000);
+  await expect(guidance).toBeVisible();
+  await expect(photo).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
+  assert.deepEqual(asks[1], asks[0]);
+  assert.deepEqual(asks[0], {
+    ask: { question: "Read the example photo", idempotency_key: asks[0]?.ask.idempotency_key },
+    files: [[questionPhoto.name, questionPhoto.mimeType, questionPhoto.buffer]],
+    multipart: true,
+  });
+  assert.match(asks[0]?.ask.idempotency_key ?? "", /^[a-f0-9-]{36}$/);
+  engineReportsFiles = true;
+  await page.reload();
+  await expect(guidance).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await field.fill("A fresh example question");
+  await send.click();
+  await expect(field).toHaveValue("");
+  assert.deepEqual(asks[2], {
+    ask: { question: "A fresh example question", idempotency_key: asks[2]?.ask.idempotency_key, conversation_id: id },
+    files: [],
+    multipart: false,
+  });
+  assert.notEqual(asks[2]?.ask.idempotency_key, asks[0]?.ask.idempotency_key);
+});
+
+test("Doc explains question file limits and keeps chips available after upload refusals", async (t) => {
+  const refusals = [
+    [422, "unsupported_file"],
+    [422, "too_large"],
+    [413, "too_large"],
+    [409, "key_reuse"],
+  ] as const;
+  const keys: string[] = [];
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/engine/doc/conversations") return Response.json({ conversations: [], next_before: null });
+    if (path !== "/api/engine/doc/turns") return new Response(null, { status: 404 });
+    const form = await request.formData();
+    keys.push(JSON.parse(String(form.get("ask"))).idempotency_key);
+    const refusal = refusals[keys.length - 1];
+    assert.ok(refusal);
+    return Response.json({ error: refusal[1] }, { status: refusal[0] });
+  });
+  await page.goto(`${origin}/doc-chats?mode=live`);
+  const field = page.getByLabel("Question for Doc");
+  const input = page.getByLabel("Choose question files");
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const remove = page.getByRole("button", { name: `Remove ${questionPdf.name}` });
+  const sizeMessage = "Choose files that total 5 MB or less.";
+  await field.fill("Read the example PDF");
+  await input.setInputFiles({ ...questionPdf, name: "Example.txt", mimeType: "text/plain" });
+  await expect(page.getByText("Choose a PDF, JPEG, PNG or WebP file.")).toBeVisible();
+  await input.setInputFiles(
+    Array.from({ length: 5 }, (_, index) => ({ ...questionPdf, name: `Example ${index}.pdf` })),
+  );
+  await expect(page.getByText("Attach up to four files.")).toBeVisible();
+  await input.setInputFiles([questionPdf, { ...questionPhoto, buffer: Buffer.alloc(5_000_000) }]);
+  await expect(page.getByText(sizeMessage)).toBeVisible();
+  await expect(remove).toHaveCount(0);
+  assert.equal(keys.length, 0);
+  await input.setInputFiles(questionPdf);
+  for (const message of [
+    "Doc couldn’t read one of these files. Remove it and choose a valid PDF, JPEG, PNG or WebP.",
+    sizeMessage,
+    sizeMessage,
+    "This upload was already used for a different question. Send again to start a new attempt.",
+  ]) {
+    await send.click();
+    await expect(page.getByRole("alert").filter({ hasText: message })).toBeVisible();
+    await expect(remove).toBeEnabled();
+    await expect(field).toHaveValue("Read the example PDF");
+  }
+  assert.equal(keys.length, refusals.length);
+  assert.equal(new Set(keys).size, refusals.length);
+  await remove.click();
+  await expect(remove).toHaveCount(0);
+});
 
 test("A half-typed Doc question comes back after a reload, with the cursor at the end", async (t) => {
   const { page, origin } = await questionDraftFixture(t);
@@ -832,7 +1008,7 @@ test("A reopened Doc question keeps its place and lets the partner draft a follo
   const composer = page.getByLabel("Question for Doc");
   const send = page.getByRole("button", { name: "Send", exact: true });
   await composer.fill("Any follow-ups?");
-  await expect(send).toBeDisabled();
+  await expect(send).toBeEnabled();
 
   for (const waiting_reason of waitingLines.slice(1)) {
     waitingReason =
@@ -861,9 +1037,15 @@ test("A reopened Doc question keeps its place and lets the partner draft a follo
 
   await page.clock.runFor(15_000);
   const linkPath = "/api/engine/doc/link";
+  const sharesPath = "/api/engine/doc/shares";
   assert.deepEqual(
-    docReads.filter((path) => path !== linkPath),
+    docReads.filter((path) => path !== linkPath && path !== sharesPath),
     ["/api/engine/doc/conversations", ...Array(waitingLines.length + 2).fill(detailPath)],
+  );
+  assert.equal(
+    docReads.filter((path) => path === sharesPath).length,
+    1,
+    "turn refresh does not reload incoming shares",
   );
   assert.equal(
     docReads.filter((path) => path === linkPath).length,
@@ -1328,6 +1510,347 @@ for (const existing of [true, false]) {
   });
 }
 
+const planDealId = "00000000-0000-4000-8000-000000000021";
+const planDealHref = `/deals?deal=${planDealId}`;
+const planContact = {
+  ref: { kind: "contact", id: "00000000-0000-4000-8000-000000000022" },
+  label: "Sample Contact",
+  href: "/relationships?node=party:00000000-0000-4000-8000-000000000022",
+};
+const committedContactLabel = "Sample Contact, Office Manager";
+const planKey = "00000000-0000-4000-8000-000000000025";
+const dateUndoKey = "00000000-0000-4000-8000-000000000026";
+const contactUndoKey = "00000000-0000-4000-8000-000000000027";
+const noticeUndoKey = "00000000-0000-4000-8000-000000000028";
+const expirationUndoKey = "00000000-0000-4000-8000-000000000029";
+const planLines = [
+  {
+    kind: "new_deal",
+    line_id: "new-site",
+    client: { ref: { kind: "client", id }, label: "Example Dental", href: `/clients?client=${id}` },
+    fields: { name: "Example Dental East", owner: "joe", phase: "research", kind: "build_to_suit", reason: "start_up" },
+  },
+  {
+    kind: "client_contact",
+    line_id: "contact",
+    target: { line_id: "new-site" },
+    contact: planContact,
+  },
+  {
+    kind: "critical_date",
+    line_id: "inspection",
+    target: { line_id: "new-site" },
+    fields: { kind: "due_diligence", due_on: "2026-12-04", source: "Example notes" },
+  },
+  {
+    kind: "critical_date",
+    line_id: "rent",
+    target: { line_id: "new-site" },
+    fields: { kind: "rent_start", due_on: "2026-12-18", source: "Example notes" },
+  },
+  {
+    kind: "critical_date",
+    line_id: "notice",
+    target: { line_id: "new-site" },
+    fields: { kind: "option_notice", due_on: "2027-01-14", source: "Example notes" },
+  },
+  {
+    kind: "critical_date",
+    line_id: "expiration",
+    target: { line_id: "new-site" },
+    fields: { kind: "lease_end", due_on: "2027-01-28", source: "Example notes" },
+  },
+] as const;
+
+function planReceipt(line_id: string, kind: string, id: string, undoKey?: string) {
+  return {
+    line_id,
+    status: "applied",
+    idempotency_key: planKey,
+    result: { kind, id, deal_id: planDealId, href: planDealHref },
+    ...(undoKey && { undo: { idempotency_key: undoKey } }),
+  };
+}
+
+async function savePlanFixture(
+  t: TestContext,
+  {
+    width,
+    height,
+    theme,
+    partial = false,
+    legacy = false,
+  }: { width: number; height: number; theme: string; partial?: boolean; legacy?: boolean },
+) {
+  const writes: {
+    idempotency_key: string;
+    edits: { lines: { line_id: string; edits?: Record<string, string | null> }[] };
+  }[] = [];
+  const undos: { path: string; body: unknown }[] = [];
+  const undone = new Set<string>();
+  const lines = [
+    planReceipt("new-site", "new_deal", planDealId),
+    planReceipt("contact", "client_contact", planContact.ref.id, contactUndoKey),
+    partial
+      ? { line_id: "inspection", status: "failed", error: "target_changed" }
+      : planReceipt("inspection", "critical_date", "00000000-0000-4000-8000-000000000024", dateUndoKey),
+    { line_id: "rent", status: partial ? "blocked" : "skipped" },
+    partial
+      ? { line_id: "notice", status: "blocked" }
+      : planReceipt("notice", "critical_date", "00000000-0000-4000-8000-000000000030", noticeUndoKey),
+    partial
+      ? { line_id: "expiration", status: "blocked" }
+      : planReceipt("expiration", "critical_date", "00000000-0000-4000-8000-000000000031", expirationUndoKey),
+  ];
+  function result() {
+    const edits = new Map(writes[0]?.edits.lines.map((line) => [line.line_id, line.edits]));
+    return {
+      kind: "save_plan",
+      lines: lines.map((line) => {
+        if (!("result" in line)) return line;
+        const receipt = { ...line, ...(undone.has(line.line_id) && { undone: true }) };
+        if (legacy) return receipt;
+        const proposed = planLines.find((proposed) => proposed.line_id === line.line_id);
+        assert.ok(proposed);
+        const display =
+          proposed.kind === "client_contact"
+            ? { contact_label: committedContactLabel }
+            : {
+                fields: Object.fromEntries(
+                  Object.entries({ ...proposed.fields, ...edits.get(line.line_id) }).filter(
+                    ([, value]) => value !== null,
+                  ),
+                ),
+              };
+        return { ...receipt, result: { ...receipt.result, ...display } };
+      }),
+    };
+  }
+  const turn = {
+    ...answeredTurn,
+    idempotency_key: "00000000-0000-4000-8000-000000000003",
+    answer: {
+      kind: "answer",
+      text: "Here are the proposed changes.",
+      sources: [planContact],
+      proposal: { kind: "save_plan", lines: planLines },
+    },
+  };
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      switch (path) {
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath:
+          return Response.json({
+            conversation,
+            turns: [{ ...turn, confirmation: legacy || writes.length ? result() : null }],
+          });
+        case confirmationPath:
+          assert.equal(request.method, "POST");
+          writes.push(await request.json());
+          return partial && writes.length === 1
+            ? Response.json({}, { status: 503 })
+            : Response.json({ result: result(), ...(partial && { replayed: true }) });
+        default: {
+          const match = /^\/([^/]+)\/undo$/.exec(path.slice(confirmationPath.length));
+          if (!path.startsWith(confirmationPath) || !match?.[1]) return Response.json({}, { status: 404 });
+          const line_id = match[1];
+          assert.equal(request.method, "POST");
+          undos.push({ path, body: await request.json() });
+          if (partial) return Response.json({ error: "version_conflict" }, { status: 409 });
+          const receipt = lines.find((line) => line.line_id === line_id);
+          assert.ok(receipt && "result" in receipt);
+          undone.add(line_id);
+          const { id, deal_id, href } = receipt.result;
+          return Response.json({ result: { kind: "save_plan_undo", line_id, id, deal_id, href } });
+        }
+      }
+    },
+    undefined,
+    { viewport: { width, height } },
+  );
+  await page.addInitScript((theme) => {
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+  }, theme);
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  return { page, writes, undos };
+}
+
+for (const [width, height] of [
+  [390, 844],
+  [1280, 640],
+  [1440, 900],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc save plan reloads committed labels at ${width}×${height} in ${theme}`, async (t) => {
+      const { page, writes, undos } = await savePlanFixture(t, { width, height, theme });
+      const editor = page.getByRole("form", { name: "Proposed changes" });
+      await expect(editor).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(
+        page.getByRole("list", { name: "Sources" }).getByRole("link", { name: planContact.label }),
+      ).toHaveAttribute("href", planContact.href);
+      await expect(editor.getByRole("link", { name: planContact.label })).toHaveAttribute("href", planContact.href);
+      const lines = editor.getByRole("listitem");
+      await expect(lines).toHaveCount(6);
+      await expect(lines.nth(0).getByRole("checkbox", { name: "New deal" })).toBeChecked();
+      await expect(lines.nth(1).getByRole("checkbox", { name: "Link client contact" })).toBeChecked();
+      await expect(lines.nth(2).getByLabel("Date", { exact: true })).toHaveValue("2026-12-04");
+      await expect(lines.nth(3).getByLabel("Date", { exact: true })).toHaveValue("2026-12-18");
+      await expect(editor).not.toContainText(/new-site|client_contact|rent_start|00000000-/);
+      assert.equal(writes.length, 0);
+      assert.ok(await editor.evaluate((card) => card.scrollWidth <= card.clientWidth));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+
+      await editor.getByLabel("Deal name").fill("Example Dental West");
+      await editor.getByLabel("Owner").selectOption({ label: "Dell" });
+      await expect(editor.getByLabel("Deal type").locator("option:checked")).toHaveText("Build-to-suit");
+      await expect(editor.getByLabel("Reason").locator("option:checked")).toHaveText("Start-up");
+      await editor.getByLabel("Reason").selectOption({ label: "Not set" });
+      await expect(lines.nth(1)).toContainText("Example Dental West");
+      await lines.nth(2).getByLabel("Date type").selectOption({ label: "LOI expiry" });
+      await lines.nth(2).getByLabel("Date", { exact: true }).fill("2026-12-07");
+      await lines.nth(4).getByLabel("Date", { exact: true }).fill("2027-01-15");
+      await lines.nth(3).getByRole("checkbox", { name: "Critical date" }).uncheck();
+      await editor.getByRole("button", { name: "Approve selected changes" }).click();
+
+      const results = page.getByRole("list", { name: "Save results" });
+      const receipts = results.getByRole("listitem");
+      await expect(receipts).toHaveCount(6);
+      assert.equal(writes.length, 1);
+      const key = writes[0]?.idempotency_key;
+      assert.match(key ?? "", /^[0-9a-f-]{36}$/);
+      assert.notEqual(key, answeredTurn.id);
+      assert.deepEqual(writes, [
+        {
+          idempotency_key: key,
+          edits: {
+            lines: [
+              { line_id: "new-site", edits: { name: "Example Dental West", owner: "dell", reason: null } },
+              { line_id: "contact" },
+              { line_id: "inspection", edits: { kind: "loi_expiry", due_on: "2026-12-07" } },
+              { line_id: "notice", edits: { due_on: "2027-01-15" } },
+              { line_id: "expiration" },
+            ],
+          },
+        },
+      ]);
+      const undoContact = results.getByRole("button", { name: `Undo ${committedContactLabel}`, exact: true });
+
+      async function expectCommittedDates() {
+        for (const [index, label] of [
+          [2, "LOI expiry on Dec 7, 2026"],
+          [4, "Option notice on Jan 15, 2027"],
+          [5, "Lease expiration on Jan 28, 2027"],
+        ] as const) {
+          const receipt = receipts.nth(index);
+          await expect(receipt).toContainText(`Critical date saved · ${label}`);
+          const undoName = { name: `Undo ${label}`, exact: true };
+          await expect(results.getByRole("button", undoName)).toHaveCount(1);
+          await expect(receipt.getByRole("button", undoName)).toHaveText("Undo");
+        }
+        assert.ok(await results.evaluate((list) => list.scrollWidth <= list.clientWidth));
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      }
+
+      await expectCommittedDates();
+      await expect(receipts.nth(0)).toContainText("Deal saved · Example Dental West");
+      for (const index of [0, 1, 2, 4, 5]) {
+        await expect(receipts.nth(index).getByRole("link", { name: "Open deal" })).toHaveAttribute(
+          "href",
+          planDealHref,
+        );
+      }
+      await expect(receipts.nth(0).getByRole("button", { name: "Undo" })).toHaveCount(0);
+      await expect(receipts.nth(3)).toContainText("Skipped");
+      await expect(editor).toHaveCount(0);
+
+      await page.reload();
+      await expectCommittedDates();
+      await expect(receipts.nth(0)).toContainText("Deal saved · Example Dental West");
+      await expect(receipts.nth(1)).toContainText(`Client contact linked · ${committedContactLabel}`);
+      await expect(undoContact).toHaveText("Undo");
+      if (width !== 390 || theme !== "light") return;
+
+      await undoContact.click();
+      await expect(receipts.nth(1)).toContainText(`Contact link undone · ${committedContactLabel}`);
+      const undoNotice = results.getByRole("button", { name: "Undo Option notice on Jan 15, 2027", exact: true });
+      await undoNotice.focus();
+      await page.keyboard.press("Enter");
+      await expect(receipts.nth(4)).toContainText("Critical date undone · Option notice on Jan 15, 2027");
+      assert.deepEqual(undos, [
+        { path: `${confirmationPath}/contact/undo`, body: { idempotency_key: contactUndoKey } },
+        { path: `${confirmationPath}/notice/undo`, body: { idempotency_key: noticeUndoKey } },
+      ]);
+      await page.reload();
+      await expect(receipts.nth(1)).toContainText(`Contact link undone · ${committedContactLabel}`);
+      await expect(receipts.nth(4)).toContainText("Critical date undone · Option notice on Jan 15, 2027");
+      await expect(undoContact).toHaveCount(0);
+      await expect(undoNotice).toHaveCount(0);
+      await expect(results.getByRole("button", { name: /^Undo / })).toHaveCount(2);
+    });
+  }
+}
+
+test("Doc save plan reloads older receipts using proposal labels", async (t) => {
+  const { page } = await savePlanFixture(t, { width: 390, height: 844, theme: "light", legacy: true });
+  const results = page.getByRole("list", { name: "Save results" });
+  await expect(results).toBeVisible();
+  await page.reload();
+  await expect(results).toContainText("Deal saved · Example Dental East");
+  await expect(results).toContainText("Client contact linked · Sample Contact");
+  await expect(results).toContainText("Critical date saved · Due diligence on Dec 4, 2026");
+  await expect(results.getByRole("button", { name: "Undo Sample Contact", exact: true })).toBeVisible();
+  await expect(results.getByRole("button", { name: "Undo Due diligence on Dec 4, 2026", exact: true })).toBeVisible();
+});
+
+test("Doc save plan identifies otherwise identical saved dates by their change number", async (t) => {
+  const { page } = await savePlanFixture(t, { width: 390, height: 844, theme: "light" });
+  const editor = page.getByRole("form", { name: "Proposed changes" });
+  const lines = editor.getByRole("listitem");
+  await lines.nth(2).getByLabel("Date type").selectOption({ label: "Option notice" });
+  await lines.nth(2).getByLabel("Date", { exact: true }).fill("2027-01-14");
+  await lines.nth(3).getByRole("checkbox").uncheck();
+  await editor.getByRole("button", { name: "Approve selected changes" }).click();
+
+  const results = page.getByRole("list", { name: "Save results" });
+  for (const change of [3, 5]) {
+    const label = `Option notice on Jan 14, 2027 (change ${change})`;
+    await expect(results.getByRole("listitem").nth(change - 1)).toContainText(`Critical date saved · ${label}`);
+    await expect(results.getByRole("button", { name: `Undo ${label}`, exact: true })).toBeVisible();
+  }
+});
+
+test("Doc save plan retries the same approval and shows exactly what ran and what failed", async (t) => {
+  const { page, writes, undos } = await savePlanFixture(t, { width: 390, height: 844, theme: "dark", partial: true });
+  await expect(page.getByRole("form", { name: "Proposed changes" })).toBeVisible();
+  await page.getByLabel("Deal name").fill("Example Dental West");
+  await page.getByRole("button", { name: "Approve selected changes" }).click();
+  await expect(page.getByLabel("Deal name")).toBeDisabled();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+
+  const receipts = page.getByRole("list", { name: "Save results" }).getByRole("listitem");
+  await expect(receipts).toHaveCount(6);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1], writes[0]);
+  await expect(receipts.nth(0)).toContainText("Deal saved");
+  await expect(receipts.nth(1)).toContainText("Client contact linked");
+  await expect(receipts.nth(2)).toContainText("The record has changed.");
+  await expect(receipts.nth(3)).toContainText("Didn’t run");
+  await expect(receipts.nth(2)).not.toContainText("target_changed");
+  await receipts
+    .nth(1)
+    .getByRole("button", { name: `Undo ${committedContactLabel}`, exact: true })
+    .click();
+  await expect(receipts.nth(1)).toContainText("The deal has changed. Open the deal to review it.");
+  await expect(receipts.nth(1).getByRole("link", { name: "Open deal" })).toHaveAttribute("href", planDealHref);
+  await expect(receipts.nth(1)).toContainText("Client contact linked");
+  assert.deepEqual(undos, [{ path: `${confirmationPath}/contact/undo`, body: { idempotency_key: contactUndoKey } }]);
+});
+
 test("Doc shows a reply revision as a revision and confirms it with one saved line", async (t) => {
   const target = { ref: { kind: "reply_draft", id: savedId }, version: 7, href: draftHref, label: "Reply draft" };
   const proposal = { kind: "reply_revision", target, body: "A revised reply" };
@@ -1768,6 +2291,338 @@ test("The default deal comparison has one readable column per deal and exact chi
     await expect(page.getByText("Here are the two open deals.")).toBeVisible();
     for (const { label, href } of sources)
       await expect(page.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", href);
+  }
+});
+
+const comparisonDeals = [
+  { ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000041" }, label: "Example Dental", city: "East" },
+  { ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000042" }, label: "Example Dental", city: "West" },
+  { ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000043" }, label: "Example Clinic", city: "North" },
+] as const;
+const [eastDeal, westDeal, northDeal] = comparisonDeals;
+const citylessDeals = [
+  { ...eastDeal, city: null, phase: "Site Selection", owner: "Joe" },
+  { ...westDeal, city: null, phase: "Legal", owner: "Dell" },
+  { ...northDeal, city: null, phase: "", owner: null },
+  { ...northDeal, ref: { ...northDeal.ref, id: "00000000-0000-4000-8000-000000000044" }, city: null },
+];
+const eastMatch = /Example Dental.*Deal.*East/;
+const westMatch = /Example Dental.*Deal.*West/;
+const northMatch = /Example Clinic.*Deal.*North/;
+const leadMatch = /Example Dental.*Lead.*South/;
+const comparisonQuestion = "Compare the phases of these deals.";
+const tableQuestion = "Use a side-by-side table this time.";
+const sectionsQuestion = "Use one section per deal this time.";
+const comparisonTable = "| Example Dental | Example Dental |\n| --- | --- |\n| Site Selection | Legal |";
+const comparisonSections = "Example Dental (East)\nSite Selection\n\nExample Dental (West)\nLegal";
+
+async function comparisonFixture(
+  t: TestContext,
+  { width = 390, height = 844, theme = "light", savedTable = true, unavailable = false, cityless = false } = {},
+) {
+  const actor = theme === "light" ? "joe" : "dell";
+  const asks: unknown[] = [];
+  const preferenceWrites: string[] = [];
+  const sources = [eastDeal, unavailable ? northDeal : westDeal].map((record) => ({
+    ...record,
+    href: `/deals?deal=${record.ref.id}`,
+  }));
+  const legacyText = "The earlier single-record answer.";
+  const legacy = {
+    ...answeredTurn,
+    idempotency_key: answeredTurn.id,
+    context: eastDeal.ref,
+    answer: { ...answeredTurn.answer, text: legacyText, sources: sources.slice(0, 1) },
+  };
+  const turns = [legacy];
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      switch (path) {
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath:
+          return Response.json({ conversation, turns });
+        case "/api/engine/doc/records":
+          return Response.json({
+            records: [
+              ...(cityless ? citylessDeals : comparisonDeals),
+              { ref: { ...eastDeal.ref, kind: "lead", id: savedId }, label: "Example Dental", city: "South" },
+            ],
+          });
+        case "/api/engine/doc/turns": {
+          const ask = await request.json();
+          asks.push(ask);
+          if (unavailable && asks.length === 1) return Response.json({ error: "not_found" }, { status: 404 });
+          const table = ask.question === tableQuestion || (ask.question !== sectionsQuestion && savedTable);
+          const turn = {
+            ...legacy,
+            id: ask.idempotency_key,
+            idempotency_key: ask.idempotency_key,
+            position: turns.length + 1,
+            question: ask.question,
+            context: ask.context,
+            answer: { ...legacy.answer, text: table ? comparisonTable : comparisonSections, sources },
+          };
+          turns.push(turn);
+          return Response.json({ conversation_id: id, turn });
+        }
+        default:
+          if (request.method !== "GET" && path.startsWith("/api/engine/doc/preferences")) preferenceWrites.push(path);
+          return Response.json({}, { status: 404 });
+      }
+    },
+    () => actor,
+    { viewport: { width, height }, hasTouch: width === 390 },
+  );
+  await page.addInitScript(
+    ({ theme, actor }) => {
+      localStorage.setItem(
+        "doctorcre.visual-preferences",
+        JSON.stringify({ theme, walkthroughSeen: { [actor]: true } }),
+      );
+    },
+    { theme, actor },
+  );
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await expect(page.getByText(legacyText)).toBeVisible();
+  const box = page.getByRole("textbox", { name: "Question for Doc" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const dialog = page.getByRole("dialog");
+  async function pick(button: string, match: RegExp) {
+    await page.getByRole("button", { name: button, exact: true }).click({ timeout: 2500 });
+    await dialog.getByRole("searchbox").fill("Example");
+    await dialog.getByRole("button", { name: match }).click();
+  }
+  async function pickPair() {
+    await pick("Point Doc at a record", eastMatch);
+    await pick("Add a second record", westMatch);
+  }
+  return { page, box, send, dialog, pick, pickPair, asks, preferenceWrites, sources, legacyText };
+}
+
+for (const width of [390, 1440]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc's comparison picker distinguishes same-name deals without cities at ${width}px in ${theme}`, async (t) => {
+      const { page, box, send, dialog, pick, asks } = await comparisonFixture(t, { width, theme, cityless: true });
+      await page.getByRole("button", { name: "Point Doc at a record", exact: true }).click();
+      await dialog.getByRole("searchbox").fill("Example");
+      const first = dialog.getByRole("button", { name: "Example Dental Deal · Site Selection · Joe", exact: true });
+      for (const name of [
+        "Example Dental Deal · Legal · Dell",
+        "Example Clinic Deal · Option 1",
+        "Example Clinic Deal · Option 2",
+      ]) {
+        const choice = dialog.getByRole("button", { name, exact: true });
+        await expect(choice).toBeVisible({ timeout: 2500 });
+        assert.ok(await choice.evaluate((button) => button.scrollWidth <= button.clientWidth));
+      }
+      await expect(first).toBeVisible();
+      assert.ok(await first.evaluate((button) => button.scrollWidth <= button.clientWidth));
+      await first.click();
+      await pick("Add a second record", /Example Dental Deal · Legal · Dell/);
+      await box.fill(comparisonQuestion);
+      await send.click();
+      await expect(box).toHaveValue("");
+      expect(asks).toEqual([
+        {
+          question: comparisonQuestion,
+          idempotency_key: expect.any(String),
+          conversation_id: id,
+          context: { kind: "comparison", records: [eastDeal.ref, westDeal.ref] },
+        },
+      ]);
+    });
+  }
+}
+
+for (const [width, height] of [
+  [390, 844],
+  [1280, 640],
+  [1440, 900],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc compares exact same-name picks in both layouts at ${width}px in ${theme}`, async (t) => {
+      const savedTable = width === 1280 ? theme === "dark" : theme === "light";
+      const { page, box, send, pickPair, asks, preferenceWrites, sources, legacyText } = await comparisonFixture(t, {
+        width,
+        height,
+        theme,
+        savedTable,
+      });
+      const questions = [
+        [comparisonQuestion, savedTable],
+        [savedTable ? sectionsQuestion : tableQuestion, !savedTable],
+        ["How do these deals differ now?", savedTable],
+      ] as const;
+      async function checkTurn(question: string, tableExpected: boolean) {
+        const turn = page
+          .getByRole("listitem")
+          .filter({ has: page.getByText(question, { exact: true }) })
+          .first();
+        const chips = turn.getByRole("list", { name: "Sources" }).getByRole("link");
+        await expect(chips).toHaveCount(2);
+        for (const [index, source] of sources.entries()) {
+          const chip = chips.nth(index);
+          await expect(chip).toHaveText(`${source.label} · ${source.city}`);
+          await expect(chip).toHaveAttribute("href", source.href);
+          assert.ok(await chip.evaluate((element) => element.getBoundingClientRect().right <= innerWidth));
+        }
+        const table = turn.getByRole("table");
+        if (tableExpected) {
+          await expect(table.getByRole("columnheader")).toHaveText(["Example Dental", "Example Dental"]);
+          await expect(table.getByRole("cell")).toHaveText(["Site Selection", "Legal"]);
+          assert.ok(
+            await table.evaluate(
+              (element) =>
+                element.getBoundingClientRect().right <= innerWidth && element.scrollWidth <= element.clientWidth,
+            ),
+          );
+        } else {
+          await expect(table).toHaveCount(0);
+          await expect(turn.getByText(comparisonSections, { exact: true })).toBeVisible();
+        }
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
+
+      for (const [question, table] of questions) {
+        await pickPair();
+        await box.fill(question);
+        await send.click();
+        await checkTurn(question, table);
+      }
+      expect(asks).toEqual(
+        questions.map(([question]) => ({
+          question,
+          idempotency_key: expect.any(String),
+          conversation_id: id,
+          context: { kind: "comparison", records: [eastDeal.ref, westDeal.ref] },
+        })),
+      );
+      assert.deepEqual(preferenceWrites, []);
+      await page.reload();
+      await expect(page.getByText(legacyText)).toBeVisible();
+      const legacy = page.getByRole("list", { name: "Sources" }).first().getByRole("link");
+      await expect(legacy).toHaveAttribute("href", `/deals?deal=${eastDeal.ref.id}`);
+      for (const [question, table] of questions) await checkTurn(question, table);
+    });
+  }
+}
+
+for (const [scenario, match, message] of [
+  ["duplicate ID", eastMatch, /already picked/i],
+  ["mixed kinds", leadMatch, /same kind/i],
+] as const) {
+  test(`Doc refuses ${scenario} before sending a comparison`, async (t) => {
+    const { box, dialog, pick, asks } = await comparisonFixture(t);
+    await box.fill(comparisonQuestion);
+    await pick("Point Doc at a record", eastMatch);
+    await pick("Add a second record", match);
+    await expect(dialog.getByRole("status")).toHaveText(message);
+    await expect(dialog).toBeVisible();
+    await expect(box).toHaveValue(comparisonQuestion);
+    assert.deepEqual(asks, []);
+  });
+}
+
+test("Doc asks for a replacement record and keeps the question and other pick", async (t) => {
+  const { page, box, send, pick, pickPair, asks } = await comparisonFixture(t, { unavailable: true });
+  await pickPair();
+  await box.fill(comparisonQuestion);
+  await send.click();
+  const prompt = page.getByRole("status").filter({ hasText: /no longer available.*replacement/i });
+  await expect(prompt).toBeVisible();
+  await expect(box).toHaveValue(comparisonQuestion);
+  await expect(send).toBeDisabled();
+  await page.getByRole("button", { name: "Remove Example Dental · West" }).click();
+  await expect(page.getByRole("button", { name: "Remove Example Dental", exact: true })).toBeVisible();
+  await expect(send).toBeDisabled();
+  await pick("Add a second record", westMatch);
+  await expect(send).toBeDisabled();
+  await page.getByRole("button", { name: "Remove Example Dental · West" }).click();
+  await pick("Add a second record", northMatch);
+  await expect(prompt).toHaveCount(0);
+  await send.click();
+  await expect(box).toHaveValue("");
+  const chips = page.getByRole("list", { name: "Sources" }).last().getByRole("link");
+  await expect(chips).toHaveCount(2);
+  await expect(chips.nth(1)).toHaveAttribute("href", `/deals?deal=${northDeal.ref.id}`);
+  expect(asks).toEqual(
+    [westDeal.ref, northDeal.ref].map((second) => ({
+      question: comparisonQuestion,
+      idempotency_key: expect.any(String),
+      conversation_id: id,
+      context: { kind: "comparison", records: [eastDeal.ref, second] },
+    })),
+  );
+});
+
+test("A Doc poll started before a save keeps the new receipt visible", async (t) => {
+  const proposal = {
+    ...answeredTurn,
+    idempotency_key: answeredTurn.id,
+    answer: { ...answeredTurn.answer, proposal: { kind: "note", target: deal, text: "An example note" } },
+  };
+  const working = {
+    ...answeredTurn,
+    id: savedId,
+    idempotency_key: savedId,
+    position: 2,
+    question: "Check the lease.",
+    state: "working",
+    answer: null,
+  };
+  const receipt = { kind: "note", id: savedId, href: deal.href };
+  const poll = Promise.withResolvers<void>();
+  const nextPoll = Promise.withResolvers<void>();
+  let reads = 0;
+  let saved = false;
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    switch (new URL(request.url).pathname) {
+      case "/api/engine/doc/conversations":
+        return Response.json({ conversations: [conversation], next_before: null });
+      case detailPath: {
+        const snapshot = { ...proposal, confirmation: saved ? receipt : null };
+        reads += 1;
+        if (reads === 2) await poll.promise;
+        if (reads >= 3) await nextPoll.promise;
+        return Response.json({ conversation, turns: [snapshot, working] });
+      }
+      case confirmationPath:
+        saved = true;
+        return Response.json({ result: receipt });
+      default:
+        return Response.json({}, { status: 404 });
+    }
+  });
+  try {
+    await pausedClock(page, new Date(created_at));
+    await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+    const save = page.getByRole("button", { name: "Save note", exact: true });
+    await expect(save).toBeVisible();
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(5_000);
+        return reads;
+      })
+      .toBe(2);
+    await save.click();
+    const savedNote = page.getByText("Saved note on", { exact: false });
+    await expect(savedNote).toBeVisible();
+    poll.resolve();
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(5_000);
+        return reads;
+      })
+      .toBe(3);
+    await expect(savedNote).toBeVisible();
+    await expect(save).toHaveCount(0);
+  } finally {
+    poll.resolve();
+    nextPoll.resolve();
   }
 });
 
@@ -2996,6 +3851,349 @@ for (const [width, height, hasTouch] of [
   });
 }
 
+const opinionId = "00000000-0000-4000-8000-000000000071";
+const firstModel = { provider: "claude", model: "example-first", effort: "medium" };
+const secondModel = { provider: "codex", model: "example-second", effort: "high" };
+const otherModel = { provider: "claude", model: "other-claude", effort: null };
+const firstEvidence = {
+  ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000072" },
+  label: "First example deal",
+  href: "/deals/00000000-0000-4000-8000-000000000072",
+};
+const secondEvidence = {
+  ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000073" },
+  label: "Second example deal",
+  href: "/deals/00000000-0000-4000-8000-000000000073",
+};
+
+async function secondOpinionFixture(
+  t: TestContext,
+  {
+    width = 390,
+    height = 844,
+    theme = "light",
+    fails = false,
+    scenario,
+  }: {
+    width?: number;
+    height?: number;
+    theme?: string;
+    fails?: boolean;
+    scenario?: "fork" | "reload" | "refusal";
+  },
+) {
+  let alternativeReady = fails || scenario === "fork" || scenario === "reload";
+  let key: string | undefined;
+  let showSavedOpinion = scenario !== "reload";
+  let outcome: "queued" | "failed" | "answered" = "queued";
+  const requests: { idempotency_key: string; model: object }[] = [];
+  const first = {
+    ...answeredTurn,
+    idempotency_key: id,
+    answered_by: "claude",
+    answered_model: firstModel,
+    answer: { ...answeredTurn.answer, sources: [firstEvidence] },
+  };
+  const revised = {
+    ...first,
+    id: editedTurnId,
+    idempotency_key: editedTurnId,
+    position: 2,
+    question: "Revised example question",
+  };
+  const fork = { ...conversation, id: editedChatId, title: revised.question };
+  const opinionPath = `/api/engine/doc/turns/${first.id}/second-opinion`;
+  function opinion() {
+    return {
+      ...answeredTurn,
+      id: opinionId,
+      position: 2,
+      idempotency_key: key,
+      second_opinion_of: first.id,
+      state: outcome,
+      failure_reason: outcome === "failed" ? "The second model could not finish." : null,
+      answered_model: outcome === "answered" ? secondModel : null,
+      answered_by: outcome === "answered" ? "codex" : null,
+      answer:
+        outcome === "answered"
+          ? {
+              ...answeredTurn.answer,
+              text: "The second model found a different example deal.",
+              sources: [secondEvidence],
+              proposal: {
+                kind: "preference",
+                key: "draft_length",
+                label: "Draft length",
+                value: "brief",
+                value_label: "Brief",
+                scope: "personal",
+              },
+            }
+          : null,
+    };
+  }
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      switch (new URL(request.url).pathname) {
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath:
+          return Response.json({
+            conversation,
+            turns: key && showSavedOpinion ? [first, opinion()] : [first],
+          });
+        case `/api/engine/doc/conversations/${editedChatId}`:
+          return Response.json({
+            conversation: fork,
+            turns: [first, revised],
+            forked_from: { conversation_id: id, turn_id: opinionId, revised_turn_id: revised.id },
+          });
+        case "/api/engine/doc/link":
+          return Response.json({
+            status: fails ? "signed_out" : "ready",
+            choice: { first: fails ? { provider: "gemini", model: null, effort: null } : firstModel, second: null },
+            providers: [
+              {
+                provider: "claude",
+                readiness: "ready",
+                models: [
+                  { id: firstModel.model, label: "First example model", efforts: ["medium"] },
+                  ...(alternativeReady ? [{ id: otherModel.model, label: "Other Claude model", efforts: [] }] : []),
+                ],
+              },
+              {
+                provider: "codex",
+                readiness: alternativeReady ? "ready" : "signed_out",
+                models: [{ id: secondModel.model, label: "Second example model", efforts: ["high"] }],
+              },
+              { provider: "grok", readiness: "ready", models: [] },
+              { provider: "gemini", readiness: fails ? "signed_out" : "plan_limited", models: [] },
+            ],
+          });
+        case opinionPath: {
+          assert.equal(request.method, "POST");
+          assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+          const body = await request.json();
+          requests.push(body);
+          if (scenario === "reload" && outcome === "failed" && body.idempotency_key !== key) {
+            key = body.idempotency_key;
+            outcome = "queued";
+          }
+          key ??= body.idempotency_key;
+          if (scenario === "refusal" || (scenario === "reload" && body.model.model === otherModel.model))
+            return Response.json(
+              {
+                error: "invalid_field_value",
+                fields: scenario === "refusal" && requests.length === 1 ? ["proposal"] : ["model"],
+                hint: "Check the named fields against the tool's documented input.",
+              },
+              { status: 422 },
+            );
+          if (!scenario && !fails && requests.length === 1)
+            return Response.json({ error: "unavailable" }, { status: 503 });
+          showSavedOpinion ||= requests.length > 1;
+          return Response.json({ conversation_id: id, turn: opinion() }, { status: 202 });
+        }
+        default:
+          return new Response(null, { status: 404 });
+      }
+    },
+    undefined,
+    { viewport: { width, height } },
+  );
+  await page.addInitScript((theme) => {
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+  }, theme);
+  if (scenario === "reload") {
+    await page.route(`**${opinionPath}`, async (route) => {
+      if (requests.length > 0) return route.continue();
+      await route.fetch();
+      await route.abort();
+    });
+  }
+  await pausedClock(page, new Date(created_at));
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${scenario === "fork" ? fork.id : id}`);
+  return {
+    page,
+    requests,
+    first,
+    revised,
+    ready: () => {
+      alternativeReady = true;
+    },
+    finish: () => {
+      outcome = fails || scenario === "reload" ? "failed" : "answered";
+    },
+  };
+}
+
+async function chooseSecondOpinion(action: Locator, choice: typeof secondModel | typeof otherModel = secondModel) {
+  await action.click();
+  const picker = action.page().getByRole("dialog", { name: "Get a second opinion" });
+  await picker.getByLabel("Provider", { exact: true }).selectOption(choice.provider);
+  await picker.getByLabel("Model", { exact: true }).selectOption(choice.model);
+  if (choice.effort) await picker.getByLabel("Effort", { exact: true }).selectOption(choice.effort);
+  await picker.getByRole("button", { name: "Ask for a second opinion" }).click();
+  return picker;
+}
+
+test("Doc second opinion stays within the active fork", async (t) => {
+  const { page, first, revised, requests } = await secondOpinionFixture(t, { scenario: "fork" });
+  const turn = (question: string) => page.locator(".doc-chat__turns > li").filter({ hasText: question });
+  const action = { name: "Get a second opinion", exact: true };
+  await expect(turn(revised.question).getByRole("button", action)).toBeEnabled();
+  await expect(turn(first.question)).toBeVisible();
+  await expect(turn(first.question).getByRole("button", action)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Open previous version" })).toHaveAttribute("href", /chat=.*0001$/);
+  assert.deepEqual(requests, []);
+});
+
+test("Doc second opinion reuses the exact key after a lost response and reload", async (t) => {
+  const { page, requests, finish } = await secondOpinionFixture(t, { scenario: "reload" });
+  const action = page.getByRole("button", { name: "Get a second opinion", exact: true });
+  const picker = await chooseSecondOpinion(action);
+  await expect(picker.getByRole("alert")).toContainText("Try again");
+  assert.equal(requests.length, 1);
+
+  await page.reload();
+  await chooseSecondOpinion(action);
+  await expect(picker).toHaveCount(0);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], requests[0]);
+
+  finish();
+  await page.reload();
+  await expect(page.getByText("The second model could not finish.")).toBeVisible();
+  await chooseSecondOpinion(action);
+  await expect(picker).toHaveCount(0);
+  assert.equal(requests.length, 3);
+  assert.notEqual(requests[2]?.idempotency_key, requests[0]?.idempotency_key);
+});
+
+test("Doc second opinion reuses the exact key after another model is refused across reloads", async (t) => {
+  const { page, requests } = await secondOpinionFixture(t, { scenario: "reload" });
+  const action = page.getByRole("button", { name: "Get a second opinion", exact: true });
+  const picker = await chooseSecondOpinion(action);
+  await expect(picker.getByRole("alert")).toContainText("Try again");
+  const [original] = requests;
+  assert.ok(original);
+  assert.deepEqual(original.model, secondModel);
+
+  await page.reload();
+  await chooseSecondOpinion(action, otherModel);
+  await expect(picker.getByRole("alert")).toHaveText(
+    "That model is no longer available for a second opinion. Choose another model.",
+  );
+  assert.deepEqual(requests[1]?.model, otherModel);
+
+  await page.reload();
+  await chooseSecondOpinion(action);
+  await expect(picker).toHaveCount(0);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2]?.idempotency_key, original.idempotency_key);
+});
+
+test("Doc second opinion explains disabled choices and distinguishes 422 refusals", async (t) => {
+  const { page, ready } = await secondOpinionFixture(t, { scenario: "refusal" });
+  const action = page.getByRole("button", { name: "Get a second opinion", exact: true });
+  await expect(action).toBeDisabled();
+  await expect(page.getByText("No other model is ready for a second opinion.", { exact: true })).toBeVisible();
+  await expect(action).toHaveAccessibleDescription(/No other model is ready for a second opinion\./);
+
+  ready();
+  await page.reload();
+  const picker = await chooseSecondOpinion(action);
+  await expect(picker.getByRole("alert")).toHaveText("Second opinions can’t propose changes or take actions.");
+  await picker.getByRole("button", { name: "Ask for a second opinion" }).click();
+  await expect(picker.getByRole("alert")).toHaveText(
+    "That model is no longer available for a second opinion. Choose another model.",
+  );
+});
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    for (const fails of [false, true]) {
+      test(`Doc second opinion ${fails ? "failure" : "replay and sources"} at ${width}px in ${theme}`, async (t) => {
+        const { page, requests, first, ready, finish } = await secondOpinionFixture(t, { width, height, theme, fails });
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+        const action = page.getByRole("button", { name: "Get a second opinion", exact: true });
+        if (!fails) {
+          await expect(page.getByRole("button", { name: "Choose Doc model" })).toHaveText("First example model");
+          await expect(action).toBeDisabled();
+          assert.deepEqual(requests, []);
+          ready();
+          await page.reload();
+        }
+        await expect(action).toBeEnabled();
+        await action.click();
+        const picker = page.getByRole("dialog", { name: "Get a second opinion" });
+        const provider = picker.getByLabel("Provider", { exact: true });
+        const send = picker.getByRole("button", { name: "Ask for a second opinion" });
+        await expect(picker).toBeInViewport();
+        if (width === 390) assert.ok(((await send.boundingBox())?.height ?? 0) >= 44);
+        await expect(send).toBeDisabled();
+        await expect(provider.locator("option")).toHaveText(["Choose a provider", "Claude Code", "Codex"]);
+        await provider.selectOption("claude");
+        const model = picker.getByLabel("Model", { exact: true });
+        await expect(model.locator("option")).toHaveText(["Choose a model", "Other Claude model"]);
+        await expect(send).toBeDisabled();
+        await provider.selectOption("codex");
+        await model.selectOption(secondModel.model);
+        await picker.getByLabel("Effort", { exact: true }).selectOption(secondModel.effort);
+        await send.click();
+        if (!fails) {
+          await expect(picker.getByRole("alert")).toContainText("Try again");
+          await send.click();
+        }
+        await expect(picker).toHaveCount(0);
+        const result = page.getByRole("link", { name: "Second opinion", exact: true });
+        await expect(result).toHaveAttribute("href", `#doc-question-${first.id}`);
+        assert.equal(requests.length, fails ? 1 : 2);
+        const submitted = requests[0];
+        assert.ok(submitted);
+        assert.match(submitted.idempotency_key, /^[0-9a-f-]{36}$/);
+        assert.deepEqual(submitted.model, secondModel);
+        if (!fails) assert.deepEqual(requests[1], submitted);
+        finish();
+        await page.clock.runFor(5000);
+        const turns = page
+          .getByRole("region", { name: "Conversation" })
+          .getByRole("listitem")
+          .filter({
+            has: page.getByRole("link", { name: "Second opinion", exact: true }),
+          });
+        const firstAnswer = page.getByText(first.answer.text, { exact: true });
+        const firstCredit = page.getByText("Answered by Claude Code · example-first", { exact: true });
+        const firstLink = page.getByRole("link", { name: firstEvidence.label, exact: true });
+        for (const reload of [false, true]) {
+          if (reload) await page.reload();
+          await expect(firstAnswer).toBeVisible();
+          await expect(firstCredit).toBeVisible();
+          await expect(firstLink).toHaveAttribute("href", firstEvidence.href);
+          await expect(turns.getByRole("link", { name: firstEvidence.label, exact: true })).toHaveCount(0);
+          if (fails) {
+            await expect(turns.getByText("The second model could not finish.")).toBeVisible();
+            await expect(turns.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
+          } else {
+            await expect(turns.getByText("The second model found a different example deal.")).toBeVisible();
+            await expect(turns.getByText("Answered by Codex · example-second", { exact: true })).toBeVisible();
+            await expect(turns.getByRole("link", { name: secondEvidence.label, exact: true })).toHaveAttribute(
+              "href",
+              secondEvidence.href,
+            );
+            await expect(turns.getByRole("button", { name: /save|allow|approve/i })).toHaveCount(0);
+          }
+          await expect(page.locator(".doc-chat__question").filter({ hasText: question })).toHaveCount(1);
+        }
+      });
+    }
+  }
+}
+
 test("Ask Doc shows the exact preference and scope before confirmation", async (t) => {
   const proposal = {
     kind: "preference",
@@ -3207,6 +4405,2633 @@ test("Settings revokes the exact Doc grant", async (t) => {
   assert.ok(revoked);
 });
 
+const editTurnId = "00000000-0000-4000-8000-000000000031";
+const editedChatId = "00000000-0000-4000-8000-000000000032";
+const editedTurnId = "00000000-0000-4000-8000-000000000033";
+const laterTurnId = "00000000-0000-4000-8000-000000000034";
+const workingTurnId = "00000000-0000-4000-8000-000000000035";
+const waitingTurnId = "00000000-0000-4000-8000-000000000036";
+const originalQuestion = "Which suite should we tour?";
+const revisedQuestion = "Which suite has room for a second operator?";
+const laterQuestion = "What did we decide after the tour?";
+const exampleDeal = { kind: "deal", id };
+const exampleRecord = { ref: exampleDeal, label: "Example deal", href: `/deals/${id}` };
+const originalNote = "Check whether the suite can fit two operators.";
+const noteReceipt = { kind: "note", id: laterTurnId, href: exampleRecord.href };
+const editPath = `/api/engine/doc/conversations/${id}/turns/${editTurnId}/edit`;
+const firstToken = "a".repeat(64);
+const freshToken = "b".repeat(64);
+const workingQuestion = { id: workingTurnId, question: "Check the floor plan", state: "working" };
+const waitingQuestion = { id: waitingTurnId, question: "Read the tour notes", state: "waiting" };
+
+async function docEditFixture(
+  t: TestContext,
+  { width = 390, theme = "light", pending = false, finishes = false, retry = false } = {},
+) {
+  const earlier = { ...answeredTurn, idempotency_key: answeredTurn.id };
+  const selected = {
+    ...earlier,
+    id: editTurnId,
+    idempotency_key: editTurnId,
+    position: 2,
+    context: exampleDeal,
+    question: originalQuestion,
+    answer: { ...earlier.answer, text: "Tour the east suite first." },
+  };
+  const later = {
+    ...selected,
+    id: laterTurnId,
+    idempotency_key: laterTurnId,
+    position: 3,
+    question: laterQuestion,
+    answer: {
+      ...earlier.answer,
+      text: "The east suite stayed on the list.",
+      proposal: { kind: "note", target: exampleRecord, text: originalNote },
+    },
+    confirmation: noteReceipt,
+  };
+  const editedChat = { ...conversation, id: editedChatId, title: revisedQuestion };
+  let branch: typeof selected | undefined;
+  let revisedFailed = false;
+  const writes: { path: string; body: unknown }[] = [];
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      if (request.method === "POST") {
+        const body = await request.json();
+        writes.push({ path, body });
+        if (path !== editPath) return Response.json({}, { status: 404 });
+        if (pending) {
+          const review = (error: string, review_token: string, pending_turns: (typeof workingQuestion)[]) =>
+            Response.json({ error, review_token, pending_turns }, { status: 409 });
+          if (body.review_token === undefined)
+            return review("turn_in_progress", firstToken, [workingQuestion, waitingQuestion]);
+          if (body.review_token !== freshToken)
+            return review(
+              "version_conflict",
+              freshToken,
+              finishes ? [] : [workingQuestion, { ...waitingQuestion, question: "Read the updated tour notes" }],
+            );
+        }
+        revisedFailed = retry && !branch;
+        branch = {
+          ...selected,
+          id: editedTurnId,
+          idempotency_key: body.idempotency_key,
+          question: body.question,
+          answer: { ...selected.answer, text: "The west suite has room for two." },
+        };
+        return revisedFailed
+          ? Response.json(
+              { conversation_id: editedChatId, turn: { ...branch, state: "queued", answer: null } },
+              { status: 202 },
+            )
+          : Response.json({ conversation_id: editedChatId, turn: branch });
+      }
+      if (path === "/api/engine/doc/conversations") {
+        return Response.json({
+          conversations: branch ? [editedChat, conversation] : [conversation],
+          next_before: null,
+        });
+      }
+      if (path === `/api/engine/doc/conversations/${id}`) {
+        const pendingTurns =
+          pending && !(branch && finishes)
+            ? [
+                {
+                  ...earlier,
+                  ...workingQuestion,
+                  state: branch ? "cancelled" : "working",
+                  position: 4,
+                  answer: null,
+                },
+                ...(!branch ? [{ ...earlier, ...waitingQuestion, position: 5, answer: null }] : []),
+              ]
+            : [];
+        return Response.json({
+          conversation,
+          forked_from: null,
+          turns: [earlier, selected, later, ...pendingTurns],
+        });
+      }
+      if (path === `/api/engine/doc/conversations/${editedChatId}` && branch) {
+        return Response.json({
+          conversation: editedChat,
+          forked_from: { conversation_id: id, turn_id: editTurnId, revised_turn_id: branch.id },
+          turns: [earlier, revisedFailed ? { ...branch, state: "failed", answer: null } : branch],
+        });
+      }
+      return Response.json({}, { status: 404 });
+    },
+    undefined,
+    { viewport: { width, height: 844 } },
+  );
+  page.setDefaultTimeout(7000);
+  await page.addInitScript((theme) => {
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+  }, theme);
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  return { page, writes };
+}
+
+test("Doc question recall fills an empty composer with text alone", async (t) => {
+  const { page, writes } = await docEditFixture(t);
+  const composer = page.getByRole("textbox", { name: "Question for Doc" });
+  await expect(composer).toBeEnabled();
+  await composer.press("ArrowUp");
+  await expect(composer).toHaveValue(laterQuestion, { timeout: 2500 });
+  await expect(page.getByRole("button", { name: "Remove Example deal" })).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Conversation" }).getByText(laterQuestion, { exact: true }),
+  ).toHaveCount(1);
+  expect(writes).toHaveLength(0);
+  await composer.fill("My unsent question");
+  await composer.press("ArrowUp");
+  await expect(composer).toHaveValue("My unsent question");
+});
+
+test("Doc historical edit opens a new version and keeps the previous version and save receipt", async (t) => {
+  const { page, writes } = await docEditFixture(t, { retry: true });
+  const receipt = page.getByRole("link", { name: "Example deal", exact: true });
+  await expect(receipt).toHaveAttribute("href", noteReceipt.href);
+  await page
+    .locator("li")
+    .filter({ has: page.getByText(originalQuestion, { exact: true }) })
+    .getByRole("button", { name: "Edit from here" })
+    .click({ timeout: 2500 });
+  const edit = page.getByRole("dialog", { name: "Edit from here" });
+  const revised = edit.getByRole("textbox", { name: "Revised question" });
+  await expect(revised).toHaveValue(originalQuestion);
+  await revised.fill(revisedQuestion);
+  await edit.getByRole("button", { name: "Send revised question" }).click();
+  await expect(page).toHaveURL(new RegExp(`chat=${editedChatId}$`));
+  await expect(page.getByText(answeredTurn.answer.text, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByText("The west suite has room for two.")).toBeVisible();
+  await expect(page.getByText(laterQuestion, { exact: true })).toHaveCount(0);
+  const earlierVersion = page.getByRole("link", { name: "Open previous version" });
+  await earlierVersion.click();
+  await expect(page).toHaveURL(new RegExp(`chat=${id}$`));
+  await expect(page.getByText(laterQuestion, { exact: true })).toBeVisible();
+  await expect(receipt).toHaveAttribute("href", noteReceipt.href);
+  await expect(page.getByText("Saved note on", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Recent chats" }).click();
+  await page
+    .getByRole("complementary", { name: "Chats" })
+    .getByRole("link", { name: new RegExp(revisedQuestion.replace("?", "")) })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`chat=${editedChatId}$`));
+  await expect(page.getByText("The west suite has room for two.")).toBeVisible();
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual({
+    path: editPath,
+    body: { question: revisedQuestion, context: exampleDeal, idempotency_key: expect.any(String) },
+  });
+  assert.deepEqual(writes[1], writes[0]);
+});
+
+for (const width of [390, 1280, 1440]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc pending edit reviews working and waiting questions at ${width}px in ${theme}`, async (t) => {
+      const finishes = width === 1440 && theme === "dark";
+      const { page, writes } = await docEditFixture(t, { width, theme, pending: true, finishes });
+      const editButton = page
+        .locator("li")
+        .filter({ has: page.getByText(originalQuestion, { exact: true }) })
+        .getByRole("button", { name: "Edit from here" });
+      await expect(page.getByText(waitingQuestion.question, { exact: true })).toBeAttached({ timeout: 2500 });
+      await editButton.click({ timeout: 2500 });
+      const edit = page.getByRole("dialog", { name: "Edit from here" });
+      const revised = edit.getByRole("textbox", { name: "Revised question" });
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(revised).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(page.locator("dialog.doc-chat__edit")).toHaveCount(0);
+      await expect(editButton).toBeFocused();
+      expect(writes).toHaveLength(0);
+      await editButton.press("Enter");
+      await revised.fill(revisedQuestion);
+      await edit.getByRole("button", { name: "Send revised question" }).click();
+
+      const review = edit.getByRole("heading", { name: "Review pending questions" });
+      await expect(review).toBeFocused();
+      await expect(edit.getByText(workingQuestion.question, { exact: false })).toBeVisible();
+      await expect(edit.getByText(waitingQuestion.question, { exact: false })).toBeVisible();
+      const retire = edit.getByRole("button", { name: "Stop pending questions and send" });
+      const close = edit.getByRole("button", { name: "Cancel" });
+      const bounds = await edit.boundingBox();
+      const closeBounds = await close.boundingBox();
+      const retireBounds = await retire.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width);
+      assert.ok(closeBounds && retireBounds);
+      assert.ok(closeBounds.y + closeBounds.height <= retireBounds.y);
+      assert.ok(retireBounds.x >= bounds.x && retireBounds.x + retireBounds.width <= bounds.x + bounds.width);
+      if (width === 390) assert.ok(closeBounds.height >= 44 && retireBounds.height >= 44);
+      const firstWrite = writes[0];
+      assert.deepEqual(writes, [firstWrite]);
+      assert.equal(firstWrite?.path, editPath);
+      expect(firstWrite?.body).toEqual({
+        context: exampleDeal,
+        idempotency_key: expect.any(String),
+        question: revisedQuestion,
+      });
+      await page.keyboard.press("Enter");
+      assert.equal(writes.length, 1);
+      await retire.click();
+      await expect(edit.getByText("Pending work changed. Review it again.")).toBeVisible();
+      await expect(review).toBeFocused();
+      if (finishes) {
+        await expect(edit.getByText("No questions are pending.")).toBeVisible();
+      } else {
+        await expect(edit.getByText("Read the updated tour notes", { exact: false })).toBeVisible();
+      }
+      await expect(page).toHaveURL(new RegExp(`chat=${id}$`));
+      assert.equal(writes.length, 2);
+      await edit
+        .getByRole("button", { name: finishes ? "Send revised question" : "Stop pending questions and send" })
+        .click();
+      await expect(page).toHaveURL(new RegExp(`chat=${editedChatId}$`));
+      await expect(page.getByText("The west suite has room for two.")).toBeVisible();
+      assert.deepEqual(writes.slice(1), [
+        { path: editPath, body: { ...Object(firstWrite?.body), review_token: firstToken } },
+        { path: editPath, body: { ...Object(firstWrite?.body), review_token: freshToken } },
+      ]);
+      if (!finishes) {
+        await page.getByRole("link", { name: "Open previous version" }).click();
+        await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
+        await expect(page.getByText(waitingQuestion.question, { exact: true })).toHaveCount(0);
+      }
+    });
+  }
+}
+
+const liveTurn = { ...queuedTurn, idempotency_key: queuedTurn.id };
+const liveAnswer = {
+  ...liveTurn,
+  state: "answered",
+  answer: {
+    ...answeredTurn.answer,
+    sources: [{ ref: { kind: "deal", id }, label: "Example Dental", href: `/deals?deal=${id}` }],
+  },
+};
+const partialText = "[Example](/deals) <strong>Still checking</strong>\n\n| A | B |\n| --- | --- |\n| 1 | 2 |";
+type LiveTurn = Omit<typeof liveAnswer, "answer"> & {
+  answer: typeof liveAnswer.answer | null;
+  progress: { text: string; step: string | null } | null;
+};
+
+async function liveDocFixture(t: TestContext, { width = 390, theme = "light", state = "working" } = {}) {
+  let current: LiveTurn = { ...liveTurn, state, progress: null };
+  let waiting: LiveTurn | undefined;
+  const history: LiveTurn[] = [];
+  let editRaces = false;
+  let stopRaces = false;
+  let cancellationRequested = false;
+
+  function settle(state: "answered" | "failed" | "cancelled") {
+    current = { ...current, state, answer: state === "answered" ? liveAnswer.answer : null, progress: null };
+    if (!waiting) return;
+    history.push(current);
+    current = { ...waiting, state: "queued" };
+    waiting = undefined;
+  }
+
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/engine/doc/conversations") {
+        return Response.json({ conversations: [conversation], next_before: null });
+      }
+      if (path === detailPath) {
+        return Response.json({ conversation, turns: [...history, current, ...(waiting ? [waiting] : [])] });
+      }
+      if (path === "/api/engine/doc/turns") {
+        const body = await request.json();
+        assert.equal(body.conversation_id, id);
+        if (waiting) return Response.json({ error: "turn_waiting" }, { status: 409 });
+        waiting = {
+          ...liveTurn,
+          ...waitingQuestion,
+          idempotency_key: body.idempotency_key,
+          position: current.position + 1,
+          question: body.question,
+          progress: null,
+        };
+        return Response.json({ conversation_id: id, turn: waiting }, { status: 202 });
+      }
+      if (path === `/api/engine/doc/turns/${waitingTurnId}/question`) {
+        const body = await request.json();
+        assert.deepEqual(body, { question: body.question });
+        if (editRaces) settle("answered");
+        if (!waiting) return Response.json({ error: "turn_started" }, { status: 409 });
+        waiting = { ...waiting, question: body.question };
+        return Response.json({ turn: waiting });
+      }
+      if (path === `/api/engine/doc/turns/${waitingTurnId}/cancel` && waiting) {
+        assert.deepEqual(await request.json(), {});
+        const removed = { ...waiting, state: "cancelled" };
+        waiting = undefined;
+        return Response.json({ turn: removed });
+      }
+      if (path === `/api/engine/doc/turns/${liveTurn.id}/cancel`) {
+        assert.deepEqual(await request.json(), {});
+        cancellationRequested = true;
+        if (stopRaces) {
+          settle("answered");
+          return Response.json({ error: "turn_finished" }, { status: 409 });
+        }
+        if (current.state === "queued") settle("cancelled");
+        return Response.json({ turn: current });
+      }
+      return Response.json({}, { status: 404 });
+    },
+    undefined,
+    { viewport: { width, height: 844 } },
+  );
+  await page.addInitScript((theme) => {
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+  }, theme);
+  await pausedClock(page, new Date(created_at));
+  const url = `${origin}/doc-chats?mode=live&chat=${id}`;
+  await page.goto(url);
+  return {
+    page,
+    url,
+    settle,
+    setProgress(text: string) {
+      current = { ...current, progress: { text, step: "Looking up Example Dental" } };
+    },
+    raceEdit() {
+      editRaces = true;
+    },
+    raceStop() {
+      stopRaces = true;
+    },
+    get cancellationRequested() {
+      return cancellationRequested;
+    },
+  };
+}
+
+for (const width of [390, 1280, 1440]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc live progress stays plain text at ${width}px in ${theme}`, async (t) => {
+      const fixture = await liveDocFixture(t, { width, theme });
+      const { page } = fixture;
+      const turn = page.locator(".doc-chat__turns > li");
+      const working = turn.getByText(/^Doc is working · /);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(working).toBeVisible({ timeout: 2500 });
+      fixture.setProgress("");
+      await page.clock.runFor(5000);
+      await expect(turn.getByText(/^Looking up Example Dental · /)).toBeVisible({ timeout: 2500 });
+
+      fixture.setProgress(partialText);
+      await page.clock.runFor(5000);
+      await expect(turn.getByText(partialText, { exact: true })).toBeVisible({ timeout: 2500 });
+      await expect(turn.getByRole("link")).toHaveCount(0);
+      await expect(turn.getByRole("list", { name: "Sources" })).toHaveCount(0);
+      await expect(turn.getByRole("button", { name: /Confirm/ })).toHaveCount(0);
+      await expect(turn.locator("strong, figure, table")).toHaveCount(0);
+      await expect(working).toHaveCount(0);
+
+      fixture.settle("answered");
+      await page.clock.runFor(5000);
+      await expect(turn.getByText(liveAnswer.answer.text)).toBeVisible();
+      await expect(turn.getByRole("link", { name: "Example Dental" })).toBeVisible();
+      await expect(turn.getByText(partialText, { exact: true })).toHaveCount(0);
+    });
+  }
+}
+
+for (const state of ["queued", "working", "finished first"]) {
+  test(`Doc Stop settles a question ${state}`, async (t) => {
+    const fixture = await liveDocFixture(t, { state: state === "queued" ? "queued" : "working" });
+    const { page } = fixture;
+    const stop = page.getByRole("button", { name: "Stop", exact: true });
+    await expect(stop).toBeVisible({ timeout: 2500 });
+    const size = await stop.boundingBox();
+    assert.ok(size && size.width === size.height && size.width >= 44);
+    if (state === "finished first") fixture.raceStop();
+    await stop.click();
+    if (state === "working") {
+      await expect.poll(() => fixture.cancellationRequested).toBe(true);
+      await expect(stop).toBeEnabled();
+      fixture.settle("cancelled");
+      await page.clock.runFor(5000);
+    }
+    const result = page.getByText(state === "finished first" ? liveAnswer.answer.text : "Stopped", { exact: true });
+    await expect(result).toBeVisible({ timeout: 2500 });
+    await expect(stop).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Question for Doc" }).fill("Check the lease.");
+    await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+    await page.reload();
+    await expect(result).toBeVisible();
+  });
+}
+
+for (const settlement of ["answered", "failed", "cancelled"] as const) {
+  test(`One waiting Doc question can be edited, removed and promoted after ${settlement}`, async (t) => {
+    const fixture = await liveDocFixture(t);
+    const { page } = fixture;
+    const box = page.getByRole("textbox", { name: "Question for Doc" });
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    const waitingLine = page.getByText("Sends when Doc finishes", { exact: true });
+    const edit = page.getByRole("button", { name: "Edit", exact: true });
+
+    await box.fill("Check the east suite.");
+    await expect(send).toBeEnabled({ timeout: 2500 });
+    await send.click();
+    await expect(waitingLine).toBeVisible();
+    await box.fill("Check the west suite.");
+    await expect(send).toBeDisabled();
+    await edit.click();
+    const waitingBox = page.getByRole("textbox", { name: "Waiting question" });
+    await expect(waitingBox).toBeFocused();
+    await waitingBox.fill("Check the north suite.");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Check the north suite.", { exact: true })).toBeVisible();
+    await expect(edit).toBeFocused();
+    await expect(box).toHaveValue("Check the west suite.");
+    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await expect(page.getByText("Check the north suite.", { exact: true })).toHaveCount(0);
+    await expect(send).toBeEnabled();
+
+    await send.click();
+    await expect(waitingLine).toBeVisible();
+    if (settlement === "answered") {
+      await edit.click();
+      await page.getByRole("textbox", { name: "Waiting question" }).fill("This edit is too late.");
+      fixture.raceEdit();
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+    } else {
+      fixture.settle(settlement);
+      await page.clock.runFor(5000);
+    }
+    await expect(waitingLine).toHaveCount(0, { timeout: 2500 });
+    await expect(edit).toHaveCount(0);
+    await expect(page.getByText("Check the west suite.", { exact: true })).toBeVisible();
+    await expect(page.getByText("This edit is too late.", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
+  });
+}
+
+test("A Doc poll unlocks Send when a second tab removes the waiting question", async (t) => {
+  const { page, url } = await liveDocFixture(t);
+  const box = page.getByRole("textbox", { name: "Question for Doc" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const waitingLine = page.getByText("Sends when Doc finishes", { exact: true });
+  await expect(box).toBeEnabled();
+  const otherTab = await page.context().newPage();
+  await otherTab.goto(url);
+  const otherBox = otherTab.getByRole("textbox", { name: "Question for Doc" });
+  await otherBox.fill("Check the roof from the second tab.");
+  await box.fill("Check the balcony.");
+  await expect(send).toBeEnabled({ timeout: 2500 });
+  await send.click();
+  await expect(waitingLine).toBeVisible();
+
+  const otherSend = otherTab.getByRole("button", { name: "Send", exact: true });
+  await otherSend.click();
+  await expect(otherTab.getByText("Sends when Doc finishes", { exact: true })).toBeVisible();
+  await expect(otherSend).toBeDisabled();
+  await expect(otherBox).toHaveValue("Check the roof from the second tab.");
+  await otherTab.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(otherTab.getByText("Check the balcony.", { exact: true })).toHaveCount(0);
+
+  await box.fill("Check the roof.");
+  await expect(send).toBeDisabled();
+  await page.clock.runFor(5000);
+  await expect(waitingLine).toHaveCount(0, { timeout: 2500 });
+  await expect(send).toBeEnabled();
+  await expect(box).toHaveValue("Check the roof.");
+  await expect(page).toHaveURL(url);
+});
+
+for (const width of [390, 1440]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc files Deal and Lead chat documents at ${width}px in ${theme}`, async (t) => {
+      const recordId = "00000000-0000-4000-8000-000000000051";
+      const dealDocument = "00000000-0000-4000-8000-000000000052";
+      const earlier = "00000000-0000-4000-8000-000000000053";
+      const newer = "00000000-0000-4000-8000-000000000054";
+      const leadDocument = "00000000-0000-4000-8000-000000000055";
+      const name = "Example terms.pdf";
+      const question = "Read the example terms.";
+      let context = { kind: "deal", id: recordId, skill: "compare_lois" };
+      let turns = [{ ...answeredTurn, context, idempotency_key: id }];
+      let saves = true;
+      let extraction: string | null = earlier;
+      let loseReceipt = false;
+      const uploads = new Map<string, ArrayBuffer>();
+      const filed = new Map<string, object>();
+      const keys: string[] = [];
+      const asks: unknown[] = [];
+      const { page, origin } = await docChatFixture(
+        t,
+        async (request) => {
+          const url = new URL(request.url);
+          const path = url.pathname;
+          const record = `/api/engine/${context.kind}s/${recordId}`;
+          const documentId = context.kind === "deal" ? dealDocument : leadDocument;
+          if (path === "/api/engine/doc/conversations")
+            return Response.json({ conversations: [conversation], next_before: null });
+          if (path === detailPath) return Response.json({ conversation, turns });
+          if (path === `/api/engine/doc/skill-sessions/lead/${recordId}/lead_outreach`)
+            return Response.json({
+              skill: "lead_outreach",
+              title: "Reach out for Example Lead",
+              record: { ref: { kind: "lead", id: recordId }, label: "Example Lead", href: `/leads?lead=${recordId}` },
+              conversation_id: id,
+              state: "working",
+              completed_at: null,
+            });
+          if (path === "/api/engine/doc/turns" && request.method === "POST") {
+            const ask = await request.json();
+            assert.equal(ask.conversation_id, id);
+            assert.equal(ask.question, question);
+            asks.push(ask.context ?? null);
+            const turn = {
+              ...answeredTurn,
+              id: `00000000-0000-4000-8000-${String(60 + asks.length).padStart(12, "0")}`,
+              position: turns.length + 1,
+              question,
+              idempotency_key: ask.idempotency_key,
+              context: ask.context ?? context,
+            };
+            turns.push(turn);
+            return Response.json({ conversation_id: id, turn });
+          }
+          if (path.startsWith("/api/engine/files/") && request.method === "PUT") {
+            if (!saves) return Response.json({ error: "not_found" }, { status: 404 });
+            assert.equal(url.search, "");
+            assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+            const bytes = await request.arrayBuffer();
+            const hash = Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
+            assert.equal(path, `/api/engine/files/${hash}`);
+            uploads.set(hash, bytes);
+            return Response.json({ sha256: hash }, { status: 201 });
+          }
+          if (path === `${record}/documents` && request.method === "POST") {
+            const body = await request.json();
+            assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+            assert.ok(uploads.has(body.sha256));
+            assert.deepEqual(body, {
+              idempotency_key: body.idempotency_key,
+              sha256: body.sha256,
+              name,
+              kind: "other",
+              conversation_id: id,
+            });
+            keys.push(body.idempotency_key);
+            const existing = filed.get(path);
+            if (!existing) filed.set(path, { document_id: documentId, [`${context.kind}_id`]: recordId, name });
+            if (loseReceipt) {
+              loseReceipt = false;
+              return Response.json({ error: "database_unavailable" }, { status: 503 });
+            }
+            return Response.json(filed.get(path), { status: existing ? 200 : 201 });
+          }
+          if (path === record && request.method === "GET")
+            return Response.json({
+              documents: [...filed.entries()]
+                .filter(([path]) => path === `${record}/documents`)
+                .map(([, receipt]) => receipt),
+            });
+          if (path === `${record}/documents/${documentId}/text` && request.method === "GET") {
+            const exact = url.searchParams.get("extraction_id");
+            if (!exact) assert.equal(url.searchParams.get("include_extraction"), "true");
+            const selected = exact ?? extraction;
+            return Response.json({
+              document_id: documentId,
+              content_hash: [...uploads.keys()][0],
+              extraction_id: selected,
+              pages: selected === null ? [] : [selected === earlier ? "Earlier terms" : "Newer terms"],
+            });
+          }
+          return Response.json({}, { status: 404 });
+        },
+        undefined,
+        { viewport: { width, height: 844 } },
+      );
+      await page.addInitScript((theme) => {
+        localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+      }, theme);
+      const url = `${origin}/doc-chats?mode=live&chat=${id}`;
+      const picker = page.getByLabel("Choose document");
+      const composer = page.getByLabel("Question for Doc");
+      const chip = page.getByRole("button", { name: `Open text for ${name}` });
+      const remove = page.getByRole("button", { name: `Remove ${name}` });
+      const send = page.getByRole("button", { name: "Send", exact: true });
+      const file = { name, mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 synthetic") };
+      const drop = () =>
+        composer.evaluate((field, name) => {
+          const dataTransfer = new DataTransfer();
+          dataTransfer.items.add(new File(["%PDF-1.7 synthetic"], name, { type: "application/pdf" }));
+          field.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer }));
+          field.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+        }, name);
+      const ask = async () => {
+        await composer.fill(question);
+        await send.click();
+        await expect(composer).toHaveValue("");
+      };
+      const readDocuments = () =>
+        page.evaluate(async (path) => (await fetch(path)).json(), `/api/engine/${context.kind}s/${recordId}`);
+
+      await page.goto(url);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(composer).toBeEnabled();
+      await expect(composer).toHaveAttribute("placeholder", "Ask Doc or drop LOIs");
+      await expect(page.getByRole("button", { name: "Attach files" })).toHaveCount(0);
+      await picker.setInputFiles({ ...file, name: "Example.exe" });
+      await expect(page.getByText("Choose a PDF, Word, Excel or PowerPoint file.")).toBeVisible();
+      assert.equal(uploads.size, 0);
+      saves = false;
+      await drop();
+      await expect(page.getByText("Document saves are off for this record.")).toBeVisible();
+      await expect(remove).toHaveCount(0);
+      saves = true;
+      loseReceipt = true;
+      await drop();
+      await page.getByRole("button", { name: "Retry document upload" }).click();
+      await expect(chip).toBeVisible();
+      assert.equal(keys.length, 2);
+      assert.equal(keys[0], keys[1]);
+      assert.equal(filed.size, 1);
+      extraction = newer;
+      saves = false;
+      await chip.click();
+      await expect(page.getByRole("dialog", { name })).toContainText("Earlier terms");
+      await page.getByRole("button", { name: "Close document text" }).click();
+      saves = true;
+      await ask();
+      assert.deepEqual(asks, [
+        { ...context, documents: [{ document_id: dealDocument, extraction_id: earlier, name }] },
+      ]);
+      await expect(remove).toHaveCount(0);
+
+      context = { kind: "lead", id: recordId, skill: "lead_outreach" };
+      turns = [{ ...answeredTurn, context, idempotency_key: id }];
+      extraction = null;
+      await page.reload();
+      await expect(composer).toBeEnabled();
+      await drop();
+      await expect(page.getByText("Filed in Documents. No extracted text is available.")).toBeVisible();
+      await remove.click();
+      await expect(remove).toHaveCount(0);
+      assert.deepEqual(await readDocuments(), {
+        documents: [{ document_id: leadDocument, lead_id: recordId, name }],
+      });
+      await ask();
+      assert.equal(asks.at(-1), null);
+      await picker.setInputFiles(file);
+      await expect(chip).toBeVisible();
+      await ask();
+      assert.deepEqual(asks.at(-1), {
+        ...context,
+        documents: [{ document_id: leadDocument, extraction_id: null, name }],
+      });
+      extraction = earlier;
+      await picker.setInputFiles(file);
+      await expect(chip).toBeVisible();
+      await ask();
+      assert.deepEqual(asks.at(-1), {
+        ...context,
+        documents: [{ document_id: leadDocument, extraction_id: earlier, name }],
+      });
+      assert.equal(filed.size, 2);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    });
+  }
+}
+
+const shareId = "00000000-0000-4000-8000-000000000402";
+const sharePartnerId = "00000000-0000-4000-8000-000000000403";
+const continuedChatId = "00000000-0000-4000-8000-000000000404";
+const shareDealHref = `/deals?deal=${id}`;
+const shareTurn = {
+  id: answeredTurn.id,
+  created_at,
+  question: "What can we share about the example deal?",
+  answer: {
+    kind: "answer",
+    text: "The example deal is open. See https://example.test/private-review for context.",
+    sources: [
+      { ref: { kind: "deal", id }, label: "Example Deal", href: shareDealHref },
+      { ref: { kind: "email", id }, label: "Example email", href: "" },
+    ],
+    proposal: null,
+  },
+};
+const laterShareTurn = {
+  ...shareTurn,
+  id: continuedChatId,
+  question: "What about the later example?",
+  answer: { ...shareTurn.answer, text: "Later approved details.", sources: [] },
+};
+const oldShareToken = "a".repeat(64);
+const currentShareToken = "b".repeat(64);
+const sharedPath = `/api/engine/doc/shares/${shareId}`;
+const ownerSharesPath = `/api/engine/doc/conversations/${id}/shares`;
+
+function projectedCopy(review_token: string, turns = [shareTurn], withheld_turn_count = 1) {
+  return Response.json({ read_only: true, turns, withheld_turn_count, review_token });
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`Doc share owner previews, reviews a stale update, and revokes at ${width} ${theme}`, async (t) => {
+      let active = false;
+      let previews = 0;
+      const writes: Array<[string, unknown]> = [];
+      const { page, origin } = await docChatFixture(
+        t,
+        async (request) => {
+          const { pathname } = new URL(request.url);
+          if (request.method === "POST") {
+            assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+            writes.push([pathname, await request.json()]);
+            if (pathname === `${ownerSharesPath}/preview`) {
+              previews += 1;
+              if (previews === 1) return projectedCopy(oldShareToken);
+              if (previews === 2) return projectedCopy(currentShareToken, [shareTurn, laterShareTurn], 2);
+              return projectedCopy(currentShareToken, [], 3);
+            }
+            if (pathname === ownerSharesPath) {
+              if (writes.filter(([path]) => path === ownerSharesPath).length === 1) {
+                return Response.json({ error: "version_conflict" }, { status: 409 });
+              }
+              active = true;
+              return Response.json({ share_id: shareId }, { status: 201 });
+            }
+            if (pathname === `${sharedPath}/revoke`) {
+              active = false;
+              return Response.json({ share_id: shareId, revoked_at: created_at });
+            }
+          }
+          switch (pathname) {
+            case "/api/engine/doc/conversations":
+              return Response.json({ conversations: [conversation], next_before: null });
+            case `/api/engine/doc/conversations/${id}`:
+              return Response.json({ conversation, turns: [{ ...answeredTurn, idempotency_key: id }] });
+            case ownerSharesPath:
+              return Response.json({
+                recipients: [{ id: sharePartnerId, name: "Dell" }],
+                shares: active ? [{ share_id: shareId, recipient_user_id: sharePartnerId, created_at }] : [],
+              });
+            case "/api/engine/doc/shares":
+              return Response.json({ shares: [] });
+            default:
+              return Response.json({}, { status: 404 });
+          }
+        },
+        () => "joe",
+        { viewport: { width, height }, hasTouch: width === 390 },
+      );
+      await page.addInitScript((value) => {
+        localStorage.setItem(
+          "doctorcre.visual-preferences",
+          JSON.stringify({ theme: value, walkthroughSeen: { joe: true } }),
+        );
+      }, theme);
+      await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await page.getByRole("button", { name: "Share read-only copy" }).click({ timeout: 4000 });
+      const dialog = page.getByRole("dialog", { name: "Share read-only copy" });
+      const confirm = dialog.getByRole("button", { name: "Confirm share" });
+      await dialog.getByRole("button", { name: "Preview for Dell" }).click();
+      await expect(dialog.getByText(shareTurn.question, { exact: true })).toBeVisible();
+      await expect(dialog.getByText(shareTurn.answer.text, { exact: true })).toBeVisible();
+      await expect(dialog.getByText("1 turn withheld.")).toBeVisible();
+      await expect(dialog.getByText(answeredTurn.question, { exact: true })).toHaveCount(0);
+      await expect(dialog.getByRole("link", { name: "Example Deal" })).toHaveAttribute("href", shareDealHref);
+      assert.deepEqual(writes, [[`${ownerSharesPath}/preview`, { recipient_user_id: sharePartnerId }]]);
+      await confirm.click();
+      await expect(dialog.getByText("The preview changed. Review it again before sharing.")).toBeVisible();
+      await expect(dialog.getByText(laterShareTurn.answer.text)).toBeVisible();
+      await expect(dialog.getByText("2 turns withheld.")).toBeVisible();
+      assert.deepEqual(writes.slice(1), [
+        [ownerSharesPath, { recipient_user_id: sharePartnerId, review_token: oldShareToken }],
+        [`${ownerSharesPath}/preview`, { recipient_user_id: sharePartnerId }],
+      ]);
+      await confirm.click();
+      const revoke = dialog.getByRole("button", { name: "Revoke" });
+      await expect(dialog.getByText("Shared with Dell", { exact: true })).toBeVisible();
+      await revoke.click();
+      await expect(revoke).toHaveCount(0);
+      await expect(dialog.getByText("Copy revoked.")).toBeVisible();
+      assert.deepEqual(writes.slice(3), [
+        [ownerSharesPath, { recipient_user_id: sharePartnerId, review_token: currentShareToken }],
+        [`${sharedPath}/revoke`, {}],
+      ]);
+      await dialog.getByRole("button", { name: "Preview for Dell" }).click();
+      await expect(dialog.getByText("No turns are available in this copy.")).toBeVisible();
+      await expect(confirm).toBeDisabled();
+    });
+
+    test(`Doc share recipient reads, reviews reduced access, and continues privately at ${width} ${theme}`, async (t) => {
+      let access = "full";
+      let continued = false;
+      const writes: unknown[] = [];
+      const privateChat = { ...conversation, id: continuedChatId, title: "My private continuation" };
+      const { page, origin } = await docChatFixture(
+        t,
+        async (request) => {
+          switch (new URL(request.url).pathname) {
+            case "/api/engine/doc/conversations":
+              return Response.json({ conversations: continued ? [privateChat] : [], next_before: null });
+            case `/api/engine/doc/conversations/${continuedChatId}`:
+              return continued
+                ? Response.json({
+                    conversation: privateChat,
+                    turns: [{ ...answeredTurn, ...shareTurn, idempotency_key: id }],
+                  })
+                : Response.json({}, { status: 404 });
+            case "/api/engine/doc/shares":
+              return Response.json({ shares: access === "revoked" ? [] : [{ share_id: shareId, created_at }] });
+            case sharedPath:
+              if (access === "revoked") return Response.json({ error: "not_found" }, { status: 404 });
+              if (access === "empty") return projectedCopy(currentShareToken, [], 3);
+              return access === "full"
+                ? projectedCopy(oldShareToken, [shareTurn, laterShareTurn])
+                : projectedCopy(currentShareToken, [shareTurn], 2);
+            case `${sharedPath}/continue`:
+              assert.equal(request.headers.get("x-carr-csrf"), "dell-test");
+              writes.push(await request.json());
+              if (access === "revoked") return Response.json({ error: "not_found" }, { status: 404 });
+              if (writes.length === 1) access = "reduced";
+              if (writes.length === 1 || access === "empty") {
+                return Response.json({ error: "version_conflict" }, { status: 409 });
+              }
+              continued = true;
+              return Response.json({ conversation_id: continuedChatId }, { status: 201 });
+            default:
+              return Response.json({}, { status: 404 });
+          }
+        },
+        () => "dell",
+        { viewport: { width, height }, hasTouch: width === 390 },
+      );
+      await page.addInitScript((value) => {
+        localStorage.setItem(
+          "doctorcre.visual-preferences",
+          JSON.stringify({ theme: value, walkthroughSeen: { dell: true } }),
+        );
+      }, theme);
+      await page.goto(`${origin}/doc-chats?mode=live`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      if (width === 390) await page.getByRole("button", { name: "Recent chats", exact: true }).click();
+      const copy = page.getByRole("link", { name: /Read-only copy from Joe/ });
+      await copy.click({ timeout: 4000 });
+      const shareUrl = page.url();
+      const readOnly = page.getByRole("region", { name: "Shared conversation" });
+      await expect(readOnly.getByText(laterShareTurn.answer.text)).toBeVisible();
+      await expect(readOnly.getByText("1 turn withheld.")).toBeVisible();
+      await expect(readOnly.getByRole("link", { name: "Example Deal" })).toHaveAttribute("href", shareDealHref);
+      await expect(readOnly.getByText("Example email", { exact: true })).toBeVisible();
+      await expect(readOnly.getByRole("link")).toHaveCount(1);
+      await expect(page.getByLabel("Question for Doc")).toHaveCount(0);
+      const proceed = readOnly.getByRole("button", { name: "Continue in my own chat" });
+      await expect(readOnly.getByRole("button")).toHaveCount(1);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await proceed.click();
+      await expect(readOnly.getByText("The copy changed. Review it again before continuing.")).toBeVisible();
+      await expect(readOnly.getByText(laterShareTurn.answer.text)).toHaveCount(0);
+      await expect(readOnly.getByText("2 turns withheld.")).toBeVisible();
+      assert.deepEqual(writes, [{ review_token: oldShareToken }]);
+      await proceed.click();
+      await expect(page).toHaveURL(`${origin}/doc-chats?mode=live&chat=${continuedChatId}`);
+      await expect(page.getByLabel("Question for Doc")).toBeEnabled();
+      await expect(page.getByText(shareTurn.question, { exact: true })).toBeVisible();
+      await expect(page.getByText(laterShareTurn.answer.text)).toHaveCount(0);
+      assert.deepEqual(writes, [{ review_token: oldShareToken }, { review_token: currentShareToken }]);
+
+      await page.goto(shareUrl);
+      await expect(proceed).toBeEnabled();
+      access = "empty";
+      await proceed.click();
+      await expect(readOnly.getByText("No turns are available in this copy.")).toBeVisible();
+      await expect(proceed).toBeDisabled();
+
+      access = "reduced";
+      await page.reload();
+      await expect(proceed).toBeEnabled();
+      access = "revoked";
+      await proceed.click();
+      await expect(readOnly.getByText("Shared conversation unavailable.")).toBeVisible();
+      await expect(readOnly.getByText(shareTurn.question, { exact: true })).toHaveCount(0);
+      await expect(proceed).toHaveCount(0);
+      await page.reload();
+      await expect(readOnly.getByText("Shared conversation unavailable.")).toBeVisible();
+      await expect(page.getByLabel("Question for Doc")).toHaveCount(0);
+    });
+  }
+}
+
+const emailSkill = { kind: "deal", id: otherId, skill: "requirement_email" };
+const approvedRecipients = ["broker-one@example.test", "broker-two@example.test", "broker-three@example.test"] as const;
+const emailDraftPath = `/api/engine/doc/email-drafts/${answeredTurn.id}`;
+const emailCopyIds = [
+  "00000000-0000-4000-8000-000000000081",
+  "00000000-0000-4000-8000-000000000082",
+  "00000000-0000-4000-8000-000000000083",
+];
+const emailAttemptIds = [
+  "00000000-0000-4000-8000-000000000084",
+  "00000000-0000-4000-8000-000000000085",
+  "00000000-0000-4000-8000-000000000086",
+];
+const filedEmailId = "00000000-0000-4000-8000-000000000087";
+const emailRetryPath = `/api/engine/reply-drafts/${emailCopyIds[2]}/retry`;
+
+function emailCopies(version: number) {
+  return approvedRecipients.map((recipient, index) => ({
+    recipient,
+    draft_id: emailCopyIds[index],
+    attempt_id: emailAttemptIds[index] ?? null,
+    version,
+    outcome: ["confirmed_sent", "pending", "failed"][index],
+    // Eligibility alone must never turn a Pending result into a Retry.
+    retry_eligible: index !== 0,
+    email_activity_id: index === 0 ? filedEmailId : null,
+    refusal_reason: null,
+    failure_reason: index === 2 ? "Outlook was unavailable before submitting." : null,
+  }));
+}
+
+function newEmailCard() {
+  const copies: ReturnType<typeof emailCopies> = [];
+  return {
+    id: answeredTurn.id,
+    conversation_id: id,
+    mailbox_user_id: id,
+    target_kind: "deal",
+    target_id: otherId,
+    recipients: ["initial@example.test"],
+    subject: "Initial subject",
+    body: "Initial body",
+    version: 1,
+    approved: false,
+    copies,
+  };
+}
+
+function emailTurn<T extends { recipients: string[]; subject: string; body: string }>(card: T) {
+  return {
+    ...answeredTurn,
+    idempotency_key: id,
+    context: emailSkill,
+    email_draft: card,
+    answer: {
+      kind: "answer",
+      text: "Review this draft.",
+      sources: [{ ref: { kind: "deal", id: otherId }, label: "Example Deal", href: `/deals?deal=${otherId}` }],
+      proposal: {
+        kind: "new_email",
+        recipients: card.recipients,
+        subject: card.subject,
+        body: card.body,
+        target: { ref: { kind: "deal", id: otherId }, label: "Example Deal", href: `/deals?deal=${otherId}` },
+      },
+    },
+  };
+}
+
+for (const width of [1440, 1280, 390]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Reach out edits and files on the exact lead at ${width}px in ${theme}`, async (t) => {
+      const name = "Dr. Example Outreach";
+      const first = lead(1, { doctor_name: name, owner: "joe" });
+      const second = lead(2, { doctor_name: name, owner: "joe" });
+      const leads = [first, second];
+      const chat = { ...conversation, title: "Reach out for this lead" };
+      const skillTitle = `Reach out for ${name}`;
+      const skill = { kind: "lead", id: first.id, skill: "lead_outreach" };
+      const source = { ref: { kind: "lead", id: first.id }, label: name, href: `/leads?lead=${first.id}` };
+      let draft = { ...newEmailCard(), target_kind: "lead", target_id: first.id };
+      let filing: { leadId: string; subject: string; body: string } | undefined;
+      const launchKeys: string[] = [];
+      const checkRetry = width === 390 && theme === "dark";
+      const successfulLaunches = () => launchKeys.length - (checkRetry ? 1 : 0);
+      const edited = {
+        recipients: [...approvedRecipients],
+        subject: "Edited outreach subject",
+        body: "Edited outreach body.",
+      };
+      const { page, origin } = await docChatFixture(
+        t,
+        async (request) => {
+          const { pathname, searchParams } = new URL(request.url);
+          if (pathname === "/api/engine/leads") {
+            const result = { ...workspace(), leads };
+            const exact = leads.find((row) => row.id === searchParams.get("lead_id"));
+            if (!exact) return Response.json(result);
+            const filed =
+              filing?.leadId === exact.id
+                ? [
+                    {
+                      id: emailAttemptIds[0],
+                      kind: "email_out",
+                      occurred_at: created_at,
+                      summary: filing.subject,
+                      detail: "Another message with the same subject.",
+                    },
+                    {
+                      id: filedEmailId,
+                      kind: "email_out",
+                      occurred_at: created_at,
+                      summary: filing.subject,
+                      detail: filing.body,
+                    },
+                  ]
+                : [];
+            return Response.json({ ...result, detail: { ...detail(exact), correspondence: filed } });
+          }
+          if (pathname === "/api/engine/quiet-follow-ups") return Response.json(emptyQuietFollowUps());
+          if (pathname.includes("/skill-sessions/")) {
+            assert.equal(pathname, `/api/engine/doc/skill-sessions/lead/${first.id}/lead_outreach`);
+            if (request.method === "POST") {
+              assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+              const { idempotency_key, ...rest } = await request.json();
+              assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+              assert.deepEqual(rest, {});
+              launchKeys.push(idempotency_key);
+              if (checkRetry && launchKeys.length === 1) {
+                return Response.json({
+                  skill: skill.skill,
+                  title: skillTitle,
+                  record: { ...source, ref: { kind: "lead", id: second.id } },
+                  conversation_id: chat.id,
+                  state: "working",
+                  completed_at: null,
+                });
+              }
+            } else {
+              assert.equal(request.method, "GET");
+              assert.equal(successfulLaunches(), 1);
+            }
+            return Response.json({
+              skill: skill.skill,
+              title: skillTitle,
+              record: source,
+              conversation_id: chat.id,
+              state: "working",
+              completed_at: null,
+            });
+          }
+          if (pathname === "/api/engine/doc/conversations")
+            return Response.json({ conversations: successfulLaunches() > 0 ? [chat] : [], next_before: null });
+          if (pathname === detailPath) {
+            assert.equal(successfulLaunches(), 1);
+            const turn = emailTurn(draft);
+            return Response.json({
+              conversation: chat,
+              turns: [
+                {
+                  ...turn,
+                  context: skill,
+                  question: chat.title,
+                  answer: { ...turn.answer, sources: [source], proposal: { ...turn.answer.proposal, target: source } },
+                },
+              ],
+            });
+          }
+          if (pathname === emailDraftPath) return Response.json(draft);
+          if (pathname === `${emailDraftPath}/approval`) {
+            assert.equal(request.method, "POST");
+            assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+            assert.equal(filing, undefined);
+            const { idempotency_key, version, ...values } = await request.json();
+            assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+            assert.equal(version, draft.version);
+            assert.deepEqual(values, edited);
+            filing = { leadId: draft.target_id, subject: edited.subject, body: edited.body };
+            draft = { ...draft, ...edited, approved: true, version: 2, copies: emailCopies(2) };
+            return Response.json(draft);
+          }
+          if (pathname === "/api/engine/doc/link") return Response.json({ status: "ready", backend: "codex" });
+          if (pathname === "/api/engine/doc/shares") return Response.json({ shares: [] });
+          if (pathname === "/api/engine/home/today")
+            return Response.json({
+              ok: true,
+              schema_version: "home-today.v1",
+              today: "2026-01-01",
+              viewer: "joe",
+              meetings: { state: "empty", items: [] },
+            });
+          return new Response(null, { status: 404 });
+        },
+        undefined,
+        { viewport: { width, height: 900 }, hasTouch: width === 390 },
+      );
+      await page.route("https://fonts.googleapis.com/**", (route) =>
+        route.fulfill({ contentType: "text/css", body: "" }),
+      );
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("console", (message) => {
+        if (message.type() === "error") errors.push(`${message.location().url}: ${message.text()}`);
+      });
+      page.on("response", (response) => {
+        if (response.status() === 404) errors.push(response.url());
+      });
+      await page.addInitScript((value) => {
+        localStorage.setItem(
+          "doctorcre.visual-preferences",
+          JSON.stringify({ theme: value, walkthroughSeen: { joe: true } }),
+        );
+      }, theme);
+      const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      await page.goto(`${origin}/leads?mode=live`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(page.getByRole("button", { name, exact: true })).toHaveCount(2);
+      const firstCard = page.locator(`[data-lead-id="${first.id}"]`);
+      if (width === 390) await firstCard.getByRole("button", { name, exact: true }).click();
+      const reach = (width === 390 ? page.locator("#leadDetail") : firstCard).getByRole("button", {
+        name: "Reach out",
+      });
+      await expect(reach).toBeVisible({ timeout: 2500 });
+      assert.ok(await fits());
+      if (width === 390) {
+        const box = await reach.boundingBox();
+        assert.ok(box && box.height >= 44 && box.width >= 44);
+      }
+      await reach.click();
+      if (checkRetry) {
+        await expect(
+          page.locator("#leadDetail").getByRole("status").filter({ hasText: "Couldn’t open Ask Doc" }),
+        ).toBeVisible();
+        assert.equal(new URL(page.url()).pathname, "/leads");
+        await reach.click();
+      }
+      await expect(page).toHaveURL(new RegExp(`/doc-chats\\?chat=${chat.id}`));
+      await expect(page.locator("#docTitle")).toContainText(skillTitle);
+      await expect(page.getByRole("link", { name: `Started from ${name}` })).toHaveAttribute("href", source.href);
+      if (checkRetry) assert.deepEqual(launchKeys, [launchKeys[0], launchKeys[0]]);
+      const card = page.getByRole("region", { name: "Email draft" });
+      const to = card.getByLabel("To", { exact: true });
+      const subject = card.getByLabel("Subject", { exact: true });
+      const body = card.getByLabel("Body", { exact: true });
+      const approve = card.getByRole("button", { name: "Approve and send" });
+      await to.fill(edited.recipients.join(", "));
+      await subject.fill(edited.subject);
+      await body.fill(edited.body);
+      if (width === 390) {
+        for (const control of [to, subject, body, approve]) {
+          const box = await control.boundingBox();
+          assert.ok(box && box.height >= 44 && box.width >= 44);
+        }
+      }
+      await approve.click();
+      const sent = card.getByRole("link", { name: "Confirmed sent" });
+      await expect(sent).toHaveAttribute("href", `${source.href}&email=${filedEmailId}`);
+      await expect(card.getByText("Pending", { exact: true })).toBeVisible();
+      await expect(card.getByText("Failed", { exact: true })).toBeVisible();
+      if (width === 390) {
+        const box = await sent.boundingBox();
+        assert.ok(box && box.height >= 44 && box.width >= 44);
+      }
+      assert.ok(await fits());
+      await mkdir("out/test-artifacts/lead-outreach", { recursive: true });
+      await page.screenshot({ path: `out/test-artifacts/lead-outreach/doc-${width}-${theme}.png` });
+
+      await sent.click();
+      const filedEntry = page.locator(`#leadDetail details[data-entry-key="${filedEmailId}"]`);
+      await expect(filedEntry.getByText(edited.body)).toBeVisible();
+      await expect(filedEntry.getByText("Details", { exact: true })).toBeFocused();
+      await expect(page.getByText("Another message with the same subject.")).toBeHidden();
+      assert.ok(await fits());
+      await page.screenshot({ path: `out/test-artifacts/lead-outreach/filed-${width}-${theme}.png` });
+      await page.getByRole("button", { name: "Close lead details" }).click();
+      await page.locator(`[data-lead-id="${second.id}"]`).getByRole("button", { name, exact: true }).click();
+      await expect(page.getByText("No captured correspondence", { exact: true })).toBeVisible();
+      await expect(filedEntry).toHaveCount(0);
+      assert.deepEqual(errors, []);
+    });
+  }
+}
+
+for (const width of [1440, 1280, 390]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Vendor outreach reopens and files on the exact vendor at ${width}px in ${theme}`, async (t) => {
+      const vendorId = "00000000-0000-4000-8000-000000000001";
+      const canonicalId = "00000000-0000-4000-8000-000000000003";
+      const name = "Example Equipment";
+      const title = `Email to ${name}`;
+      const vendorHref = `/vendors?record=${canonicalId}`;
+      const detailHref = `/vendors?record=${vendorId}&mode=live`;
+      const skill = { kind: "vendor", id: canonicalId, skill: "vendor_outreach" };
+      const skillPath = `/api/engine/doc/skill-sessions/vendor/${canonicalId}/vendor_outreach`;
+      const source = { ref: { kind: "vendor", id: canonicalId }, label: name, href: vendorHref };
+      const contacts = [
+        { contact_id: "00000000-0000-4000-8000-000000000061", name: "Example Ada", email: "ada@example.test" },
+        { contact_id: "00000000-0000-4000-8000-000000000062", name: "Example Jo", email: "jo@example.test" },
+      ] as const;
+      const hold = "Example contact requested a pause.";
+      let state = "idle";
+      let readiness = "ready";
+      let approvalHeld = false;
+      let emailSaved = false;
+      const newContact = width === 390 && theme === "dark";
+      const chooseContact = width === 1280 && theme === "dark";
+      const firstCopy = {
+        draft_id: "00000000-0000-4000-8000-000000000081",
+        attempt_id: "00000000-0000-4000-8000-000000000084",
+        version: 2,
+      };
+      const outcomes = [
+        {
+          ...firstCopy,
+          recipient: contacts[0].email,
+          outcome: "failed",
+          retry_eligible: true,
+          email_activity_id: null,
+          refusal_reason: "recipient_blocked",
+          failure_reason: hold,
+        },
+        {
+          ...firstCopy,
+          draft_id: "00000000-0000-4000-8000-000000000082",
+          attempt_id: "00000000-0000-4000-8000-000000000085",
+          recipient: contacts[1].email,
+          outcome: "confirmed_sent",
+          retry_eligible: false,
+          email_activity_id: filedEmailId,
+          refusal_reason: null,
+          failure_reason: null,
+        },
+      ];
+      const copies: typeof outcomes = [];
+      const recipients: string[] = [contacts[0].email];
+      let draft = {
+        ...newEmailCard(),
+        copies,
+        target_kind: "vendor",
+        target_id: canonicalId,
+        recipients,
+      };
+      let launches = 0;
+      const sends: string[] = [];
+      const commands: unknown[] = [];
+      const outreach = () => ({
+        state,
+        readiness,
+        conversation_id: launches ? id : null,
+        completed_at: state === "done" ? "2026-10-01T16:30:00Z" : null,
+        hold_reason: readiness === "blocked" ? hold : null,
+        eligible_contacts: readiness === "ready" ? contacts : [],
+      });
+      const { page, origin } = await docChatFixture(
+        t,
+        async (request) => {
+          const url = new URL(request.url);
+          const path = url.pathname;
+          if (path === `/api/engine/vendors/${canonicalId}/emails/${filedEmailId}`) {
+            assert.deepEqual(sends, [contacts[1].email]);
+            return Response.json({
+              thread: [{ activity_id: filedEmailId, happened_at: created_at, body: draft.body, folded: "" }],
+            });
+          }
+          if (path.startsWith("/api/engine/vendors")) {
+            url.pathname = path.replace("/api/engine", "/api/v1/business");
+            const payload = directoryFixture(url.href);
+            if (path.endsWith(vendorId) || path.endsWith(canonicalId)) {
+              assert.ok(payload.record && typeof payload.record === "object");
+              const person = (id: string, name: string, email: string | null) => ({
+                company: { id: canonicalId, name: source.label },
+                contact: { id, name, email, phone: null, cell: null },
+                office: null,
+                research: { status: "not_researched", finding_id: null, observed_at: null, expires_on: null },
+              });
+              const people = [person(contacts[0].contact_id, contacts[0].name, emailSaved ? contacts[0].email : null)];
+              if (chooseContact || readiness !== "no_email")
+                people.push(
+                  person(
+                    "00000000-0000-4000-8000-000000000089",
+                    "Example held contact",
+                    readiness === "no_email" ? null : "held@example.test",
+                  ),
+                );
+              Object.assign(payload.record, {
+                name,
+                party_id: canonicalId,
+                outreach: outreach(),
+                people: newContact && !emailSaved ? [] : people,
+              });
+            }
+            return Response.json(payload);
+          }
+          if (path === "/api/engine/parties" && request.method === "POST") {
+            assert.ok(newContact);
+            const { idempotency_key, ...contact } = await request.json();
+            assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+            assert.deepEqual(contact, {
+              kind: "person",
+              company_id: canonicalId,
+              name: contacts[0].name,
+              email: contacts[0].email,
+            });
+            emailSaved = true;
+            readiness = "ready";
+            return Response.json({ party_id: contacts[0].contact_id });
+          }
+          if (path === `/api/engine/parties/${contacts[0].contact_id}`) {
+            if (request.method === "POST") {
+              const { idempotency_key, email } = await request.json();
+              assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+              assert.deepEqual(email, { from: null, to: contacts[0].email });
+              emailSaved = true;
+              readiness = "ready";
+            }
+            return Response.json({
+              party_id: contacts[0].contact_id,
+              name: contacts[0].name,
+              email: emailSaved ? contacts[0].email : null,
+            });
+          }
+          if (path === `/api/engine/parties/${canonicalId}`)
+            return Response.json({ vendor: { relationship_level: 3, disposition: null } });
+          if (path === skillPath) {
+            if (request.method === "POST") {
+              assert.equal(state, "idle");
+              assert.equal(readiness, "ready");
+              assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+              const { idempotency_key, ...rest } = await request.json();
+              assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+              assert.deepEqual(rest, {});
+              launches++;
+              state = "working";
+            }
+            return Response.json({ skill: skill.skill, title, record: source, ...outreach() });
+          }
+          if (path === "/api/engine/doc/conversations")
+            return Response.json({ conversations: [conversation], next_before: null });
+          if (path === detailPath) {
+            const turn = emailTurn(draft);
+            return Response.json({
+              conversation,
+              turns: [
+                {
+                  ...turn,
+                  context: skill,
+                  question: title,
+                  answer: { ...turn.answer, sources: [source], proposal: { ...turn.answer.proposal, target: source } },
+                },
+              ],
+            });
+          }
+          if (path === emailDraftPath) return Response.json(draft);
+          if (path === `${emailDraftPath}/approval`) {
+            const { idempotency_key, version, recipients, subject, body } = await request.json();
+            assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+            assert.equal(version, draft.version);
+            commands.push({ recipients, subject, body });
+            if (approvalHeld)
+              return Response.json(
+                { error: "draft_changed", reason: "recipient_blocked", hold_reason: hold },
+                { status: 409 },
+              );
+            assert.deepEqual(recipients, [contacts[0].email, contacts[1].email]);
+            sends.push(contacts[1].email);
+            draft = {
+              ...draft,
+              recipients,
+              subject,
+              body,
+              approved: true,
+              version: version + 1,
+              copies: outcomes,
+            };
+            return Response.json({
+              ...draft,
+              copies: draft.copies.map((copy) => ({
+                ...copy,
+                outcome: "pending",
+                attempt_id: null,
+                retry_eligible: false,
+                email_activity_id: null,
+                refusal_reason: null,
+                failure_reason: null,
+              })),
+            });
+          }
+          return Response.json({});
+        },
+        undefined,
+        { settings: true, viewport: { width, height: 900 }, hasTouch: width === 390 },
+      );
+      await page.route("https://fonts.googleapis.com/**", (route) =>
+        route.fulfill({ contentType: "text/css", body: "" }),
+      );
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("console", (message) => {
+        if (message.type() !== "error") return;
+        if (message.location().url.endsWith(`${emailDraftPath}/approval`) && message.text().includes("409")) return;
+        errors.push(message.text());
+      });
+      page.on("response", (response) => {
+        if (response.status() === 404) errors.push(response.url());
+      });
+      await page.addInitScript((value) => {
+        document.addEventListener("securitypolicyviolation", (event) => {
+          if (event.blockedURI === "eval") console.error("Vendor outreach attempted to evaluate JavaScript");
+        });
+        localStorage.setItem(
+          "doctorcre.visual-preferences",
+          JSON.stringify({ theme: value, walkthroughSeen: { joe: true } }),
+        );
+      }, theme);
+      const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      const vendor = page.locator("#recordPanel");
+      const launch = vendor.getByRole("button", { name: "Draft email", exact: true });
+      readiness = "no_email";
+      await page.goto(origin + detailHref);
+      await expect(vendor.getByText("No email on file")).toBeVisible({ timeout: 3000 });
+      const addEmail = chooseContact
+        ? vendor.getByText("Add email", { exact: true })
+        : vendor.getByRole("button", { name: "Add email", exact: true });
+      await expect(addEmail).toBeVisible();
+      await expect(launch).toHaveCount(0);
+      await addEmail.click();
+      if (chooseContact) await vendor.getByRole("button", { name: contacts[0].name }).click();
+      const editor = page.getByRole("dialog", {
+        name: newContact ? "Add vendor contact" : "Add email for Example Ada",
+      });
+      if (newContact) await editor.getByRole("textbox", { name: "Name" }).fill(contacts[0].name);
+      await editor.getByRole("textbox", { name: "Email" }).fill(contacts[0].email);
+      await editor.getByRole("button", { name: newContact ? "Save contact" : "Save email" }).click();
+      await expect(launch).toBeVisible();
+      assert.ok(emailSaved);
+      readiness = "blocked";
+      await page.reload();
+      await expect(vendor.getByText(hold)).toBeVisible();
+      await expect(launch).toHaveCount(0);
+      assert.equal(launches, 0);
+      readiness = "ready";
+      await page.reload();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(launch).toBeVisible();
+      if (width === 390)
+        await expect.poll(async () => (await launch.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      assert.ok(await fits());
+      await launch.click();
+      await expect(page).toHaveURL(new RegExp(`/doc-chats\\?chat=${id}`));
+      for (const [active, label] of [
+        ["working", /Working/],
+        ["idle", /^Draft email$/],
+        ["needs_input", /Needs input/],
+        ["done", /Done.*Oct 1, 2026/],
+      ] as const) {
+        state = active;
+        await page.goto(origin + detailHref);
+        await page.reload();
+        await vendor.getByRole("link", { name: label }).click();
+        await expect(page).toHaveURL(new RegExp(`/doc-chats\\?chat=${id}`));
+      }
+      assert.equal(launches, 1);
+      await expect(page.locator("#docTitle")).toContainText(title);
+      const card = page.getByRole("region", { name: "Email draft" });
+      const ada = card.getByText("Example Ada", { exact: true });
+      const jo = card.getByText("Example Jo", { exact: true });
+      await expect(ada).toBeVisible();
+      await expect(jo).toBeVisible();
+      await expect(card.getByRole("checkbox")).toHaveCount(2);
+      await expect(card.getByRole("textbox", { name: "To", exact: true })).toHaveCount(0);
+      if (width === 390) {
+        const joLabel = card.locator("label").filter({ hasText: "Example Jo" });
+        await expect.poll(async () => (await joLabel.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      }
+      await ada.click();
+      await jo.click();
+      await card.getByLabel("Subject").fill("Example edited outreach");
+      await card.getByLabel("Body", { exact: true }).fill("Example vendor email filed on the exact card.");
+      const approve = card.getByRole("button", { name: "Approve and send" });
+      approvalHeld = true;
+      await approve.click();
+      await expect(card.getByRole("alert")).toHaveText(hold);
+      assert.deepEqual(sends, []);
+      approvalHeld = false;
+      await ada.click();
+      await approve.click();
+      const sent = card.getByRole("link", { name: "Confirmed sent" });
+      await expect(sent).toHaveAttribute("href", `${vendorHref}&email=${filedEmailId}`);
+      await expect(card.getByRole("listitem").filter({ hasText: contacts[0].email }).getByText(hold)).toBeVisible();
+      assert.deepEqual(commands, [
+        { recipients: [contacts[1].email], subject: draft.subject, body: draft.body },
+        { recipients: [contacts[0].email, contacts[1].email], subject: draft.subject, body: draft.body },
+      ]);
+      assert.ok(await fits());
+      await sent.click();
+      await expect(page).toHaveURL(new RegExp(`/vendors\\?record=${canonicalId}&email=${filedEmailId}`));
+      await expect(vendor.getByRole("heading", { name: "Conversations" })).toBeVisible();
+      await expect(vendor.locator(`[data-vendor-entry="${filedEmailId}"]`).getByText(draft.body)).toBeVisible();
+      assert.ok(await fits());
+      assert.deepEqual(errors, []);
+    });
+  }
+}
+
+for (const allHeld of [false, true]) {
+  test(`Vendor outreach refreshes recipients after ${allHeld ? "a firm hold" : "a contact hold"} at 390px`, async (t) => {
+    const skill = { kind: "vendor", id: otherId, skill: "vendor_outreach" };
+    const source = {
+      ref: { kind: skill.kind, id: skill.id },
+      label: "Example Vendor",
+      href: `/vendors?record=${skill.id}`,
+    };
+    const skillPath = `/api/engine/doc/skill-sessions/vendor/${skill.id}/vendor_outreach`;
+    const first = { contact_id: id, name: "Example Ada", email: "ada@example.test" };
+    const second = { contact_id: answeredTurn.id, name: "Example Jo", email: "jo@example.test" };
+    const hold = allHeld ? "Example vendor asked us to pause." : "Example contact asked us to pause.";
+    const editedSubject = "Example updated subject";
+    let eligible = [first, second];
+    let reads = 0;
+    let refusals = 0;
+    const sends: string[] = [];
+    let draft = { ...newEmailCard(), target_kind: skill.kind, target_id: skill.id, recipients: [first.email] };
+    const { page, origin } = await docChatFixture(t, async (request) => {
+      switch (new URL(request.url).pathname) {
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath: {
+          const turn = emailTurn(draft);
+          return Response.json({
+            conversation,
+            turns: [
+              {
+                ...turn,
+                context: skill,
+                answer: { ...turn.answer, sources: [source], proposal: { ...turn.answer.proposal, target: source } },
+              },
+            ],
+          });
+        }
+        case skillPath:
+          assert.equal(request.method, "GET");
+          reads++;
+          return Response.json({
+            skill: skill.skill,
+            title: "Email to Example Vendor",
+            record: source,
+            state: "working",
+            conversation_id: id,
+            completed_at: null,
+            readiness: eligible.length ? "ready" : "blocked",
+            hold_reason: eligible.length ? null : hold,
+            eligible_contacts: eligible,
+          });
+        case emailDraftPath:
+          return Response.json(draft);
+        case `${emailDraftPath}/approval`: {
+          const { recipients, subject } = await request.json();
+          if (recipients.includes(first.email) || allHeld) {
+            refusals++;
+            return Response.json(
+              { error: "draft_changed", reason: "recipient_blocked", hold_reason: allHeld ? null : hold },
+              { status: 409 },
+            );
+          }
+          assert.equal(subject, editedSubject);
+          sends.push(...recipients);
+          draft = { ...draft, approved: true, recipients, subject };
+          return Response.json(draft);
+        }
+        default:
+          return Response.json({});
+      }
+    });
+    await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+    const card = page.getByRole("region", { name: "Email draft" });
+    const ada = card.getByRole("checkbox", { name: /Example Ada/ });
+    const jo = card.getByRole("checkbox", { name: /Example Jo/ });
+    const approve = card.getByRole("button", { name: "Approve and send" });
+    await expect(ada).toBeChecked();
+    await jo.check();
+    await card.getByLabel("Subject").fill(editedSubject);
+    assert.equal(reads, 1);
+
+    eligible = allHeld ? [] : [second];
+    await approve.click();
+    await expect(card.getByRole("alert")).toBeVisible();
+    assert.equal(refusals, 1);
+    assert.deepEqual(sends, []);
+    await expect(ada).toHaveCount(0);
+    await expect.poll(() => reads).toBe(2);
+    await expect(card.getByRole("alert")).toHaveText(hold);
+    if (allHeld) {
+      await expect(card.getByRole("checkbox")).toHaveCount(0);
+      await expect(approve).toBeDisabled();
+    } else {
+      await expect(jo).toBeChecked();
+      await approve.click();
+      await expect(approve).toHaveCount(0);
+      assert.deepEqual(sends, [second.email]);
+    }
+  });
+}
+
+async function planEmailFixture(
+  t: TestContext,
+  {
+    width = 390,
+    height = 844,
+    theme = "light",
+    outcome = "saved",
+  }: { width?: number; height?: number; theme?: string; outcome?: "saved" | "existing" | "skipped" | "blocked" } = {},
+) {
+  const draft = newEmailCard();
+  const existingDeal = { ref: { kind: "deal", id: planDealId }, href: planDealHref, label: "Example existing deal" };
+  const emailLine = {
+    kind: "requirement_email",
+    line_id: "email",
+    target: outcome === "existing" ? existingDeal : { line_id: "new-site" },
+    fields: { recipients: draft.recipients, subject: draft.subject, body: draft.body },
+  };
+  const dateLine = { ...planLines[2], target: existingDeal };
+  const turn = {
+    ...answeredTurn,
+    idempotency_key: planKey,
+    answer: {
+      ...answeredTurn.answer,
+      proposal: {
+        kind: "save_plan",
+        lines:
+          outcome === "existing"
+            ? [emailLine]
+            : [planLines[0], emailLine, ...(outcome === "skipped" ? [dateLine] : [])],
+      },
+    },
+  };
+  const requests: {
+    confirmations: { idempotency_key: string; edits: unknown }[];
+    approvals: unknown[];
+    revisions: unknown[];
+  } = {
+    confirmations: [],
+    approvals: [],
+    revisions: [],
+  };
+  let card: typeof draft | null = null;
+  let confirmation: object | null = null;
+  let revision: object | null = null;
+  let draftReadFailed = false;
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      switch (path) {
+        case "/api/engine/home/today":
+          return Response.json({
+            ok: true,
+            schema_version: "home-today.v1",
+            today: "2026-01-01",
+            viewer: "joe",
+            meetings: { state: "empty", items: [] },
+          });
+        case "/api/engine/doc/link":
+          return Response.json({ status: "ready", backend: "codex" });
+        case "/api/engine/doc/shares":
+          return Response.json({ shares: [] });
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath:
+          return Response.json({
+            conversation,
+            turns: [{ ...turn, confirmation, email_draft: card }, ...(revision ? [revision] : [])],
+          });
+        case confirmationPath: {
+          const command = await request.json();
+          requests.confirmations.push(command);
+          if (outcome === "saved" && requests.confirmations.length === 1) return Response.json({}, { status: 503 });
+          const deal = planReceipt("new-site", "new_deal", planDealId);
+          const savedEmail = planReceipt("email", "requirement_email", turn.id);
+          const email = { ...savedEmail, result: { ...savedEmail.result, href: emailDraftPath } };
+          confirmation = {
+            kind: "save_plan",
+            lines:
+              outcome === "saved"
+                ? [
+                    {
+                      ...deal,
+                      result: { ...deal.result, fields: { ...planLines[0].fields, name: "Example Dental West" } },
+                    },
+                    email,
+                  ]
+                : outcome === "existing"
+                  ? [email]
+                  : outcome === "skipped"
+                    ? [
+                        { line_id: "new-site", status: "skipped" },
+                        { line_id: "email", status: "skipped" },
+                        planReceipt("inspection", "critical_date", savedId),
+                      ]
+                    : [
+                        { line_id: "new-site", status: "failed", error: "deal_name_exists" },
+                        { line_id: "email", status: "blocked" },
+                      ],
+          };
+          if (outcome === "saved" || outcome === "existing") {
+            const changes = command.edits.lines.find((line: { line_id: string }) => line.line_id === "email")?.edits;
+            card = { ...draft, ...changes, target_id: planDealId };
+          }
+          return Response.json({ result: confirmation });
+        }
+        case emailDraftPath:
+          if (outcome === "existing" && !draftReadFailed) {
+            draftReadFailed = true;
+            return Response.json({}, { status: 503 });
+          }
+          return card ? Response.json(card) : Response.json({}, { status: 404 });
+        case "/api/engine/doc/turns": {
+          assert.ok(card);
+          const command = await request.json();
+          requests.revisions.push(command);
+          card = { ...card, subject: "Revised plan subject", version: card.version + 1 };
+          revision = {
+            ...answeredTurn,
+            id: continuedChatId,
+            position: 2,
+            question: command.question,
+            idempotency_key: command.idempotency_key,
+            context: command.context,
+            answer: {
+              ...answeredTurn.answer,
+              text: "I revised the plan draft.",
+              proposal: { kind: "new_email_revision", subject: card.subject },
+            },
+          };
+          return Response.json(
+            { conversation_id: id, turn: { ...revision, state: "queued", answer: null } },
+            { status: 202 },
+          );
+        }
+        case `${emailDraftPath}/approval`: {
+          assert.ok(card);
+          assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+          const command = await request.json();
+          requests.approvals.push(command);
+          assert.equal(command.version, card.version);
+          card = {
+            ...card,
+            body: command.body,
+            version: 3,
+            approved: true,
+            copies: emailCopies(3),
+          };
+          return Response.json(card);
+        }
+        default:
+          return Response.json({}, { status: 404 });
+      }
+    },
+    undefined,
+    { viewport: { width, height } },
+  );
+  const consoleErrors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    const { url } = message.location();
+    const error = message.text();
+    if (
+      url === origin + confirmationPath &&
+      error.startsWith("Failed to load resource: the server responded with a status of 503")
+    )
+      return;
+    consoleErrors.push(`${url} ${error}`);
+  });
+  await page.addInitScript((theme) => {
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+  }, theme);
+  page.setDefaultTimeout(5000);
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  return { page, requests, consoleErrors };
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc requirement email in a save plan stays separate from sending at ${width}×${height} in ${theme}`, async (t) => {
+      const { page, requests, consoleErrors } = await planEmailFixture(t, { width, height, theme });
+      const plan = page.getByRole("form", { name: "Proposed changes" });
+      const row = plan
+        .getByRole("listitem")
+        .filter({ has: page.getByRole("checkbox", { name: "Requirement email draft" }) });
+      const approvePlan = plan.getByRole("button", { name: "Approve selected changes" });
+      const recipients = approvedRecipients.join(", ");
+      const subject = "Plan subject";
+      const body = "Plan body\n\nSecond paragraph.";
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(plan).toBeVisible({ timeout: 2000 });
+      await plan.getByLabel("Deal name").fill("Example Dental West");
+      await expect(row).toContainText("Example Dental West");
+      await expect(row.getByLabel("To", { exact: true })).toHaveValue("initial@example.test");
+      await row.getByLabel("To", { exact: true }).fill(recipients);
+      await row.getByLabel("Subject", { exact: true }).fill(subject);
+      await row.getByRole("textbox", { name: "Body", exact: true }).fill(body);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.ok(await plan.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      if (width === 390) {
+        for (const target of [
+          row.locator("label").filter({ has: page.getByRole("checkbox", { name: "Requirement email draft" }) }),
+          row.getByLabel("To", { exact: true }),
+          row.getByLabel("Subject", { exact: true }),
+          row.getByRole("textbox", { name: "Body", exact: true }),
+          approvePlan,
+        ]) {
+          assert.ok(((await target.boundingBox())?.height ?? 0) >= 44);
+        }
+      }
+      await approvePlan.click();
+      await expect(plan.getByRole("button", { name: "Retry" })).toBeVisible();
+      await page.reload();
+      await expect(row.getByLabel("To", { exact: true })).toHaveValue(recipients);
+      await plan.getByRole("button", { name: "Retry" }).click();
+
+      const receipt = page.getByRole("list", { name: "Save results" }).getByRole("listitem").nth(1);
+      await expect(receipt).toContainText("Requirement email draft saved");
+      const openDeal = receipt.getByRole("link", { name: "Open deal" });
+      await expect(openDeal).toHaveAttribute("href", planDealHref);
+      if (width === 390) {
+        const linkHeight = (await openDeal.boundingBox())?.height ?? 0;
+        assert.ok(linkHeight >= 44, `Open deal target is ${linkHeight}px tall`);
+      }
+      assert.ok(await receipt.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await expect(receipt.getByRole("button", { name: "Undo" })).toHaveCount(0);
+      assert.equal(requests.confirmations.length, 2);
+      assert.deepEqual(requests.confirmations[0], requests.confirmations[1]);
+      const confirmation = requests.confirmations[1];
+      assert.ok(confirmation);
+      assert.match(confirmation.idempotency_key, /^[a-f0-9-]{36}$/);
+      assert.deepEqual(confirmation, {
+        idempotency_key: confirmation.idempotency_key,
+        edits: {
+          lines: [
+            { line_id: "new-site", edits: { name: "Example Dental West" } },
+            { line_id: "email", edits: { recipients: [...approvedRecipients], subject, body } },
+          ],
+        },
+      });
+      assert.deepEqual(requests.approvals, []);
+      const card = page.getByRole("region", { name: "Email draft" });
+      const cardSubject = card.getByLabel("Subject", { exact: true });
+      const cardBody = card.getByLabel("Body", { exact: true });
+      await expect(cardSubject).toHaveValue(subject);
+      await page.reload();
+      await expect(cardSubject).toHaveValue(subject);
+      await expect(cardBody).toHaveValue(body);
+      await expect(card.getByLabel("To", { exact: true })).toHaveValue(recipients);
+      await expect(card.getByRole("link", { name: "Example Dental West" })).toHaveAttribute("href", planDealHref);
+      assert.ok(await card.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+
+      await card.getByRole("button", { name: "Ask Doc to revise" }).click();
+      await page.getByRole("checkbox", { name: "Subject" }).check();
+      await page.getByLabel("Question for Doc").fill("Change only the subject.");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await expect(page.getByText(/^Doc is working · /)).toBeVisible();
+      await expect(cardSubject).toHaveValue("Revised plan subject", { timeout: 10_000 });
+      assert.partialDeepStrictEqual(requests.revisions[0], {
+        conversation_id: id,
+        context: {
+          kind: "deal",
+          id: planDealId,
+          skill: "requirement_email",
+          email_revision: { draft_id: answeredTurn.id, version: 1, fields: ["subject"] },
+        },
+      });
+      assert.deepEqual(requests.approvals, []);
+      await cardBody.fill("Partner-edited body");
+      await card.getByRole("button", { name: "Approve and send" }).click();
+      await expect(card.getByRole("list", { name: "Send outcomes" }).getByRole("listitem")).toHaveCount(3);
+      assert.partialDeepStrictEqual(requests.approvals[0], {
+        version: 2,
+        recipients: [...approvedRecipients],
+        subject: "Revised plan subject",
+        body: "Partner-edited body",
+      });
+      assert.deepEqual(consoleErrors, []);
+    });
+  }
+}
+
+test("Doc requirement email in a save plan keeps the receipt when opening the draft needs a retry", async (t) => {
+  const { page, requests } = await planEmailFixture(t, { outcome: "existing" });
+  const plan = page.getByRole("form", { name: "Proposed changes" });
+  await expect(plan.getByRole("link", { name: "Example existing deal" })).toHaveAttribute("href", planDealHref);
+  await plan.getByRole("button", { name: "Approve selected changes" }).click();
+
+  const receipt = page.getByRole("list", { name: "Save results" });
+  await expect(receipt).toContainText("Requirement email draft saved");
+  await expect(receipt.getByRole("link", { name: "Open deal" })).toHaveAttribute("href", planDealHref);
+  await page.getByRole("button", { name: "Retry loading email draft" }).click();
+  const card = page.getByRole("region", { name: "Email draft" });
+  await expect(card.getByRole("link", { name: "Example existing deal" })).toHaveAttribute("href", planDealHref);
+  await expect(card.getByLabel("Subject", { exact: true })).toHaveValue("Initial subject");
+  assert.equal(requests.confirmations.length, 1);
+  assert.deepEqual(requests.approvals, []);
+});
+
+for (const outcome of ["skipped", "blocked"] as const) {
+  test(`Doc requirement email in a save plan is ${outcome} when its deal is missing`, async (t) => {
+    const { page, requests } = await planEmailFixture(t, { outcome });
+    const plan = page.getByRole("form", { name: "Proposed changes" });
+    await expect(plan).toBeVisible({ timeout: 2000 });
+    if (outcome === "skipped") {
+      await plan.getByRole("checkbox", { name: "New deal" }).uncheck();
+      await expect(plan.getByRole("checkbox", { name: "Requirement email draft" })).not.toBeChecked();
+    }
+    await plan.getByRole("button", { name: "Approve selected changes" }).click();
+    const receipt = page.getByRole("list", { name: "Save results" }).getByRole("listitem").nth(1);
+    await expect(receipt).toHaveText(`Requirement email draft · ${outcome === "blocked" ? "Didn’t run" : "Skipped"}`);
+    await expect(page.getByRole("region", { name: "Email draft" })).toHaveCount(0);
+    assert.deepEqual(requests.approvals, []);
+    if (outcome === "skipped") {
+      assert.partialDeepStrictEqual(requests.confirmations[0], { edits: { lines: [{ line_id: "inspection" }] } });
+    }
+  });
+}
+
+async function docEmailFixture(
+  t: TestContext,
+  width: number,
+  height: number,
+  theme: string,
+  dropBeforeCommit?: "approval" | "retry",
+) {
+  let card = newEmailCard();
+  if (dropBeforeCommit === "retry") card = { ...card, approved: true, version: 2, copies: emailCopies(2) };
+  let approvalReceipt: typeof card | undefined;
+  let revision: object | undefined;
+  const requests: { edits: unknown[]; approvals: unknown[]; retries: unknown[] } = {
+    edits: [],
+    approvals: [],
+    retries: [],
+  };
+  let submissions = 0;
+  let successors = 0;
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/engine/doc/conversations")
+        return Response.json({ conversations: [conversation], next_before: null });
+      if (path === detailPath)
+        return Response.json({ conversation, turns: [emailTurn(card), ...(revision ? [revision] : [])] });
+      if (path === emailDraftPath && request.method === "GET") return Response.json(card);
+      if (request.method !== "POST") return Response.json({}, { status: 404 });
+      assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+      const { idempotency_key, version, ...body } = await request.json();
+      assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+      const conflict = () => Response.json({ error: "version_conflict", version: card.version }, { status: 409 });
+      if (path === `${emailDraftPath}/edit` || path === `${emailDraftPath}/approval`) {
+        const approving = path.endsWith("/approval");
+        const writes = approving ? requests.approvals : requests.edits;
+        const command = { idempotency_key, version, ...body };
+        writes.push(command);
+        if (approving && approvalReceipt) {
+          assert.deepEqual(command, writes.at(-2));
+          return Response.json(approvalReceipt);
+        }
+        if (version !== card.version) return conflict();
+        assert.equal(card.approved, false);
+        card = { ...card, ...body, version: version + 1 };
+        if (approving) {
+          submissions += card.recipients.length;
+          card = { ...card, approved: true, copies: emailCopies(card.version) };
+          approvalReceipt = {
+            ...card,
+            copies: card.copies.map((copy) => ({
+              ...copy,
+              outcome: "pending",
+              attempt_id: null,
+              retry_eligible: false,
+              email_activity_id: null,
+              failure_reason: null,
+            })),
+          };
+          return Response.json(approvalReceipt);
+        }
+        return Response.json(card);
+      }
+      if (path === "/api/engine/doc/turns") {
+        assert.equal(body.conversation_id, id);
+        assert.equal(body.question, "Change only the subject.");
+        assert.deepEqual(body.context, {
+          ...emailSkill,
+          email_revision: { draft_id: card.id, version: card.version, fields: ["subject"] },
+        });
+        assert.equal(card.approved, false);
+        card = { ...card, subject: "Revised subject", version: card.version + 1 };
+        revision = {
+          ...answeredTurn,
+          id: continuedChatId,
+          position: 2,
+          question: body.question,
+          idempotency_key,
+          context: body.context,
+          answer: {
+            kind: "answer",
+            text: "I revised the subject.",
+            sources: [],
+            proposal: { kind: "new_email_revision", subject: card.subject },
+          },
+        };
+        return Response.json(
+          { conversation_id: id, turn: { ...revision, state: "queued", answer: null } },
+          { status: 202 },
+        );
+      }
+      assert.equal(path, emailRetryPath);
+      assert.equal(body.previous_attempt_id, emailAttemptIds[2]);
+      assert.match(body.attempt_id, /^[a-f0-9-]{36}$/);
+      assert.notEqual(body.attempt_id, body.previous_attempt_id);
+      const command = { idempotency_key, version, ...body };
+      requests.retries.push(command);
+      const last = card.copies.at(-1);
+      assert.ok(last);
+      if (last.outcome === "failed") {
+        assert.equal(version, last.version);
+        successors++;
+        card = {
+          ...card,
+          copies: card.copies.map((copy) =>
+            copy === last
+              ? {
+                  ...copy,
+                  version: version + 1,
+                  attempt_id: body.attempt_id,
+                  outcome: "pending",
+                  retry_eligible: false,
+                }
+              : copy,
+          ),
+        };
+      } else {
+        assert.deepEqual(command, requests.retries.at(-2));
+      }
+      return Response.json({
+        draft_id: last.draft_id,
+        version: version + 1,
+        attempt_id: body.attempt_id,
+        status: "approved",
+        sha256: "a".repeat(64),
+        manifest_sha256: "b".repeat(64),
+      });
+    },
+    undefined,
+    { viewport: { width, height }, hasTouch: width === 390 },
+  );
+  await page.addInitScript((value) => {
+    localStorage.setItem(
+      "doctorcre.visual-preferences",
+      JSON.stringify({ theme: value, walkthroughSeen: { joe: true } }),
+    );
+  }, theme);
+  await pausedClock(page, new Date("2026-01-02T00:00:00Z"));
+  page.setDefaultTimeout(5000);
+  for (const path of [`${emailDraftPath}/approval`, emailRetryPath]) {
+    let loseResponse = true;
+    await page.route(`**${path}`, async (route) => {
+      if (loseResponse && route.request().method() === "POST") {
+        loseResponse = false;
+        if (dropBeforeCommit && path.endsWith(`/${dropBeforeCommit}`)) {
+          const command: unknown = route.request().postDataJSON();
+          (dropBeforeCommit === "approval" ? requests.approvals : requests.retries).push(command);
+        } else {
+          assert.ok((await route.fetch()).ok());
+        }
+        await route.abort();
+      } else {
+        await route.continue();
+      }
+    });
+  }
+  await page.goto(`${origin}/doc-chats?id=${id}&mode=live`);
+  return {
+    page,
+    requests,
+    concurrentEdit() {
+      card = { ...card, subject: "Subject saved in another tab", version: card.version + 1 };
+    },
+    counts: () => ({ submissions, successors }),
+  };
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc email edits, revises and sends exact copies at ${width}×${height} in ${theme}`, async (t) => {
+      const { page, requests, concurrentEdit, counts } = await docEmailFixture(t, width, height, theme);
+      const card = page.getByRole("region", { name: "Email draft" });
+      const to = card.getByLabel("To", { exact: true });
+      const subject = card.getByLabel("Subject", { exact: true });
+      const body = card.getByLabel("Body", { exact: true });
+      const approve = card.getByRole("button", { name: "Approve and send" });
+      const revise = card.getByRole("button", { name: "Ask Doc to revise" });
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(to).toHaveValue("initial@example.test", { timeout: 3500 });
+      await expect(card.getByRole("link", { name: "Example Deal" })).toHaveAttribute("href", `/deals?deal=${otherId}`);
+      await to.fill(approvedRecipients.join(", "));
+      await subject.fill("Partner subject");
+      await body.fill("Partner body\n\nPlease keep this exact text.");
+      concurrentEdit();
+      await revise.click();
+      await expect(card.getByRole("alert")).toContainText("draft changed");
+      await expect(subject).toHaveValue("Partner subject");
+      await expect(body).toHaveValue("Partner body\n\nPlease keep this exact text.");
+      await expect(approve).toBeDisabled();
+      assert.deepEqual(counts(), { submissions: 0, successors: 0 });
+      await card.getByRole("button", { name: "Load latest draft" }).click();
+      await expect(subject).toHaveValue("Partner subject");
+      await revise.click();
+      const composer = page.getByLabel("Question for Doc");
+      await expect(composer).toBeFocused();
+      await page.getByRole("checkbox", { name: "Subject" }).check();
+      await composer.fill("Change only the subject.");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await expect(page.getByText(/^Doc is working · /)).toBeVisible();
+      await page.clock.runFor(5000);
+      await expect(subject).toHaveValue("Revised subject");
+      await expect(to).toHaveValue(approvedRecipients.join(", "));
+      await expect(body).toHaveValue("Partner body\n\nPlease keep this exact text.");
+      assert.deepEqual(counts(), { submissions: 0, successors: 0 });
+      assert.equal(requests.edits.length, 2);
+      assert.deepEqual(requests.approvals, []);
+
+      if (width === 390) {
+        for (const control of [to, subject, body, approve, revise]) {
+          assert.ok(((await control.boundingBox())?.height ?? 0) >= 44);
+        }
+      }
+      await approve.click();
+      await expect(card.getByRole("alert")).toContainText("couldn’t confirm");
+      await card.getByRole("button", { name: "Check approval" }).click();
+      const confirmed = card.getByRole("listitem").filter({ hasText: approvedRecipients[0] });
+      const pending = card.getByRole("listitem").filter({ hasText: approvedRecipients[1] });
+      const failed = card.getByRole("listitem").filter({ hasText: approvedRecipients[2] });
+      await expect(confirmed.getByRole("link", { name: "Confirmed sent" })).toHaveAttribute(
+        "href",
+        `/deals?deal=${otherId}&tab=activity&email=${filedEmailId}`,
+      );
+      await expect(pending.getByText("Pending", { exact: true })).toBeVisible();
+      await expect(failed.getByText("Failed", { exact: true })).toBeVisible();
+      await expect(failed.getByText("Outlook was unavailable before submitting.")).toBeVisible();
+      for (const [row, color] of [
+        [confirmed, "--status-ok-ink"],
+        [pending, "--accent-ink"],
+        [failed, "--status-danger-ink"],
+      ] as const) {
+        const mark = row.locator("svg");
+        await expect(mark).toBeVisible();
+        assert.equal(
+          await mark.evaluate((el, token) => {
+            const sample = document.createElement("span");
+            sample.style.color = `var(${token})`;
+            el.parentElement?.append(sample);
+            const matches = getComputedStyle(el).color === getComputedStyle(sample).color;
+            sample.remove();
+            return matches;
+          }, color),
+          true,
+        );
+      }
+      await expect(confirmed.getByRole("button", { name: "Retry" })).toHaveCount(0);
+      await expect(pending.getByRole("button", { name: "Retry" })).toHaveCount(0);
+      const retry = failed.getByRole("button", { name: "Retry", exact: true });
+      if (width === 390) assert.ok(((await retry.boundingBox())?.height ?? 0) >= 44);
+      assert.deepEqual(counts(), { submissions: 3, successors: 0 });
+      assert.deepEqual(requests.approvals[0], requests.approvals[1]);
+      assert.partialDeepStrictEqual(requests.approvals[0], {
+        version: 4,
+        recipients: approvedRecipients,
+        subject: "Revised subject",
+        body: "Partner body\n\nPlease keep this exact text.",
+      });
+      await retry.click();
+      await expect(card.getByRole("alert")).toContainText("couldn’t confirm");
+      await failed.getByRole("button", { name: "Check retry" }).click();
+      await expect(failed.getByText("Pending", { exact: true })).toBeVisible();
+      await expect(failed.getByRole("button")).toHaveCount(0);
+      await expect(confirmed.getByRole("link", { name: "Confirmed sent" })).toHaveAttribute(
+        "href",
+        `/deals?deal=${otherId}&tab=activity&email=${filedEmailId}`,
+      );
+      await expect(pending.getByText("Pending", { exact: true })).toBeVisible();
+      assert.deepEqual(counts(), { submissions: 3, successors: 1 });
+      assert.deepEqual(requests.retries[0], requests.retries[1]);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      assert.equal(await card.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true);
+    });
+  }
+}
+
+test("Doc email reload restores and replays an unconfirmed approval with the partner's edits", async (t) => {
+  const { page, requests, counts } = await docEmailFixture(t, 1440, 900, "light", "approval");
+  const card = page.getByRole("region", { name: "Email draft" });
+  const to = card.getByLabel("To", { exact: true });
+  const subject = card.getByLabel("Subject", { exact: true });
+  const body = card.getByLabel("Body", { exact: true });
+  await to.fill(approvedRecipients.join(", "));
+  await subject.fill("Partner subject");
+  await body.fill("Partner body\n\nPlease keep this exact text.");
+  await card.getByRole("button", { name: "Approve and send" }).click();
+  await expect(card.getByRole("alert")).toContainText("couldn’t confirm");
+  assert.deepEqual(counts(), { submissions: 0, successors: 0 });
+
+  await page.reload();
+  await expect(to).toHaveValue(approvedRecipients.join(", "));
+  await expect(subject).toHaveValue("Partner subject");
+  await expect(body).toHaveValue("Partner body\n\nPlease keep this exact text.");
+  await card.getByRole("button", { name: "Check approval" }).click();
+  await expect(card.getByRole("link", { name: "Confirmed sent" })).toBeVisible();
+  assert.equal(requests.approvals.length, 2);
+  assert.deepEqual(requests.approvals[1], requests.approvals[0]);
+  assert.partialDeepStrictEqual(requests.approvals[1], {
+    version: 1,
+    recipients: approvedRecipients,
+    subject: "Partner subject",
+    body: "Partner body\n\nPlease keep this exact text.",
+  });
+  assert.deepEqual(counts(), { submissions: 3, successors: 0 });
+});
+
+test("Doc email clears a recovered approval after the engine refuses its revision", async (t) => {
+  const { page, requests, concurrentEdit } = await docEmailFixture(t, 1440, 900, "light", "approval");
+  const card = page.getByRole("region", { name: "Email draft" });
+  const subject = card.getByLabel("Subject", { exact: true });
+  await subject.fill("Partner subject");
+  await card.getByRole("button", { name: "Approve and send" }).click();
+  await expect(card.getByRole("alert")).toContainText("couldn’t confirm");
+  concurrentEdit();
+
+  await page.reload();
+  await card.getByRole("button", { name: "Check approval" }).click();
+  await expect(card.getByRole("alert")).toContainText("draft changed");
+  await expect(subject).toHaveValue("Partner subject");
+  assert.deepEqual(requests.approvals[1], requests.approvals[0]);
+
+  await page.reload();
+  await expect(subject).toHaveValue("Subject saved in another tab");
+  await expect(card.getByRole("button", { name: "Approve and send" })).toBeEnabled();
+  await expect(card.getByRole("button", { name: "Check approval" })).toHaveCount(0);
+});
+
+test("Doc email reload replays the exact unconfirmed per-copy retry", async (t) => {
+  const { page, requests, counts } = await docEmailFixture(t, 1440, 900, "light", "retry");
+  const card = page.getByRole("region", { name: "Email draft" });
+  const failed = card.getByRole("listitem").filter({ hasText: approvedRecipients[2] });
+  await failed.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(card.getByRole("alert")).toContainText("couldn’t confirm");
+  assert.deepEqual(counts(), { submissions: 0, successors: 0 });
+
+  await page.reload();
+  await failed.getByRole("button", { name: /^(Check retry|Retry)$/ }).click();
+  await expect(failed.getByText("Pending", { exact: true })).toBeVisible();
+  assert.equal(requests.retries.length, 2);
+  assert.deepEqual(requests.retries[1], requests.retries[0]);
+  assert.deepEqual(counts(), { submissions: 0, successors: 1 });
+});
+
+test("A read-only shared Doc copy has no private email draft or send controls", async (t) => {
+  const requestedDrafts: string[] = [];
+  const sharedTurn = { ...shareTurn, email_draft: { ...newEmailCard(), approved: true, copies: emailCopies(2) } };
+  const { page, origin } = await docChatFixture(
+    t,
+    (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname.startsWith(emailDraftPath) || pathname === emailRetryPath) requestedDrafts.push(pathname);
+      if (pathname === "/api/engine/doc/conversations") return Response.json({ conversations: [], next_before: null });
+      if (pathname === "/api/engine/doc/shares") return Response.json({ shares: [{ share_id: shareId, created_at }] });
+      if (pathname === sharedPath) return projectedCopy(currentShareToken, [sharedTurn]);
+      return Response.json({}, { status: 404 });
+    },
+    () => "dell",
+  );
+  await page.goto(`${origin}/doc-chats?mode=live&share=${shareId}`);
+  const copy = page.getByRole("region", { name: "Shared conversation" });
+  await expect(copy).toBeVisible();
+  await expect(copy.getByText("Example email", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Email draft" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Approve and send|Ask Doc to revise|Retry/ })).toHaveCount(0);
+  await expect(page.getByText(approvedRecipients[0], { exact: true })).toHaveCount(0);
+  assert.deepEqual(requestedDrafts, []);
+  await expect(page.getByRole("button", { name: "Attach files" })).toHaveCount(0);
+});
+
+test("Doc action links open the exact turn, waiting question, or child job", async (t) => {
+  const waiting = {
+    ...queuedTurn,
+    id: "00000000-0000-4000-8000-000000000081",
+    position: 3,
+    state: "waiting",
+    question: "Check the example tour",
+  };
+  const childQuestion = { id: "00000000-0000-4000-8000-000000000082", text: "Which example market?" };
+  const child = {
+    id: "00000000-0000-4000-8000-000000000083",
+    conversation_id: id,
+    parent_turn_id: answered.id,
+    lead_id: "00000000-0000-4000-8000-000000000084",
+    queue_position: 2,
+    prompt: "Review the example lead",
+    state: "needs_answer",
+    retry_of: null,
+    question: childQuestion,
+    result: null,
+  };
+  const otherChild = {
+    ...child,
+    id: "00000000-0000-4000-8000-000000000086",
+    queue_position: 1,
+    state: "ready",
+    question: null,
+    result: { text: "The other lead is ready.", href: "/leads" },
+  };
+  const latestAnswer = {
+    ...answered,
+    id: "00000000-0000-4000-8000-000000000085",
+    position: 2,
+    question: "Summarize the example tours",
+    answer: { ...answered.answer, text: "Example tour details. ".repeat(200) },
+  };
+  const { page, origin } = await docChatFixture(
+    t,
+    (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/engine/doc/conversations")
+        return Response.json({ conversations: [conversation], next_before: null });
+      if (path === detailPath)
+        return Response.json({
+          conversation,
+          turns: [answered, latestAnswer, waiting],
+          child_jobs: [otherChild, child],
+        });
+      if (path === "/api/engine/doc/link") return Response.json({ status: "mac_off" });
+      if (path === "/api/engine/doc/shares") return Response.json({ shares: [] });
+      return new Response(null, { status: 404 });
+    },
+    undefined,
+    { viewport: { width: 1440, height: 900 } },
+  );
+  const chat = `${origin}/doc-chats?mode=live&chat=${id}`;
+  const link = `${chat}&turn=${answered.id}`;
+  const conversationRegion = page.getByRole("region", { name: "Conversation" });
+
+  await t.test("an earlier turn scrolls into view", async () => {
+    const turn = conversationRegion.getByText(answered.question, { exact: true });
+    await page.goto(chat);
+    await expect(turn).toBeAttached();
+    await expect(turn).not.toBeInViewport();
+    await page.goto(link);
+    await expect(turn).toBeInViewport({ timeout: 2000 });
+  });
+
+  await t.test("a waiting question takes focus over the parent turn", async () => {
+    await page.goto(`${link}&question=${waiting.id}`);
+    const question = conversationRegion.getByRole("listitem").filter({ hasText: waiting.question });
+    await expect(question).toBeFocused({ timeout: 2000 });
+  });
+
+  await t.test("the child job opens and its answer input takes focus on open and reload", async () => {
+    await page.goto(`${link}&child_job=${child.id}&question=${childQuestion.id}`);
+    const job = page.getByRole("region", { name: "Job #2" });
+    const answer = job.getByRole("textbox", { name: "Answer for Doc" });
+    await expect(job.getByText(childQuestion.text)).toBeVisible({ timeout: 2000 });
+    await expect(answer).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await expect(answer).toBeFocused();
+    await expect(answer).toBeInViewport();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole("link", { name: "New chat" }).click();
+    await expect(page).toHaveURL(`${origin}/doc-chats?mode=live`);
+  });
+});
+
+test("Lead jobs share one Doc chat with independent answers, retry, and cancel", async (t) => {
+  const guid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const leads = Array.from({ length: 5 }, (_, i) => ({
+    ref: { kind: "lead", id: guid(20 + i) },
+    label: i < 2 ? "Example Dental" : `Example Lead ${i + 1}`,
+    city: i === 0 ? "Example North" : "Example South",
+  }));
+  const enqueue = `${detailPath}/turns/${answeredTurn.id}/child-jobs`;
+  const child = (job: string) => `/api/engine/doc/child-jobs/${job}`;
+  const states = ["needs_answer", "ready", "working", "working", "queued"];
+  const answer = { id: guid(40), text: "Which example market?" };
+  const makeJob = ({ ref }: (typeof leads)[number], i: number, retry_of: string | null = null) => ({
+    id: guid(30 + i),
+    conversation_id: id,
+    parent_turn_id: answeredTurn.id,
+    lead_id: ref.id,
+    queue_position: i + 1,
+    prompt: "Review this lead",
+    state: states[i],
+    retry_of,
+    question: i === 0 ? answer : null,
+    result: i === 1 ? { text: "The southern example result.", href: child(guid(31)) } : null,
+  });
+  const jobs = leads.map((lead, i) => makeJob(lead, i));
+  let enqueued = false;
+  let ordinary = false;
+  let retryLost = true;
+  const retries: unknown[] = [];
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path === "/api/engine/doc/conversations")
+      return Response.json({ conversations: [conversation], next_before: null });
+    if (path === "/api/engine/doc/shares") return Response.json({ shares: [] });
+    if (path === "/api/engine/home/today")
+      return Response.json({
+        ok: true,
+        schema_version: "home-today.v1",
+        today: "2026-01-01",
+        viewer: "joe",
+        meetings: { state: "empty", items: [] },
+      });
+    if (path === detailPath)
+      return Response.json({
+        conversation,
+        child_jobs: enqueued ? jobs : [],
+        turns: ordinary
+          ? [answered, { ...queuedTurn, id: guid(45), position: 2, question: "Check ordinary chat" }]
+          : [answered],
+      });
+    if (path === "/api/engine/doc/link") return Response.json({ status: "mac_off" });
+    if (path === "/api/engine/doc/records") return Response.json({ records: leads });
+    if (path === "/api/engine/doc/turns") {
+      assert.equal((await request.json()).question, "Check ordinary chat");
+      ordinary = true;
+      return Response.json(
+        {
+          conversation_id: id,
+          turn: { ...queuedTurn, id: guid(45), position: 2, question: "Check ordinary chat" },
+        },
+        { status: 202 },
+      );
+    }
+    if (path === enqueue) {
+      const batch = (await request.json()).jobs;
+      assert.deepEqual(
+        batch.map(({ lead_id, prompt }: { lead_id: string; prompt: string }) => ({ lead_id, prompt })),
+        leads.map(({ ref }) => ({ lead_id: ref.id, prompt: "Review this lead" })),
+      );
+      assert.equal(new Set(batch.map(({ idempotency_key }: { idempotency_key: string }) => idempotency_key)).size, 5);
+      enqueued = true;
+      return Response.json({ child_jobs: jobs }, { status: 202 });
+    }
+    const [jobId, action] = path.split("/").slice(5);
+    const job = jobs.find(({ id }) => id === jobId);
+    if (job && !action) return Response.json(job);
+    if (job && action === "answer") {
+      assert.equal(job.id, guid(30));
+      assert.deepEqual(await request.json(), { question_id: answer.id, answer: "North" });
+      job.state = "queued";
+      job.question = null;
+      return Response.json(job, { status: 202 });
+    }
+    if (job && action === "retry") {
+      assert.equal(job.id, guid(32));
+      retries.push(await request.json());
+      if (retryLost) {
+        retryLost = false;
+        jobs.push({ ...job, id: guid(35), state: "queued", queue_position: 6, retry_of: job.id });
+        return new Response(null, { status: 503 });
+      }
+      return Response.json(jobs.at(-1), { status: 202 });
+    }
+    if (job && action === "cancel") {
+      assert.equal(job.id, guid(34));
+      assert.deepEqual(await request.json(), {});
+      job.state = "cancelled";
+      return Response.json(job);
+    }
+    return Response.json({}, { status: 404 });
+  });
+  const errors: string[] = [];
+  await page.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("response", (response) => {
+    if (response.status() === 404) errors.push(response.url());
+  });
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    if (message.location().url === `${origin}${child(guid(32))}/retry` && message.text().includes("503")) return;
+    errors.push(message.text());
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "doctorcre.visual-preferences",
+      JSON.stringify({
+        theme: new URLSearchParams(location.search).get("fixtureTheme") ?? "light",
+        walkthroughSeen: { joe: true },
+      }),
+    );
+  });
+  page.setDefaultTimeout(4000);
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  await page.getByRole("button", { name: "Add lead jobs" }).click();
+  const queue = page.getByRole("complementary", { name: "Lead jobs" });
+  await queue.getByLabel("Instructions for each lead").fill("Review this lead");
+  for (const [i, { label, city }] of leads.entries()) {
+    await queue.getByRole("button", { name: "Pick a lead" }).click();
+    await page.getByRole("searchbox", { name: "Find a lead" }).fill("Example");
+    const button = page
+      .getByRole("list", { name: "Matching records" })
+      .getByRole("button", { name: new RegExp(`${label}.*${city}`) });
+    await button.click();
+    if (i === 4) await expect(queue.getByRole("button", { name: "Pick a lead" })).toBeDisabled();
+  }
+  await queue.getByRole("button", { name: "Queue lead jobs" }).click();
+  const rows = queue.getByRole("list", { name: "Job queue" }).getByRole("listitem");
+  await expect(rows).toHaveCount(5);
+  for (const [index, status] of ["Needs answer", "Ready", "Working", "Working", "Queued"].entries()) {
+    await expect(rows.nth(index)).toContainText(`#${index + 1}`);
+    await expect(rows.nth(index)).toContainText(status);
+    await expect(rows.nth(index).getByRole("link", { name: "Open lead" })).toHaveAttribute(
+      "href",
+      `/leads?lead=${leads[index]?.ref.id}`,
+    );
+  }
+  await rows.nth(1).getByRole("button", { name: "View result" }).click();
+  await expect(queue.getByText("The southern example result.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Conversation" }).getByText(answeredTurn.answer.text)).toBeVisible();
+  await rows.nth(0).getByRole("button", { name: "Open question" }).click();
+  await expect(queue.getByText(answer.text)).toBeVisible();
+  await queue.getByRole("textbox", { name: "Answer for Doc" }).fill("North");
+  await queue.getByRole("button", { name: "Send answer" }).click();
+  await expect(rows.nth(0)).toContainText("Queued");
+
+  const expiring = jobs[2];
+  assert.ok(expiring);
+  expiring.state = "failed";
+  await expect(rows.nth(2)).toContainText("Failed", { timeout: 8000 });
+
+  const composer = page.getByRole("textbox", { name: "Question for Doc" });
+  await composer.fill("Check ordinary chat");
+  await composer.press("Meta+Enter");
+  await expect(composer).toHaveValue("");
+  await expect(composer).toBeFocused();
+  await expect(page.getByText("Check ordinary chat", { exact: true })).toBeVisible();
+  await rows.nth(2).getByRole("button", { name: "Retry" }).click();
+  await expect(queue.getByRole("alert")).toContainText("Try again");
+  await rows.nth(2).getByRole("button", { name: "Retry" }).click();
+  await expect(rows).toHaveCount(6);
+  assert.equal(retries.length, 2);
+  assert.deepEqual(retries[0], retries[1]);
+  await rows.nth(4).getByRole("button", { name: "Cancel" }).click();
+  await expect(rows.nth(4)).toContainText("Cancelled");
+  await expect(rows.nth(3)).toContainText("Working");
+  await expect(page.getByText("Check ordinary chat", { exact: true })).toBeVisible();
+  assert.equal(ordinary, true);
+
+  for (const width of [1440, 1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const theme of ["light", "dark"]) {
+      await page.goto(`${origin}/doc-chats?mode=live&job=${guid(31)}&fixtureTheme=${theme}`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(queue.getByText("The southern example result.")).toBeVisible();
+      await expect(
+        page.getByRole("region", { name: "Conversation" }).getByText(answeredTurn.answer.text),
+      ).toBeVisible();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.ok(await queue.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+      if (width === 390) {
+        const actions = await queue.locator("button:visible, a:visible").all();
+        for (const action of actions) {
+          const box = await action.boundingBox();
+          assert.ok(box && box.height >= 44 && box.width >= 44, (await action.textContent()) ?? "lead job action");
+        }
+      }
+    }
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("Cmd+Enter sends and focuses an empty Doc composer", async (t) => {
+  const { page, origin } = await questionDraftFixture(t);
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  const composer = page.getByRole("textbox", { name: "Question for Doc" });
+  await composer.fill("A shortcut question");
+  await composer.press("Meta+Enter");
+  await expect(composer).toHaveValue("", { timeout: 2000 });
+  await expect(composer).toBeFocused();
+  await expect(page.getByText("A shortcut question", { exact: true })).toBeVisible();
+});
+
 const areaSource = { label: "Example suite record", href: `/deals?deal=${id}` };
 const tourSource = { label: "Example tour record", href: "/calendar?event=fixture-tour" };
 const areaTable = {
@@ -3399,7 +7224,9 @@ for (const viewport of [
       assert.match(navigation?.headers()["content-security-policy"] ?? "", /style-src 'self'(?: |;|$)/);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await page.getByLabel("Question for Doc").fill(question);
-      await page.getByRole("button", { name: "Send", exact: true }).click();
+      const send = page.getByRole("button", { name: "Send", exact: true });
+      if (hasTouch) await send.tap();
+      else await send.click();
       await verifyCharts(false);
 
       await page.goto(`${origin}/doc-chats?mode=live`);
@@ -3448,4 +7275,178 @@ for (const viewport of [
       await expect(page).toHaveURL(`${origin}${tourSource.href}`);
     });
   }
+}
+
+for (const kind of ["website_preview", "website_publish", "loi_comparison"] as const) {
+  test(`Doc skill result opens and confirms the exact ${kind} artifact`, async (t) => {
+    const deal_id = "00000000-0000-4000-8000-000000000071";
+    const document_id = "00000000-0000-4000-8000-000000000072";
+    const html =
+      '<!doctype html><style>h1{color:rgb(18,52,86)}</style><h1>Example private website</h1><img src="/preview-external-image">';
+    const sha256 = createHash("sha256")
+      .update(kind === "loi_comparison" ? "Example workbook" : html)
+      .digest("hex");
+    const preview_href = `/api/engine/doc/turns/${answeredTurn.id}/skill-artifact/${sha256}`;
+    const open_href = `/api/engine/deals/${deal_id}/client-website/open`;
+    const href = `/api/engine/documents/${document_id}`;
+    const slug = "example-dental";
+    const password = "fixture-preview-password";
+    const name = "Example LOI comparison.xlsx";
+    const artifact = {
+      kind,
+      deal_id,
+      sha256,
+      preview_href,
+      ...(kind === "website_publish" && { slug }),
+      ...(kind === "loi_comparison" && { name, document_kind: "loi_comparison" }),
+    };
+    const result =
+      kind === "website_publish"
+        ? { kind, deal_id, client_portal_url: `https://example.com/${slug}`, open_href }
+        : { kind, deal_id, document_id, href };
+    let saved = false;
+    let viewed = false;
+    let opened = false;
+    const failedPreviews =
+      kind === "website_publish"
+        ? [
+            new Response(html, { status: 500, headers: { "content-type": "text/html" } }),
+            new Response("<h1>Preview unavailable</h1>", { headers: { "content-type": "text/html" } }),
+            new Response(html, { headers: { "content-type": "text/plain" } }),
+          ]
+        : [];
+    const grantUrl = `https://example.com/${slug}/?grant=${document_id}`;
+    const { page, origin } = await docChatFixture(t, async (request) => {
+      switch (new URL(request.url).pathname) {
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath:
+          return Response.json({
+            conversation,
+            turns: [
+              {
+                ...answeredTurn,
+                idempotency_key: document_id,
+                answer: {
+                  ...answeredTurn.answer,
+                  proposal: kind === "website_preview" ? null : artifact,
+                  ...(kind === "website_preview" && { artifact }),
+                },
+                confirmation: saved ? result : null,
+              },
+            ],
+          });
+        case preview_href: {
+          const failure = failedPreviews.shift();
+          if (failure) return failure;
+          viewed = true;
+          return kind === "loi_comparison"
+            ? new Response("Example workbook", {
+                headers: { "content-disposition": `attachment; filename="${name}"` },
+              })
+            : new Response(html, {
+                headers: {
+                  "content-type": "text/html",
+                  "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+                },
+              });
+        }
+        case href:
+          return new Response("Filed example workbook", {
+            headers: { "content-disposition": `attachment; filename="${name}"` },
+          });
+        case confirmationPath: {
+          assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+          assert.equal(request.method, "POST");
+          assert.ok(viewed);
+          const command = await request.json();
+          assert.match(command.idempotency_key, /^[\da-f-]{36}$/);
+          assert.deepEqual(command.edits, {
+            kind,
+            deal_id,
+            sha256,
+            ...(kind === "website_publish" && { slug, password }),
+          });
+          saved = true;
+          return Response.json({ result });
+        }
+        default:
+          return Response.json({}, { status: 404 });
+      }
+    });
+    await page.route(`${origin}${open_href}`, (route) => {
+      assert.equal(route.request().method(), "POST");
+      assert.equal(route.request().headers()["x-carr-csrf"], "joe-test");
+      opened = true;
+      return route.fulfill({
+        json: { url: grantUrl },
+        headers: { "x-doctorcre-client-website-origin": "https://example.com" },
+      });
+    });
+    await page.context().route(grantUrl, (route) => route.fulfill({ body: "Published example website" }));
+    let fetchedExternalImage = false;
+    await page.route(`${origin}/preview-external-image`, (route) => {
+      fetchedExternalImage = true;
+      return route.fulfill({ status: 204 });
+    });
+    await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+    const workbook = kind === "loi_comparison";
+    const approve = page.getByRole("button", { name: workbook ? "File comparison" : "Publish", exact: true });
+    if (workbook) {
+      await expect(approve).toBeDisabled();
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        page.getByRole("button", { name: "Open comparison workbook" }).click(),
+      ]);
+      assert.equal(download.suggestedFilename(), name);
+    } else {
+      if (kind === "website_publish") {
+        await page.getByLabel("Website password").fill(password);
+        await expect(approve).toBeDisabled();
+      }
+      await page.getByRole("button", { name: "Open website preview" }).click({ timeout: 5000 });
+      if (kind === "website_publish") {
+        const retry = page.getByRole("button", { name: "Retry", exact: true });
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await expect(page.getByRole("alert").filter({ hasText: "Could not open the website preview" })).toBeVisible();
+          await expect(retry).toBeVisible();
+          await expect(approve).toBeDisabled();
+          await expect(page.getByTitle("Private website preview")).toHaveCount(0);
+          const response = page.waitForResponse((response) => new URL(response.url()).pathname === preview_href);
+          await retry.click();
+          await response;
+        }
+      }
+      await expect(page.getByTitle("Private website preview")).toHaveAttribute("sandbox", "");
+      const heading = page.frameLocator('iframe[title="Private website preview"]').getByRole("heading", {
+        name: "Example private website",
+      });
+      await expect(heading).toBeVisible();
+      await expect(heading).toHaveCSS("color", "rgb(18, 52, 86)");
+      assert.equal(fetchedExternalImage, false);
+      if (kind === "website_preview") {
+        await expect(approve).toHaveCount(0);
+        return;
+      }
+      await expect(approve).toBeEnabled();
+    }
+    if (workbook) {
+      const [filed] = await Promise.all([page.waitForEvent("download"), approve.click()]);
+      assert.equal(filed.suggestedFilename(), name);
+      const receipt = page.getByRole("link", { name: "Open filed comparison" });
+      await expect(receipt).toHaveAttribute("href", href);
+      await page.reload();
+      await expect(receipt).toHaveAttribute("href", href);
+    } else {
+      await approve.click();
+      const receipt = page.getByRole("button", { name: "Open published website" });
+      await expect(receipt).toBeVisible();
+      await page.reload();
+      const [popup] = await Promise.all([page.waitForEvent("popup"), receipt.click()]);
+      await popup.getByText("Published example website").waitFor();
+      await popup.close();
+      assert.equal(opened, true);
+    }
+    await expect(approve).toHaveCount(0);
+  });
 }

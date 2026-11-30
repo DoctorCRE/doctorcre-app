@@ -55,6 +55,29 @@ function environment({ carr, assets } = {}) {
   };
 }
 
+test("vendor email threads follow the Clients and Vendors engine switch", async () => {
+  const path = "/api/engine/vendors/00000000-0000-4000-8000-000000000001/emails/00000000-0000-4000-8000-000000000099";
+  const cookie = "__Host-dealroom_session=opaque";
+  const forwarded = [];
+  const env = {
+    ...environment(),
+    ENGINE: { fetch: async (value) => {
+      forwarded.push(value);
+      return Response.json({ thread: [] });
+    } },
+    ENGINE_ROUTING: { get: async () => null },
+  };
+  assert.equal((await handleDoctorcreRequest(request(path), env)).status, 404);
+  assert.equal(forwarded.length, 0);
+  env.ENGINE_ROUTING.get = async (key) => key === "clients-vendors-from-engine" ? "on" : null;
+  const response = await handleDoctorcreRequest(request(path, { headers: { cookie } }), env);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { thread: [] });
+  assert.equal(forwarded.length, 1);
+  assert.equal(new URL(forwarded[0].url).pathname, path);
+  assert.equal(forwarded[0].headers.get("cookie"), cookie);
+});
+
 test("protected documents use CARR as the auth gate and serve DoctorCRE-owned assets", async () => {
   let forwarded;
   const env = environment({ carr: { fetch: async (value) => {
@@ -286,6 +309,45 @@ test('every response names the deployed version for open tabs, and none without 
   assert.equal((await handleDoctorcreRequest(request('/js/routes.js'), local)).headers.get('server-timing'), null);
 });
 
+test("document uploads follow the selected record and save switches", async () => {
+  const hash = "a".repeat(64);
+  const id = "00000000-0000-4000-8000-000000000051";
+  for (const kind of ["deal", "lead"]) {
+    const board = `${kind}s-from-engine`;
+    const otherBoard = kind === "lead" ? "deals-from-engine" : "leads-from-engine";
+    const files = `/api/engine/files/${hash}`;
+    const documents = `/api/engine/${kind}s/${id}/documents`;
+    for (const [switches, expected] of [
+      [[board, "deals-saves-from-engine"], 201],
+      [[otherBoard, "deals-saves-from-engine"], 404],
+      [[board], 404],
+    ]) {
+      const forwarded = [];
+      const env = {
+        ...environment(),
+        ENGINE_ROUTING: { get: async key => switches.includes(key) ? "on" : null },
+        ENGINE: { fetch: async value => {
+          const url = new URL(value.url);
+          forwarded.push([value.method, url.pathname, url.search, await value.text()]);
+          return new Response(null, { status: 201 });
+        } },
+      };
+      const put = await handleDoctorcreRequest(request(files + (kind === "lead" ? "?record=lead" : ""), {
+        method: "PUT", body: "example bytes",
+      }), env);
+      const post = await handleDoctorcreRequest(request(documents, { method: "POST", body: "{}" }), env);
+      assert.equal(put.status, expected, kind);
+      assert.equal(post.status, expected, kind);
+      assert.deepEqual(forwarded, expected === 201 ? [
+        ["PUT", files, "", "example bytes"],
+        ["POST", documents, "", "{}"],
+      ] : []);
+      const read = await handleDoctorcreRequest(request(`${documents}/${id}/text?extraction_id=${id}`), env);
+      assert.equal(read.status, 201);
+    }
+  }
+});
+
 test("Home forwards the exact retry key and preserves a newer-reply refusal", async () => {
   const [id, idempotency_key, attempt_id, previous_attempt_id, review_activity_id] = Array.from({ length: 5 }, (_, index) =>
     `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`);
@@ -358,6 +420,178 @@ test("Deals List date command follows both Deals switches and forwards the exact
       assert.deepEqual(forwarded, [payload, ended]);
     }
   }
+});
+
+test("Doc share routes require engine partner sign-in and forward session and CSRF", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const copy = `/api/engine/doc/shares/${id}`;
+  const outgoing = `/api/engine/doc/conversations/${id}/shares`;
+  const routes = [
+    ["GET", "/api/engine/doc/shares"], ["GET", copy], ["POST", `${copy}/continue`],
+    ["POST", `${copy}/revoke`], ["GET", outgoing], ["POST", outgoing], ["POST", `${outgoing}/preview`],
+  ];
+  const forwarded = [];
+  const env = {
+    ...environment(), PARTNER_SIGN_IN: "carr",
+    ENGINE: { fetch: async () => new Response("legacy binding") },
+    PARTNER_APP: {
+      async fetch(value) {
+        forwarded.push([value.method, new URL(value.url).pathname, value.headers.get("cookie"),
+          value.headers.get("x-carr-csrf"), await value.text()]);
+        return new Response("engine binding");
+      },
+    },
+  };
+  for (const [method, path] of routes) {
+    assert.equal((await handleDoctorcreRequest(request(path, { method }), env)).status, 404, path);
+  }
+  const cookie = "__Host-doctorcre_session=fixture";
+  env.PARTNER_SIGN_IN = "engine";
+  for (const [method, path] of routes) {
+    const headers = { cookie, "x-carr-csrf": "fixture-csrf" };
+    const body = method === "POST" ? "{}" : undefined;
+    const response = await handleDoctorcreRequest(request(path, { method, headers, body }), env);
+    assert.equal(await response.text(), "engine binding", path);
+    assert.deepEqual(forwarded.at(-1), [method, path, cookie, "fixture-csrf", body ?? ""]);
+  }
+});
+
+test("Doc child routes require engine partner sign-in and preserve the exact request", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const child = `/api/engine/doc/child-jobs/${id}`;
+  const enqueue = `/api/engine/doc/conversations/${id}/turns/${id}/child-jobs`;
+  const requests = [
+    [child, undefined],
+    [enqueue, { jobs: [{ idempotency_key: id, lead_id: id, prompt: "Example" }] }],
+    [`${child}/answer`, { question_id: id, answer: "Example" }],
+    [`${child}/retry`, { idempotency_key: id }],
+    [`${child}/cancel`, {}],
+  ];
+  const forwarded = [];
+  const headers = { cookie: "__Host-doctorcre_session=fixture", "x-carr-csrf": "fixture-csrf" };
+  const env = {
+    ...environment(),
+    PARTNER_APP: { async fetch(value) {
+      forwarded.push([value.method, new URL(value.url).pathname, value.headers.get("cookie"),
+        value.headers.get("x-carr-csrf"), await value.text()]);
+      return Response.json({});
+    } },
+    ENGINE: { fetch: async () => new Response("legacy binding") },
+  };
+  for (const [path, command] of requests) {
+    const method = command ? "POST" : "GET";
+    const body = command ? JSON.stringify(command) : undefined;
+    const call = () => request(path, { method, headers, body });
+    assert.equal((await handleDoctorcreRequest(call(), { ...env, PARTNER_SIGN_IN: "carr" })).status, 404, path);
+    assert.equal((await handleDoctorcreRequest(call(), { ...env, PARTNER_SIGN_IN: "engine" })).status, 200, path);
+    assert.deepEqual(forwarded.at(-1), [method, path, headers.cookie, headers["x-carr-csrf"], body ?? ""]);
+  }
+  assert.equal(forwarded.length, requests.length);
+});
+
+test("Doc question uploads preserve the multipart body and partner write proofs", async () => {
+  const path = "/api/engine/doc/turns";
+  const ask = JSON.stringify({ question: "Read this example", idempotency_key: "00000000-0000-4000-8000-000000000001" });
+  const form = new FormData();
+  form.set("ask", ask);
+  form.append("files", new File(["%PDF-1.7 example"], "Example.pdf", { type: "application/pdf" }));
+  const proofs = {
+    cookie: "__Host-doctorcre_session=fixture",
+    origin: "https://app.doctorcre.com",
+    "sec-fetch-site": "same-origin",
+    "x-carr-csrf": "fixture-csrf",
+    "x-requested-with": "XMLHttpRequest",
+  };
+  const source = request(path, { method: "POST", body: form });
+  const type = source.headers.get("content-type");
+  assert.match(type, /^multipart\/form-data; boundary=/);
+  const bytes = await source.arrayBuffer();
+  const upload = (destination = path, method = "POST", headers = proofs, body = bytes) =>
+    request(destination, { method, headers: { ...headers, "content-type": type }, body });
+
+  let calls = 0;
+  const env = {
+    ...environment(),
+    PARTNER_SIGN_IN: "engine",
+    PARTNER_APP: { async fetch(value) {
+      calls++;
+      if (new URL(value.url).pathname !== path) return Response.json({ error: "not_found" }, { status: 404 });
+      if (value.headers.get("cookie") !== proofs.cookie) return Response.json({ error: "unauthorized" }, { status: 401 });
+      if (value.headers.get("origin") !== proofs.origin) return Response.json({ error: "forbidden" }, { status: 403 });
+      if ((await value.clone().arrayBuffer()).byteLength > 5_065_536)
+        return Response.json({ error: "too_large" }, { status: 413 });
+      for (const [key, proof] of Object.entries(proofs)) assert.equal(value.headers.get(key), proof, key);
+      assert.equal(value.headers.get("content-type"), type);
+      assert.deepEqual(await value.clone().arrayBuffer(), bytes);
+      const forwarded = await value.formData();
+      assert.deepEqual(forwarded.getAll("ask"), [ask]);
+      const [file] = forwarded.getAll("files");
+      assert.equal(file.name, "Example.pdf");
+      assert.equal(await file.text(), "%PDF-1.7 example");
+      return Response.json({}, { status: 202 });
+    } },
+  };
+  assert.equal((await handleDoctorcreRequest(upload(), { ...env, PARTNER_SIGN_IN: "carr" })).status, 404);
+  assert.equal((await handleDoctorcreRequest(upload(path, "PUT"), env)).status, 405);
+  assert.equal(calls, 0);
+  assert.equal((await handleDoctorcreRequest(upload(path, "POST", {}), env)).status, 401);
+  assert.equal((await handleDoctorcreRequest(upload(path, "POST", { ...proofs, origin: "https://example.test" }), env)).status, 403);
+  assert.equal((await handleDoctorcreRequest(upload(`${path}/unknown`), env)).status, 404);
+  assert.equal((await handleDoctorcreRequest(upload(path, "POST", proofs, new Uint8Array(5_065_537)), env)).status, 413);
+  assert.equal((await handleDoctorcreRequest(upload(), env)).status, 202);
+});
+
+test('Doc skill action links only redirect to valid Doc chat destinations', async (t) => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const ref = `al1_${Buffer.from(`ds:${id}`).toString('base64url')}`;
+  const base = `/doc-chats?chat=${id}&turn=${id}`;
+  let answer;
+  const calls = [];
+  const env = {
+    ...environment(), PARTNER_SIGN_IN: 'engine',
+    PARTNER_APP: { fetch: async value => {
+      calls.push(new URL(value.url).pathname);
+      return new URL(value.url).pathname === '/auth/session' ? Response.json({ actor: { slug: 'partner' } }) : answer();
+    } },
+  };
+  const send = suffix => handleDoctorcreRequest(request(`/a/${ref}${suffix}`, { headers: { cookie: '__Host-doctorcre_session=synthetic' } }), env);
+  for (const suffix of ['', `&child_job=${id}`, `&question=${id}`, `&child_job=${id}&question=${id}`]) {
+    answer = () => Response.json({ kind: 'doc_skill', path: base + suffix });
+    const response = await send('?mode=live');
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), `https://${HOST}${base}${suffix}&mode=live`);
+  }
+  assert.ok(calls.includes(`/api/engine/action-links/${ref}`));
+  for (const path of [base + '&extra=1', base + '#fragment', base.replace('/doc-chats', '/other'), base.replace(id, id.toUpperCase()).replace('11111111', 'AAAAAAAA'), base.replace(id, 'bad'), `https://evil.example${base}`, `//evil.example${base}`]) {
+    answer = () => Response.json({ kind: 'doc_skill', path });
+    const response = await send('');
+    assert.equal(response.status, 503, path);
+    assert.equal(response.headers.get('location'), null);
+  }
+  for (const [kind, legacyIdentity, path, destination] of [
+    ['lead', `ld:${id}`, `/leads?lead=${id}`, `/leads?lead=${id}`],
+    ['reply_draft', `rd:${id}:joe:1`, `/api/engine/home/cards/reply_draft:${id}`, `/inbox/card/reply_draft:${id}`],
+  ]) {
+    await t.test(`refuses ${kind} for a Doc skill reference`, async () => {
+      answer = () => Response.json({ kind, path });
+      const mismatched = await send('');
+      const legacyRef = `al1_${Buffer.from(legacyIdentity).toString('base64url')}`;
+      const legacy = await handleDoctorcreRequest(
+        request(`/a/${legacyRef}`, { headers: { cookie: '__Host-doctorcre_session=synthetic' } }),
+        env,
+      );
+      assert.equal(legacy.status, 302, kind);
+      assert.equal(legacy.headers.get('location'), `https://${HOST}${destination}`);
+      assert.equal(mismatched.status, 503, kind);
+      assert.equal(mismatched.headers.get('location'), null);
+    });
+  }
+  answer = () => Response.json({ kind: 'foreign', path: base });
+  assert.equal((await send('')).status, 503);
+  answer = () => new Response(null, { status: 404 });
+  const missing = await send('');
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.get('location'), null);
 });
 
 test("Step item progress follows both Deals switches and preserves the exact command and refusal", async () => {
@@ -541,4 +775,34 @@ test("directory selection follows the existing save gates and preserves the exac
       assert.equal(forwarded.length, 1);
     }
   }
+});
+
+test("Standing job DELETE forwards only the partner route with its version and write proof", async () => {
+  const path = "/api/engine/doc/standing-jobs/00000000-0000-4000-8000-000000000001";
+  const proof = {
+    cookie: "__Host-doctorcre_session=fixture",
+    "x-carr-csrf": "fixture-csrf",
+    "content-type": "application/json",
+    origin: new URL(request(path).url).origin,
+    "sec-fetch-site": "same-origin",
+  };
+  const forwarded = [];
+  const env = {
+    ...environment(), PARTNER_SIGN_IN: "carr",
+    PARTNER_APP: {
+      async fetch(req) {
+        forwarded.push([req.method, new URL(req.url).pathname, await req.json()]);
+        for (const [name, value] of Object.entries(proof)) assert.equal(req.headers.get(name), value);
+        return new Response(null, { status: 204 });
+      },
+    },
+  };
+  const remove = (target) => handleDoctorcreRequest(request(target, {
+    method: "DELETE", headers: proof, body: JSON.stringify({ version: 7 }),
+  }), env);
+  assert.equal((await remove(path)).status, 404);
+  env.PARTNER_SIGN_IN = "engine";
+  assert.equal((await remove(`${path}/run-now`)).status, 405);
+  assert.equal((await remove(path)).status, 204);
+  assert.deepEqual(forwarded, [["DELETE", path, { version: 7 }]]);
 });

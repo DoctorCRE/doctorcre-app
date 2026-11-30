@@ -4,7 +4,8 @@ import { createRoot } from "react-dom/client";
 import { z } from "zod";
 
 import { type DocLink, type DocLinkRequest, docLinkMessage, readDocLinkStatus, requestDocLink } from "./doc-link";
-import { DocPreferenceSettings } from "./doc-preference-settings";
+import { DocActionPreferenceSettings, DocPreferenceSettings } from "./doc-preference-settings";
+import { DocStandingJobSettings } from "./doc-standing-job-settings";
 
 function DocLinkSettings({ request }: { request: DocLinkRequest }) {
   const [status, setStatus] = useState<DocLink | null>(null);
@@ -285,6 +286,8 @@ export function mountDocLinkSettings(element: Element, request: DocLinkRequest) 
   createRoot(element).render(
     <>
       <DocLinkSettings request={request} />
+      <DocStandingJobSettings request={request} />
+      <DocActionPreferenceSettings request={request} />
       <DocPreferenceSettings request={request} />
       <DocGrantSettings request={request} />
     </>,

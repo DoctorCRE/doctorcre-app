@@ -511,8 +511,7 @@ test("an Activity row opens beside the list, an email as its cleaned conversatio
           body: Buffer.from(await reply.arrayBuffer()),
         });
       });
-      await page.goto(`${server.origin}/deals?mode=live&deal=${dealId}`);
-      await page.getByRole("tab", { name: "Activity" }).click();
+      await page.goto(`${server.origin}/deals?mode=live&deal=${dealId}&tab=activity&email=mail-1`);
       const activity = page.getByRole("tabpanel", { name: "Activity" }).locator(".deal-activity");
       const shot = async (name: string) => {
         await page.screenshot({ path: `${shots}/di-C2-${name}-${width}-${theme}.png`, animations: "disabled" });
@@ -520,13 +519,8 @@ test("an Activity row opens beside the list, an email as its cleaned conversatio
           await page.screenshot({ path: `${evidence}/di-C2-${name}-${width}-${theme}.png`, animations: "disabled" });
       };
 
-      const matching = activity.getByRole("button", { name: /Example suite floor plan.*Example Broker/s });
-      const unrelated = activity.getByRole("button", { name: /Example suite floor plan.*Example Neighbor/s });
-      await matching.getByText("Confirmed sent", { exact: true }).waitFor({ timeout: 3000 });
-      assert.equal(await unrelated.getByText("Confirmed sent", { exact: true }).count(), 0);
-      await matching.click();
       const pane = activity.getByRole("region", { name: "Example suite floor plan" });
-      await pane.getByText("Here is the plan.", { exact: true }).waitFor();
+      await pane.getByText("Here is the plan.", { exact: true }).waitFor({ timeout: 5000 });
       assert.deepEqual(await pane.locator(".activity-message .deal-suggestion-from").allTextContents(), [
         "From Rob · Mon, Nov 2, 4:40 PM",
         "From Dell · Tue, Nov 17, 3:00 PM",
@@ -603,6 +597,11 @@ test("an Activity row opens beside the list, an email as its cleaned conversatio
         await activity.getByRole("button", { name: "Back" }).click();
         await activity.getByRole("button", { name: /Example suite floor plan.*Example Broker/s }).waitFor();
       }
+
+      const matching = activity.getByRole("button", { name: /Example suite floor plan.*Example Broker/s });
+      const unrelated = activity.getByRole("button", { name: /Example suite floor plan.*Example Neighbor/s });
+      await matching.getByText("Confirmed sent", { exact: true }).waitFor({ timeout: 3000 });
+      assert.equal(await unrelated.getByText("Confirmed sent", { exact: true }).count(), 0);
 
       for (const [row, name, heading, body] of [
         [/^Tour plans confirmed/, "note", "Tour plans confirmed", ["Dell brings the keys"]],

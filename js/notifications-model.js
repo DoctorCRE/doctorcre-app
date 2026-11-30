@@ -205,6 +205,17 @@ export function parseUpdatesCount(payload) {
   return { unread_count: payload.unread_count };
 }
 
+function isDocUpdateLink(href, kind) {
+  if (!isText(href) || !href.startsWith("/doc-chats?")) return false;
+  const query = href.slice("/doc-chats?".length);
+  const params = new URLSearchParams(query);
+  const allowed = ["chat", "turn", "child_job", "question"];
+  if (params.toString() !== query || !UUID.test(params.get("chat"))) return false;
+  if ([...params].some(([key, value]) => !allowed.includes(key) || !UUID.test(value) || params.getAll(key).length !== 1)) return false;
+  if (params.has("child_job") && !params.has("turn")) return false;
+  return !params.has("question") || (kind === "doc_skill_question" && params.has("child_job"));
+}
+
 export function parseUpdates(payload) {
   if (!isCount(payload?.unread_count) || !Array.isArray(payload.updates)) throw new Error("Invalid update list");
   const updates = new Map();
@@ -212,9 +223,13 @@ export function parseUpdates(payload) {
     const link = deepLinkView(row?.open_url);
     const ask = row?.kind === "partner_ask" ? row.partner_ask : null;
     const readAt = ask ? ask.first_read_at : row?.read_at;
+    const docSkill = row?.kind === "doc_skill_question" || row?.kind === "doc_skill_result";
+    const validLink = ask
+      ? ask.id === row.source_id && ask.destination?.open_url === row.open_url
+      : docSkill ? isDocUpdateLink(row.open_url, row.kind) : link.href?.startsWith("/deals?deal=");
     if (!UUID.test(row?.source_id) || !link.href || !isDate(row.activity_at) ||
         (readAt !== null && !isDate(readAt)) ||
-        (ask ? ask.id !== row.source_id || ask.destination?.open_url !== row.open_url : !link.href.startsWith("/deals?deal="))) {
+        !validLink) {
       throw new Error("Invalid update");
     }
     if (!updates.has(row.source_id)) updates.set(row.source_id, {

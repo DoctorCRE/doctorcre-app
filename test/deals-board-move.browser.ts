@@ -6,14 +6,15 @@ import worker from "../src/worker.js";
 import { chromium } from "./browser-harness.mjs";
 
 const dealId = "00000000-0000-4000-8000-00000000d170";
-async function openBoard(t: TestContext) {
+async function openBoard(t: TestContext, extraDeals: unknown[] = []) {
   const writes: unknown[] = [];
   let actor = "joe";
+  let phase = "negotiation";
   const deal = () => ({
     id: dealId,
     name: "Example Aspen Dental Relocation",
     owner: "dell",
-    phase: writes.length ? "legal" : "negotiation",
+    phase,
     operating_state: "active",
     seen: 7 + writes.length,
     open_actions: [],
@@ -29,13 +30,14 @@ async function openBoard(t: TestContext) {
         if (request.method === "POST" && path === `/api/engine/deals/${dealId}/changes`) {
           const { idempotency_key: _key, ...body } = await request.json();
           writes.push(body);
-          return Response.json({ deal_id: dealId, change_id: 8 + writes.length });
+          if (typeof body.phase?.to === "string") phase = body.phase.to;
+          return Response.json({ deal_id: dealId, change_id: 7 + writes.length });
         }
         if (path === "/api/engine/deals")
           return Response.json({
             schema_version: "local-deals-board.v2",
             actor,
-            deals: [deal()],
+            deals: [deal(), ...extraDeals],
             closed_deals: [],
             lost_deals: [],
             accounts: [],
@@ -170,4 +172,99 @@ test("a folded Board phase stays folded for this partner and still accepts a con
   await page.reload();
   await collapse.waitFor();
   await legal.locator(card).waitFor();
+});
+
+test("dropping a card in the lower empty area of an empty or partially filled column moves the deal", async (t) => {
+  const { page, card, question, writes } = await openBoard(t, [
+    {
+      id: "00000000-0000-4000-8000-00000000d171",
+      name: "Example Riverbend Dental Lease",
+      owner: "joe",
+      phase: "due_diligence",
+      operating_state: "active",
+      seen: 3,
+      open_actions: [],
+    },
+  ]);
+  const board = page.locator("#kanban");
+  const legal = page.locator('.kanban-column[data-column="legal"]');
+  const dueDiligence = page.locator('.kanban-column[data-column="due_diligence"]');
+  const boardBox = await board.boundingBox();
+  const legalHeader = await legal.locator("h3").boundingBox();
+  assert.ok(boardBox && legalHeader);
+
+  const emptyDrop = {
+    x: legalHeader.x + legalHeader.width / 2 - boardBox.x,
+    y: legalHeader.y + legalHeader.height + 340 - boardBox.y,
+  };
+  assert.ok(emptyDrop.y < boardBox.height - 60, "target point sits in the lower half of the board above Parked");
+  await card.dragTo(board, { targetPosition: emptyDrop });
+  await question.waitFor({ timeout: 5000 });
+  await question.getByRole("button", { name: "Move to Legal" }).click();
+  await question.waitFor({ state: "hidden" });
+  await legal.locator(card).waitFor();
+  assert.deepEqual(writes, [{ seen_change_id: 7, phase: { from: "negotiation", to: "legal" } }]);
+
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await page.locator('.kanban-column[data-column="negotiation"]').locator(card).waitFor();
+  assert.deepEqual(writes, [
+    { seen_change_id: 7, phase: { from: "negotiation", to: "legal" } },
+    { seen_change_id: 8, phase: { from: "legal", to: "negotiation" } },
+  ]);
+
+  const ddHeader = await dueDiligence.locator("h3").boundingBox();
+  const ddAdd = await dueDiligence.locator(".column-add").boundingBox();
+  assert.ok(ddHeader && ddAdd);
+  const partialDrop = {
+    x: ddHeader.x + ddHeader.width / 2 - boardBox.x,
+    y: Math.max(ddHeader.y + ddHeader.height + 340, ddAdd.y + ddAdd.height + 120) - boardBox.y,
+  };
+  await card.dragTo(board, { targetPosition: partialDrop });
+  const ddQuestion = page.getByRole("dialog", { name: "Move this deal to Due Diligence?" });
+  await ddQuestion.waitFor({ timeout: 5000 });
+  await ddQuestion.getByRole("button", { name: "Move to Due Diligence" }).click();
+  await ddQuestion.waitFor({ state: "hidden" });
+  await dueDiligence.locator(card).waitFor();
+  assert.deepEqual(writes.at(-1), { seen_change_id: 9, phase: { from: "negotiation", to: "due_diligence" } });
+});
+
+test("drop highlight stays steady across children inside a column and clears on leave", async (t) => {
+  const { page } = await openBoard(t);
+  const transitions = await page.evaluate(() => {
+    const legal = document.querySelector<HTMLElement>('.kanban-column[data-column="legal"]');
+    const closing = document.querySelector<HTMLElement>('.kanban-column[data-column="closing"]');
+    const heading = legal?.querySelector<HTMLElement>("h3");
+    const add = legal?.querySelector<HTMLElement>(".column-add");
+    const board = document.getElementById("kanban");
+    if (!legal || !closing || !heading || !add || !board) throw Error("missing board elements");
+    const transfer = new DataTransfer();
+    heading.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    const onHeading = legal.dataset.drop ?? null;
+    heading.dispatchEvent(
+      new DragEvent("dragleave", { bubbles: true, cancelable: true, relatedTarget: add, dataTransfer: transfer }),
+    );
+    const afterChildMove = legal.dataset.drop ?? null;
+    add.dispatchEvent(
+      new DragEvent("dragleave", { bubbles: true, cancelable: true, relatedTarget: legal, dataTransfer: transfer }),
+    );
+    const afterBodyMove = legal.dataset.drop ?? null;
+    closing.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    const afterSwitch = { legal: legal.dataset.drop ?? null, closing: closing.dataset.drop ?? null };
+    closing.dispatchEvent(
+      new DragEvent("dragleave", { bubbles: true, cancelable: true, relatedTarget: board, dataTransfer: transfer }),
+    );
+    const afterExit = closing.dataset.drop ?? null;
+    legal.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    board.dispatchEvent(new DragEvent("dragend", { bubbles: true }));
+    const afterDragEnd = legal.dataset.drop ?? null;
+    return { onHeading, afterChildMove, afterBodyMove, afterSwitch, afterExit, afterDragEnd };
+  });
+  assert.deepEqual(transitions, {
+    onHeading: "true",
+    afterChildMove: "true",
+    afterBodyMove: "true",
+    afterSwitch: { legal: null, closing: "true" },
+    afterExit: null,
+    afterDragEnd: null,
+  });
 });

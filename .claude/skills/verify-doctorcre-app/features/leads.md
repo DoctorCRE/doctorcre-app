@@ -4,7 +4,7 @@ Leads lets a partner search the board, filter by owner, market, specialty or sta
 
 ## Sub-features
 
-`leads-search`, `leads-filter`, `leads-detail`, bounded stage lanes.
+`leads-search`, `leads-filter`, `leads-detail`, bounded stage lanes, Reach out.
 
 ## How to get to it (user POV)
 
@@ -26,14 +26,14 @@ Existing coverage: `tests/fixtures/staging-leads.spec.mjs` runs the staging asse
 - Activate a multi-lead city group on the map, or a terminal cluster at zoom 11. Require the **Leads in this place** chooser and **Market area only** label. On a phone the chooser opens below the map and the marker stays in place. Open each member with mouse and Enter, compare the detail title and selected card, then close and require the same member focus and unchanged camera. Escape closes the chooser and returns focus to its marker. Filters remove excluded members. No city group offers address navigation.
 - Use the selected card's `.lead-open` button. Compare `#detailTitle` to that lead's title and require visible `#leadDetail`. Use Close lead details and require it hidden.
 - Open a saved `/leads?lead=…` link by registry reference or copied UUID. Both should open the same lead, including when a second copied UUID is absent from the board.
+- With engine sign-in, choose **Reach out** on the lead's board card or in its detail drawer. Ask Doc opens for that lead. Check that **Started from** links to the same lead.
+- Edit the recipients, subject and body, then choose **Approve and send**. **Confirmed sent** opens the exact filed email in the lead drawer. Pending and failed copies show their status. The synthetic cases in `test/doc-chat.browser.ts` cover desktop and phone in light and dark, including a second lead with the same name.
 
 ## Gotchas
 
 The plain static preview does not supply the Leads workspace API. Use the existing routed fixture tests for populated local coverage. Claim, stage moves, and client links write records. The automated fixtures isolate those writes.
 
 Engine sign-in sends Claim, stage moves, and confirmed client links to the engine using the board UUID. With CARR sign-in, the same routing requires both `leads-from-engine` and `deals-saves-from-engine`. An archive sends the partner's reason. `test/engine-switch.test.ts` checks the three routes, the old route before cutover, and the response to stale or unconfirmed saves.
-
-Reasons to reach out loads the pinned `practice-origination.v1` read independently of the board. Each existing work card shows registration or publication evidence with a public CMS source. Exact client matches open `/clients?record=...`; ambiguous matches say Needs review and offer only the source. Coverage shows covered sources and blocked updates. More reasons pages with the server cursor. Home loads reasons when its secondary panels enter view, shows at most three research reasons and links to this section. `test/practice-origination-check.test.mjs` covers the client reads, synthetic routes, coverage, rendered copy, failure recovery and session retirement. `test/contact-reasons-browser.test.mjs` drives both entry points at 390px and 1440px in light and dark, with synthetic captures under `out/test-artifacts/contact-reasons/`. These checks do not prove signed-in staging or live source imports.
 
 With engine sign-in, a saved lead link at `/a/:ref` opens its Leads drawer. Saved reply links open the Home review, and missing or retired links show **This link is no longer available**. The local Worker browser suite in `test/partner-sign-in.browser.ts` covers these outcomes.
 

@@ -216,6 +216,29 @@ test('a page loaded after pausedClock runs no timer until the test moves the clo
   } finally { await browser.close(); }
 });
 
+test('a second tab inherits pausedClock and calling pausedClock twice on one context fails without firing tab timers', async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const time = Date.parse('2026-10-01T15:00:00Z');
+    await page.context().route('http://127.0.0.1:9/paused', route => route.fulfill({
+      contentType: 'text/html',
+      body: '<script>window.signal = AbortSignal.timeout(12000); setTimeout(() => { window.fired = true; }, 0);</script>',
+    }));
+    await pausedClock(page, time);
+    await page.goto('http://127.0.0.1:9/paused');
+    const secondTab = await page.context().newPage();
+    await assert.rejects(pausedClock(secondTab, time), /already paused|context-wide/i);
+    await secondTab.goto('http://127.0.0.1:9/paused');
+    await delay(200);
+    assert.equal(await page.evaluate(() => window.signal.aborted), false, 'first tab AbortSignal.timeout must stay pending');
+    assert.equal(await secondTab.evaluate(() => Date.now()), time);
+    assert.equal(await secondTab.evaluate(() => window.fired), undefined, 'second tab timer waits for the paused clock');
+    await page.clock.runFor(1);
+    assert.equal(await secondTab.evaluate(() => window.fired), true);
+  } finally { await browser.close(); }
+});
+
 test('Back sent while the next page is committing lands on the page before it', async () => {
   const browser = await chromium.launch();
   try {
