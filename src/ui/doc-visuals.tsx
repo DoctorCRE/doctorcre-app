@@ -1,4 +1,5 @@
-import { useId, useState } from "react";
+import type { ELK, ElkExtendedEdge, ElkNode, ElkPoint, ElkPort, ElkShape } from "elkjs/lib/elk.bundled.js";
+import { useEffect, useId, useMemo, useState } from "react";
 import { z } from "zod";
 
 const citation = z.object({
@@ -379,268 +380,199 @@ function DiagramLabel({ lines, x, y, center = false }: { lines: string[]; x: num
   );
 }
 
-type Point = { x: number; y: number };
-type Box = Point & { width: number; height: number };
-type LabelBox = Box & { lines: string[] };
-type FlowBox = LabelBox & { direction: Direction };
-type GroupBox = FlowBox & { headingHeight: number };
-
 function measureFlowLabel(label: string) {
   const lines = labelLines(label);
   return {
-    lines,
     width: Math.max(56, ...lines.map((line) => textCells(line) * 9 + 24)),
     height: lines.length * labelLineHeight + 16,
   };
 }
 
-function orderFlowChildren(children: FlowGroup["children"], edges: FlowEdge[], groupIds: Set<string>) {
-  type Layer = {
-    child: FlowNode | FlowGroup;
-    index: number;
-    successors: Set<Layer>;
-    state: "unvisited" | "visiting" | "done";
-    rank: number;
-  };
-  const layers: Layer[] = [];
-  const owner = new Map<string, Layer>();
-  function indexMembers(item: FlowNode | FlowGroup, layer: Layer) {
-    if (item.kind === "node" && groupIds.has(item.id)) return;
-    owner.set(item.id, layer);
-    if (item.kind === "group") for (const child of item.children) indexMembers(child, layer);
-  }
-  for (const child of children) {
-    if (child.kind === "node" && groupIds.has(child.id)) continue;
-    const layer: Layer = { child, index: layers.length, successors: new Set(), state: "unvisited", rank: 0 };
-    layers.push(layer);
-    indexMembers(child, layer);
-  }
-  for (const { from, to } of edges) {
-    const source = owner.get(from);
-    const target = owner.get(to);
-    if (source && target && source !== target) source.successors.add(target);
-  }
+const elkDirections = { TD: "DOWN", TB: "DOWN", BT: "UP", LR: "RIGHT", RL: "LEFT" } as const;
+const layeredOptions = {
+  "elk.algorithm": "layered",
+  "elk.edgeRouting": "ORTHOGONAL",
+  "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
+  "elk.layered.cycleBreaking.strategy": "GREEDY_MODEL_ORDER",
+  "elk.layered.nodePlacement.bk.fixedAlignment": "RIGHTDOWN",
+  "elk.spacing.nodeNode": "32",
+  "elk.spacing.edgeNode": "16",
+  "elk.layered.spacing.nodeNodeBetweenLayers": "48",
+  "elk.layered.spacing.edgeNodeBetweenLayers": "16",
+};
 
-  const postorder: Layer[] = [];
-  function visit(layer: Layer) {
-    if (layer.state === "done") return;
-    layer.state = "visiting";
-    for (const target of [...layer.successors].sort((a, b) => a.index - b.index)) {
-      // Back edges still draw, but they cannot constrain the order of layers.
-      if (target.state === "visiting") layer.successors.delete(target);
-      else visit(target);
-    }
-    layer.state = "done";
-    postorder.push(layer);
-  }
-  for (const layer of layers) visit(layer);
-  for (const layer of postorder.reverse()) {
-    for (const target of layer.successors) target.rank = Math.max(target.rank, layer.rank + 1);
-  }
-  return layers.sort((a, b) => a.rank - b.rank || a.index - b.index).map(({ child }) => child);
-}
+type Flowchart = NonNullable<ReturnType<typeof parseFlow>>;
+type LayoutGroup = ElkNode & { edges: ElkExtendedEdge[]; ports: ElkPort[] };
+type LayoutScope = { group: LayoutGroup; direction: (typeof elkDirections)[Direction]; ancestors: LayoutScope[] };
 
-function layoutFlow(root: FlowGroup, edges: FlowEdge[], groupIds: Set<string>, gap: Point) {
-  const nodes = new Map<string, FlowBox>();
-  const groups = new Map<string, GroupBox>();
-  function place(item: FlowGroup | FlowNode, x: number, y: number, direction: Direction): Box {
-    const label = measureFlowLabel(item.label);
-    if (item.kind === "node") {
-      const box = { x, y, ...label, direction };
-      nodes.set(item.id, box);
-      return box;
-    }
-    const horizontal = item.direction === "LR" || item.direction === "RL";
-    const reversed = item.direction === "BT" || item.direction === "RL";
-    const children = orderFlowChildren(item.children, edges, groupIds);
-    if (reversed) children.reverse();
-    const padding = item === root ? 0 : diagramPadding;
-    const heading = item === root ? 0 : label.height;
-    let nextX = x + padding;
-    let nextY = y + heading;
-    let right = Math.max(nextX, x + (item === root ? 0 : label.width));
-    let bottom = nextY;
-    for (const child of children) {
-      const box = place(child, nextX, nextY, item.direction);
-      right = Math.max(right, box.x + box.width);
-      bottom = Math.max(bottom, box.y + box.height);
-      if (horizontal) nextX = right + gap.x;
-      else nextY = bottom + gap.y;
-    }
-    const box = { x, y, width: right - x + padding, height: bottom - y + padding };
-    if (item !== root)
-      groups.set(item.id, { ...box, lines: label.lines, headingHeight: heading, direction: item.direction });
-    return box;
-  }
-  return { nodes, groups, bounds: place(root, 0, 0, root.direction) };
-}
+function layoutInput({ root, edges, groupIds }: Flowchart) {
+  const scopes = new Map<string, LayoutScope>();
 
-const boxCenter = (box: Box): Point => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
-
-function directEdge(from: Box, to: Box, horizontal: boolean): [Point, Point] {
-  const start = boxCenter(from);
-  const end = boxCenter(to);
-  if (horizontal) {
-    const sign = Math.sign(end.x - start.x);
-    start.x += (sign * from.width) / 2;
-    end.x -= (sign * to.width) / 2;
-  } else {
-    const sign = Math.sign(end.y - start.y);
-    start.y += (sign * from.height) / 2;
-    end.y -= (sign * to.height) / 2;
-  }
-  return [start, end];
-}
-
-type LabelMeasure = ReturnType<typeof measureFlowLabel>;
-type MeasuredEdge = FlowEdge & { measure: LabelMeasure | undefined };
-
-function edgePill(measure: LabelMeasure, start: Point, end: Point): LabelBox {
-  return {
-    ...measure,
-    x: (start.x + end.x - measure.width) / 2,
-    y: (start.y + end.y - measure.height) / 2,
-  };
-}
-
-const edgeClearance = 6;
-
-function outwardOffset(footprints: Box[], occupied: Box[], horizontal: boolean, step: number) {
-  const outwardSpan = ({ x, y, width, height }: Box): [number, number] =>
-    horizontal ? [-y - height, -y] : [x, x + width];
-  const intervals = footprints.flatMap((footprint) => {
-    const [near, far] = outwardSpan(footprint);
-    return occupied.flatMap((box) => {
-      const clearAcross = horizontal
-        ? footprint.x + footprint.width + edgeClearance <= box.x || box.x + box.width + edgeClearance <= footprint.x
-        : footprint.y + footprint.height + edgeClearance <= box.y || box.y + box.height + edgeClearance <= footprint.y;
-      if (clearAcross) return [];
-      const [boxNear, boxFar] = outwardSpan(box);
-      return [{ start: boxNear - far - edgeClearance, end: boxFar - near + edgeClearance }];
+  function addGroup(group: FlowGroup, parent?: LayoutScope) {
+    const direction = elkDirections[group.direction];
+    const independent = parent && direction !== parent.direction;
+    const heading = measureFlowLabel(group.label);
+    const node: LayoutGroup = {
+      id: group.id || "flowchart:root",
+      edges: [],
+      ports: [],
+      layoutOptions: {
+        ...(parent
+          ? {
+              "elk.padding": `[top=${heading.height + 6},left=${diagramPadding},bottom=${diagramPadding},right=${diagramPadding}]`,
+              "elk.nodeSize.constraints": "[MINIMUM_SIZE]",
+              "elk.nodeSize.minimum": `(${heading.width + diagramPadding}, 0)`,
+            }
+          : {}),
+        ...(!parent || independent ? layeredOptions : {}),
+        "elk.hierarchyHandling": independent ? "SEPARATE_CHILDREN" : "INCLUDE_CHILDREN",
+        "elk.direction": direction,
+        "elk.portConstraints": "FIXED_SIDE",
+      },
+      labels: parent ? [{ text: group.label }] : [],
+    };
+    const scope =
+      !parent || independent
+        ? { group: node, direction, ancestors: parent ? [...parent.ancestors, parent] : [] }
+        : parent;
+    if (parent) scopes.set(node.id, parent);
+    node.children = group.children.flatMap<ElkNode>((child) => {
+      if (child.kind === "group") return [addGroup(child, scope)];
+      if (groupIds.has(child.id)) return [];
+      scopes.set(child.id, scope);
+      const { width, height } = measureFlowLabel(child.label);
+      return [{ id: child.id, width, height, labels: [{ text: child.label }] }];
     });
-  });
-  let distance = 0;
-  // Each overlapping interval can advance the lane once, to the next clear step.
-  for (const { start, end } of intervals.sort((a, b) => a.start - b.start)) {
-    if (distance <= start) break;
-    if (distance < end) distance = Math.ceil(end / step) * step;
-  }
-  return horizontal ? -distance : distance;
-}
-
-function routeEdge({
-  from,
-  to,
-  horizontal,
-  track,
-  measure,
-  occupied,
-}: {
-  from: Box;
-  to: Box;
-  horizontal: boolean;
-  track: number | undefined;
-  measure: LabelMeasure | undefined;
-  occupied: Box[];
-}) {
-  const axis = horizontal ? "y" : "x";
-  const step = (horizontal ? (measure?.height ?? 0) : (measure?.width ?? 0)) + edgeClearance;
-  if (track === undefined) {
-    const points = directEdge(from, to, horizontal);
-    if (!measure) return { points };
-    const pill = edgePill(measure, ...points);
-    const offset = outwardOffset([pill], occupied, horizontal, step);
-    return { points, label: { ...pill, [axis]: pill[axis] + offset } };
+    return node;
   }
 
-  const start = boxCenter(from);
-  const end = boxCenter(to);
-  if (horizontal) {
-    start.y = from.y;
-    end.y = to.y;
-    if (from === to) start.x += from.width / 4;
-  } else {
-    start.x = from.x + from.width;
-    end.x = to.x + to.width;
-    if (from === to) start.y -= from.height / 4;
-  }
-  const laneStart = { ...start, [axis]: track };
-  const laneEnd = { ...end, [axis]: track };
-  const corridor = {
-    x: Math.min(laneStart.x, laneEnd.x),
-    y: Math.min(laneStart.y, laneEnd.y),
-    width: Math.abs(laneStart.x - laneEnd.x),
-    height: Math.abs(laneStart.y - laneEnd.y),
-  };
-  const pill = measure && edgePill(measure, laneStart, laneEnd);
-  const offset = outwardOffset(pill ? [corridor, pill] : [corridor], occupied, horizontal, step);
-  const lane = track + offset;
-  return {
-    points: [start, { ...laneStart, [axis]: lane }, { ...laneEnd, [axis]: lane }, end],
-    label: pill && { ...pill, [axis]: pill[axis] + offset },
-  };
-}
+  const graph = addGroup(root);
+  const connections = edges.flatMap(({ from, to, link, label }, index) => {
+    const sourceScope = scopes.get(from);
+    const targetScope = scopes.get(to);
+    if (!sourceScope || !targetScope) return [];
+    const sourceTrail = [...sourceScope.ancestors, sourceScope];
+    const targetTrail = [...targetScope.ancestors, targetScope];
+    const branch = sourceTrail.findIndex((scope, index) => scope !== targetTrail[index]);
+    const depth = branch === -1 ? sourceTrail.length : branch;
+    const shared = sourceTrail[depth - 1];
+    if (!shared) return [];
+    const id = `edge:${index}`;
 
-function layoutEdges(edges: MeasuredEdge[], nodes: Map<string, FlowBox>, groups: Map<string, GroupBox>, gap: Point) {
-  const boxes = [...nodes.values()];
-  const occupied: Box[] = [
-    ...boxes,
-    ...[...groups.values()].map(({ x, y, width, headingHeight }) => ({ x, y, width, height: headingHeight })),
-  ];
-  const top = Math.min(...boxes.map((box) => box.y));
-  const right = Math.max(...boxes.map((box) => box.x + box.width));
-  const lanes = new Map<string, number>();
-  return edges.flatMap(({ from, to, link, measure }) => {
-    const start = groups.get(from) ?? nodes.get(from);
-    const end = groups.get(to) ?? nodes.get(to);
-    if (!start || !end) return [];
-    const horizontal =
-      start === end
-        ? start.direction === "LR" || start.direction === "RL"
-        : start.x + start.width <= end.x || end.x + end.width <= start.x;
-    const separate = horizontal || start.y + start.height <= end.y || end.y + end.height <= start.y;
-    const between = boxes.some((box) =>
-      horizontal
-        ? box.x > Math.min(start.x, end.x) && box.x < Math.max(start.x, end.x)
-        : box.y > Math.min(start.y, end.y) && box.y < Math.max(start.y, end.y),
-    );
-    const pair = [from, to].sort().join("/");
-    const lane = lanes.get(pair) ?? 0;
-    lanes.set(pair, lane + 1);
-    const inset = 12 + lane * (horizontal ? gap.y : gap.x);
-    let track: number | undefined;
-    if (start === end || !separate || between || lane) {
-      track = horizontal
-        ? Math.min(top, start.y, end.y) - inset - (measure?.height ?? 0) / 2
-        : Math.max(right, start.x + start.width, end.x + end.width) + inset + (measure?.width ?? 0) / 2;
+    // A separately laid out group connects to the enclosing graph through its own ports.
+    function bridge(endpoint: string, trail: LayoutScope[], incoming: boolean) {
+      const parts: string[] = [];
+      for (const { group } of trail.slice(depth).reverse()) {
+        const port = `${id}:${group.id}:${incoming ? "in" : "out"}`;
+        group.ports.push({
+          id: port,
+          width: 0,
+          height: 0,
+          layoutOptions: { "elk.port.side": incoming ? "WEST" : "EAST" },
+        });
+        const part = `${port}:edge`;
+        group.edges.push({
+          id: part,
+          sources: [incoming ? port : endpoint],
+          targets: [incoming ? endpoint : port],
+        });
+        parts.push(part);
+        endpoint = port;
+      }
+      return { endpoint, parts };
     }
-    const route = routeEdge({ from: start, to: end, horizontal, track, measure, occupied });
-    if (route.label) occupied.push(route.label);
-    return [{ link, ...route }];
+
+    const source = bridge(from, sourceTrail, false);
+    const target = bridge(to, targetTrail, true);
+    const { width, height } = measureFlowLabel(label);
+    shared.group.edges.push({
+      id,
+      sources: [source.endpoint],
+      targets: [target.endpoint],
+      ...(label
+        ? { labels: [{ text: label, width, height }] }
+        : { layoutOptions: { "elk.layered.priority.straightness": "1" } }),
+    });
+    return [{ id, link, parts: [...source.parts, id, ...target.parts.reverse()] }];
   });
+  return { graph, connections };
 }
 
-function FlowchartSvg({ root, edges, groupIds, title }: NonNullable<ReturnType<typeof parseFlow>> & { title: string }) {
-  const arrow = useId();
-  const measuredEdges = edges.map((edge) => ({
-    ...edge,
-    measure: edge.label ? measureFlowLabel(edge.label) : undefined,
-  }));
-  const gap = {
-    x: Math.max(48, ...measuredEdges.map(({ measure }) => (measure?.width ?? 0) + 12)),
-    y: Math.max(44, ...measuredEdges.map(({ measure }) => (measure?.height ?? 0) + 12)),
+function box({ x = 0, y = 0, width = 0, height = 0 }: ElkShape, origin: ElkPoint) {
+  return { x: x + origin.x, y: y + origin.y, width, height };
+}
+
+let elk: ELK | undefined;
+
+async function layoutFlowchart(flowchart: Flowchart) {
+  const { default: Elk } = await import("elkjs/lib/elk.bundled.js");
+  elk ??= new Elk({ algorithms: ["layered"] });
+  const { graph, connections } = layoutInput(flowchart);
+  const layout = await elk.layout(graph);
+  type PositionedNode = ReturnType<typeof box> & { id: string; text: string };
+  const nodes: PositionedNode[] = [];
+  const groups: PositionedNode[] = [];
+  const edges = new Map<string, ElkExtendedEdge>();
+  const origins = new Map<string, ElkPoint>();
+
+  function collect(node: ElkNode, origin: ElkPoint) {
+    origins.set(node.id, origin);
+    for (const edge of node.edges ?? []) edges.set(edge.id, edge);
+    for (const child of node.children ?? []) {
+      const absolute = { id: child.id, text: child.labels?.[0]?.text ?? "", ...box(child, origin) };
+      (child.children ? groups : nodes).push(absolute);
+      collect(child, absolute);
+    }
+  }
+  const origin = { x: 0, y: 0 };
+  collect(layout, origin);
+  function edgeOrigin(edge: ElkExtendedEdge) {
+    // ELK writes the containing node ID for edges routed within a subgraph.
+    return "container" in edge && typeof edge.container === "string" ? (origins.get(edge.container) ?? origin) : origin;
+  }
+  return {
+    nodes,
+    groups,
+    width: (layout.width ?? 0) + 2 * diagramPadding,
+    height: (layout.height ?? 0) + 2 * diagramPadding,
+    connections: connections.map(({ id, link, parts }) => {
+      const points: ElkPoint[] = [];
+      for (const part of parts) {
+        const edge = edges.get(part);
+        if (!edge) continue;
+        const offset = edgeOrigin(edge);
+        for (const { startPoint, bendPoints, endPoint } of edge.sections ?? []) {
+          for (const { x, y } of [startPoint, ...(bendPoints ?? []), endPoint]) {
+            const point = { x: x + offset.x, y: y + offset.y };
+            const previous = points.at(-1);
+            if (previous?.x !== point.x || previous?.y !== point.y) points.push(point);
+          }
+        }
+      }
+      const edge = edges.get(id);
+      const label = edge?.labels?.[0];
+      return { id, link, points, label: edge && label && { ...label, ...box(label, edgeOrigin(edge)) } };
+    }),
   };
-  const { nodes, groups, bounds } = layoutFlow(root, edges, groupIds, gap);
-  const connections = snapshotItems(layoutEdges(measuredEdges, nodes, groups, gap));
-  const extent = connections.flatMap(({ item: { points, label } }) =>
-    label ? [...points, label, { x: label.x + label.width, y: label.y + label.height }] : points,
-  );
-  const left = Math.min(0, ...extent.map(({ x }) => x)) - diagramPadding;
-  const top = Math.min(0, ...extent.map(({ y }) => y)) - diagramPadding;
-  const right = Math.max(bounds.width, ...extent.map(({ x }) => x)) + diagramPadding;
-  const width = right - left;
-  const bottom = Math.max(bounds.height, ...extent.map(({ y }) => y)) + diagramPadding;
-  const height = bottom - top;
+}
+
+function FlowchartSvg({ flowchart, title }: { flowchart: Flowchart; title: string }) {
+  const arrow = useId();
+  const [layout, setLayout] = useState<Awaited<ReturnType<typeof layoutFlowchart>>>();
+  useEffect(() => {
+    let current = true;
+    void layoutFlowchart(flowchart).then(
+      (result) => {
+        if (current) setLayout(result);
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [flowchart]);
+  if (!layout) return null;
+  const { nodes, groups, connections, width, height } = layout;
   return (
     <svg
       className="doc-chat__diagram"
@@ -648,7 +580,7 @@ function FlowchartSvg({ root, edges, groupIds, title }: NonNullable<ReturnType<t
       aria-label={title}
       width={width}
       height={height}
-      viewBox={`${left} ${top} ${width} ${height}`}
+      viewBox={`${-diagramPadding} ${-diagramPadding} ${width} ${height}`}
     >
       <defs>
         <marker
@@ -663,14 +595,17 @@ function FlowchartSvg({ root, edges, groupIds, title }: NonNullable<ReturnType<t
           <path className="doc-chat__diagram-arrow" d="M0 0 L8 4 L0 8 Z" />
         </marker>
       </defs>
-      {[...groups].reverse().map(([id, { x, y, width, height, lines }]) => (
-        <g key={id}>
-          <rect className="doc-chat__diagram-group" x={x} y={y} width={width} height={height} rx="8" />
-          <DiagramLabel x={x + diagramPadding} y={y + labelLineHeight} lines={lines} />
-        </g>
-      ))}
-      {connections.map(({ item: { points, link }, key }) => (
-        <g key={key} className="doc-chat__diagram-edge">
+      {groups.map((group) => {
+        const { x, y, width, height } = group;
+        return (
+          <g key={group.id}>
+            <rect className="doc-chat__diagram-group" x={x} y={y} width={width} height={height} rx="8" />
+            <DiagramLabel x={x + diagramPadding} y={y + labelLineHeight} lines={labelLines(group.text)} />
+          </g>
+        );
+      })}
+      {connections.map(({ id, points, link }) => (
+        <g key={id} className="doc-chat__diagram-edge">
           <path
             d={points.map(({ x, y }, index) => `${index ? "L" : "M"}${x} ${y}`).join(" ")}
             markerEnd={link === "---" ? undefined : `url(#${arrow})`}
@@ -679,26 +614,25 @@ function FlowchartSvg({ root, edges, groupIds, title }: NonNullable<ReturnType<t
           />
         </g>
       ))}
-      {[...nodes].map(([id, { x, y, width, height, lines }]) => (
-        <g key={id}>
-          <rect className="doc-chat__diagram-node" x={x} y={y} width={width} height={height} rx="8" />
-          <DiagramLabel x={x + width / 2} y={y + labelLineHeight + 2} lines={lines} center />
-        </g>
-      ))}
-      {connections.map(
-        ({ item: { label }, key }) =>
-          label && (
-            <g key={key} className="doc-chat__diagram-edge-label">
-              <rect x={label.x} y={label.y} width={label.width} height={label.height} rx="8" />
-              <DiagramLabel
-                x={label.x + label.width / 2}
-                y={label.y + labelLineHeight + 2}
-                lines={label.lines}
-                center
-              />
-            </g>
-          ),
-      )}
+      {nodes.map((node) => {
+        const { x, y, width, height } = node;
+        return (
+          <g key={node.id}>
+            <rect className="doc-chat__diagram-node" x={x} y={y} width={width} height={height} rx="8" />
+            <DiagramLabel x={x + width / 2} y={y + labelLineHeight + 2} lines={labelLines(node.text)} center />
+          </g>
+        );
+      })}
+      {connections.map(({ id, label }) => {
+        if (!label) return null;
+        const { x, y, width, height } = label;
+        return (
+          <g key={id} className="doc-chat__diagram-edge-label">
+            <rect x={x} y={y} width={width} height={height} rx="8" />
+            <DiagramLabel x={x + width / 2} y={y + labelLineHeight + 2} lines={labelLines(label.text ?? "")} center />
+          </g>
+        );
+      })}
     </svg>
   );
 }
@@ -748,13 +682,13 @@ function TimelineSvg({ heading, rows, title }: { heading: string; rows: Timeline
 }
 
 function DiagramBody({ mermaid, sources, title }: Diagram) {
-  const diagram = parseDiagram(mermaid);
+  const diagram = useMemo(() => parseDiagram(mermaid), [mermaid]);
   return (
     <>
       {diagram && (
         <section className="doc-chat__table-scroll" aria-label={`${title} diagram`}>
           {diagram.kind === "flowchart" ? (
-            <FlowchartSvg {...diagram} title={title} />
+            <FlowchartSvg key={mermaid} flowchart={diagram} title={title} />
           ) : (
             <TimelineSvg heading={diagram.title} rows={diagram.rows} title={title} />
           )}

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { basename } from "node:path";
 import test, { type TestContext } from "node:test";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { build } from "esbuild";
@@ -68,7 +69,7 @@ const diagrams = [
     sources: [suiteA],
   },
 ];
-const browserScript = async () => {
+const browserModules = async () => {
   const result = await build({
     stdin: {
       contents: `
@@ -83,6 +84,7 @@ const browserScript = async () => {
         ));
       `,
       loader: "tsx",
+      sourcefile: "visuals-fixture.tsx",
       resolveDir: process.cwd(),
     },
     jsx: "automatic",
@@ -90,10 +92,10 @@ const browserScript = async () => {
     bundle: true,
     write: false,
     format: "esm",
+    outdir: "out",
+    splitting: true,
   });
-  const script = result.outputFiles[0]?.text;
-  assert.ok(script);
-  return script;
+  return result.outputFiles;
 };
 
 async function visualsPage(t: TestContext, width: number, theme = "light") {
@@ -108,7 +110,7 @@ async function visualsPage(t: TestContext, width: number, theme = "light") {
   const secured = await worker.fetch(new Request(`${origin}/doc-chats`, { method: "HEAD" }), env);
   const policy = secured.headers.get("content-security-policy") ?? "";
   assert.match(policy, /script-src 'self'/);
-  const script = await browserScript();
+  const modules = await browserModules();
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
   const violations: string[] = [];
@@ -137,16 +139,19 @@ async function visualsPage(t: TestContext, width: number, theme = "light") {
     const body = await readFile(stylesheet, "utf8");
     await page.route(`${origin}/${stylesheet}`, (route) => route.fulfill({ contentType: "text/css", body }));
   }
-  await page.route(`${origin}/visuals-fixture.js`, (route) =>
-    route.fulfill({ contentType: "text/javascript", body: script }),
-  );
+  for (const module of modules) {
+    await page.route(`${origin}/${basename(module.path)}`, (route) =>
+      route.fulfill({ contentType: "text/javascript", body: module.text }),
+    );
+  }
   await componentDocument(page, origin, {
     headers: { "content-security-policy": policy },
     dispose: (page) => showAnswer(page),
     html: `<!doctype html><html data-theme="${theme}"><meta name="viewport" content="width=device-width,initial-scale=1">
       ${stylesheets.map((stylesheet) => `<link rel="stylesheet" href="/${stylesheet}">`).join("")}
-      <p>Both suites have measurements.</p><div id="visuals"></div><script type="module" src="/visuals-fixture.js"></script>`,
+      <p>Both suites have measurements.</p><div id="visuals"></div><script type="module" src="/stdin.js"></script>`,
   });
+  await page.waitForFunction(() => typeof Reflect.get(window, "showAnswer") === "function");
   return page;
 }
 
@@ -236,6 +241,37 @@ for (const width of [390, 1440]) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   });
 }
+
+test("Doc shows the current text equivalent while the flowchart module loads", async (t) => {
+  const page = await visualsPage(t, 1440);
+  await showAnswer(page, [table, diagrams[2]]);
+  await expect(page.getByRole("img", { name: "Recorded sequence" })).toBeVisible();
+  const loadedElk = await page.evaluate(() =>
+    performance.getEntriesByType("resource").some(({ name }) => name.includes("/elk.bundled-")),
+  );
+  assert.equal(loadedElk, false, "table and timeline answers never fetch ELK");
+
+  const release = Promise.withResolvers<void>();
+  const elkChunk = "**/elk.bundled-*.js";
+  await page.route(elkChunk, async (route) => {
+    await release.promise;
+    await route.fallback();
+  });
+  const [first, second] = diagrams;
+  assert.ok(first && second);
+  try {
+    await Promise.all([page.waitForRequest(elkChunk, { timeout: 5000 }), showAnswer(page, [first])]);
+    await expect(page.locator("pre")).toHaveText(first.mermaid);
+    await expect(page.getByRole("img")).toHaveCount(0);
+
+    await showAnswer(page, [second]);
+    await expect(page.locator("pre")).toHaveText(second.mermaid);
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByRole("img", { name: second.title })).toContainText("Choose suite");
+  await expect(page.getByRole("img")).toHaveCount(1);
+});
 
 test("Doc keeps multiline flowchart edge labels visible between nodes", async (t) => {
   for (const width of [390, 1440]) {
@@ -383,14 +419,14 @@ async function assertFlowchartGeometry(
   image: Locator,
   {
     targets,
+    sources,
     labelCount,
     directEdges = 0,
-    orientation = "LR",
   }: {
     targets: string[];
+    sources?: string[];
     labelCount: number;
     directEdges?: number;
-    orientation?: "LR" | "TD";
   },
 ) {
   const geometry = await image.evaluate((element) => {
@@ -437,20 +473,31 @@ async function assertFlowchartGeometry(
     const endpoint = path.points.at(-1);
     const approach = path.points.at(-2);
     assert.ok(endpoint && approach);
+    const along = (a: number, b: number) => Math.abs(a - b) < 0.001;
     assert.ok(
-      (endpoint.x === box.left && approach.x < box.left) ||
-        (endpoint.x === box.right && approach.x > box.right) ||
-        (endpoint.y === box.top && approach.y < box.top) ||
-        (endpoint.y === box.bottom && approach.y > box.bottom),
-      `edge ${index + 1} must approach ${target} from outside its node`,
+      (along(endpoint.x, box.left) && approach.x <= box.left - 8) ||
+        (along(endpoint.x, box.right) && approach.x >= box.right + 8) ||
+        (along(endpoint.y, box.top) && approach.y <= box.top - 8) ||
+        (along(endpoint.y, box.bottom) && approach.y >= box.bottom + 8),
+      `edge ${index + 1} must approach ${target} from outside its node with room for the arrowhead`,
     );
-    if (index >= directEdges) {
-      assert.ok(
-        orientation === "LR"
-          ? approach.x === endpoint.x && approach.y <= Math.min(...nodeBoxes.map(({ top }) => top)) - 12
-          : approach.y === endpoint.y && approach.x >= Math.max(...nodeBoxes.map(({ right }) => right)) + 12,
-        `edge ${index + 1} must approach ${target} perpendicularly from the outer corridor`,
-      );
+    const obstacles = [
+      ...headings,
+      ...nodes.filter(({ name }) => sources && name !== sources[index] && name !== target).map(({ box }) => box),
+    ];
+    for (const [pointIndex, start] of path.points.slice(0, -1).entries()) {
+      const end: typeof start | undefined = path.points[pointIndex + 1];
+      assert.ok(end);
+      assert.ok(along(start.x, end.x) || along(start.y, end.y), "each edge segment is orthogonal");
+      for (const obstacle of obstacles) {
+        assert.ok(
+          Math.max(start.x, end.x) <= obstacle.left ||
+            Math.min(start.x, end.x) >= obstacle.right ||
+            Math.max(start.y, end.y) <= obstacle.top ||
+            Math.min(start.y, end.y) >= obstacle.bottom,
+          `edge ${index + 1} segment ${pointIndex + 1} must clear subgraph headings and unrelated nodes`,
+        );
+      }
     }
   }
   assert.equal(labels.length, labelCount);
@@ -462,7 +509,7 @@ async function assertFlowchartGeometry(
       );
     }
   }
-  for (const box of [...nodeBoxes, ...groups, ...labels, ...paths.map(({ box }) => box)]) {
+  for (const box of [...nodeBoxes, ...groups, ...headings, ...labels, ...paths.map(({ box }) => box)]) {
     assert.ok(
       box.left > frame.x &&
         box.right < frame.x + frame.width &&
@@ -510,7 +557,18 @@ F --> A`,
               ],
               labelCount: 4,
               directEdges: 5,
-              orientation,
+              sources: [
+                "Step A",
+                "Step B",
+                "Step C",
+                "Step D",
+                "Step E",
+                "Step A",
+                "Step B",
+                "Step A",
+                "Step B",
+                "Step F",
+              ],
             });
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
           });
@@ -520,20 +578,71 @@ F --> A`,
   }
 });
 
-test("Doc draws a retry loop clear of its subgraph heading and target", async (t) => {
+test("Doc routes compound flowcharts clear of headings and unrelated steps", async (t) => {
+  for (const width of [390, 1440]) {
+    for (const theme of ["light", "dark"]) {
+      await t.test(`${width}px in ${theme}`, async (t) => {
+        const page = await visualsPage(t, width, theme);
+        await t.test("a labelled self-loop", async () => {
+          const title = "Review retry";
+          await showAnswer(page, [
+            {
+              kind: "diagram",
+              title,
+              mermaid: "flowchart LR\nsubgraph Work[Review plan]\nA[Step A] -->|Retry| A\nend",
+              sources: [suiteA],
+            },
+          ]);
+          const image = page.getByRole("img", { name: title });
+          await expect(image.getByText("Review plan")).toBeVisible();
+          await assertFlowchartGeometry(image, { sources: ["Step A"], targets: ["Step A"], labelCount: 1 });
+        });
+        await t.test("a top-down subgraph in a left-to-right chart", async () => {
+          const title = "Review plan handoff";
+          await showAnswer(page, [
+            {
+              kind: "diagram",
+              title,
+              mermaid: `flowchart LR
+subgraph Work[Review plan]
+direction TD
+A[Step A] --> B[Step B]
+end
+C[Step C] --> B
+C -->|Retry| B`,
+              sources: [suiteA],
+            },
+          ]);
+          const image = page.getByRole("img", { name: title });
+          await expect(image.getByText("Review plan")).toBeVisible();
+          const first = await image.getByText("Step A").boundingBox();
+          const next = await image.getByText("Step B").boundingBox();
+          assert.ok(first && next && first.y + first.height < next.y, "steps follow the subgraph's top-down direction");
+          await assertFlowchartGeometry(image, {
+            sources: ["Step A", "Step C", "Step C"],
+            targets: ["Step B", "Step B", "Step B"],
+            labelCount: 1,
+          });
+        });
+      });
+    }
+  }
+});
+
+test("Doc routes incoming top-down edges around subgraph headings", async (t) => {
   const page = await visualsPage(t, 1440);
-  const title = "Review retry";
+  const title = "Review plan entry";
   await showAnswer(page, [
     {
       kind: "diagram",
       title,
-      mermaid: "flowchart LR\nsubgraph Work[Review plan]\nA[Step A] -->|Retry| A\nend",
+      mermaid: "flowchart TD\nsubgraph Work[Review plan]\nA[Step A]\nend\nC[Step C] --> A",
       sources: [suiteA],
     },
   ]);
   const image = page.getByRole("img", { name: title });
   await expect(image.getByText("Review plan")).toBeVisible();
-  await assertFlowchartGeometry(image, { targets: ["Step A"], labelCount: 1 });
+  await assertFlowchartGeometry(image, { sources: ["Step C"], targets: ["Step A"], labelCount: 0 });
 });
 
 test("Doc keeps a direct edge straight when its label moves outside a heading", async (t) => {
