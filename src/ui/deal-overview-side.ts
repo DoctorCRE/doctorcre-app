@@ -142,6 +142,7 @@ export function mountDealDate(input: HTMLInputElement, label: string, changed?: 
   mountDateInput(host, {
     label,
     value: day,
+    required: input.required,
     onChange(value) {
       day = value;
       if (!syncing) notify();
@@ -154,7 +155,6 @@ export function mountDealDate(input: HTMLInputElement, label: string, changed?: 
   if (changed) notify = () => changed(field.value);
   field.id = input.id;
   field.name = input.name;
-  field.required = input.required;
   field.disabled = input.disabled;
   if (input.min) {
     field.min = input.min;

@@ -580,3 +580,32 @@ test("Deals List saves and restores named views per partner", async (t) => {
     });
   }
 });
+
+test("Deals List keeps views saved from two open tabs", async (t) => {
+  const { browser, server } = await listFixture(t, [plainDeal]);
+  const context = await browser.newContext();
+  const first = await context.newPage();
+  const second = await context.newPage();
+
+  for (const page of [first, second]) {
+    await openList(page, server.origin, "light");
+    await page.getByRole("button", { name: "Views", exact: true }).click();
+    await page.getByText("No saved views", { exact: true }).waitFor();
+  }
+
+  for (const [page, name] of [
+    [first, "First tab"],
+    [second, "Second tab"],
+  ] as const) {
+    const dialog = page.getByRole("dialog", { name: "Views", exact: true });
+    await dialog.getByLabel("View name").fill(name);
+    await dialog.getByRole("button", { name: "Save current view" }).click();
+    await dialog.getByText("View saved on this device.").waitFor();
+  }
+
+  await first.reload();
+  await first.getByRole("button", { name: "Views", exact: true }).click();
+  const dialog = first.getByRole("dialog", { name: "Views", exact: true });
+  await dialog.getByRole("button", { name: "Second tab", exact: true }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "First tab", exact: true }).count(), 1);
+});

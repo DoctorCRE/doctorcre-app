@@ -1981,6 +1981,26 @@ for (const width of [1440, 390]) test(`National Accounts asks how the deal ended
   assert.deepEqual(writes[1].args.fields, { outcome: outcome.toLowerCase(), closed_on: '2026-11-19' });
 });
 
+test('a legacy Deal update saves Central Today when the browser is already in January', async t => {
+  const page = await dealPages(t).newPage({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Tokyo' });
+  await page.clock.setFixedTime(new Date('2027-01-01T05:59:00Z'));
+  const seeded = await page.request.post(`${origin}/api/test/seed`, {
+    data: { namespace: 'legacy-central-today', viewer: 'joe', reset: true },
+  });
+  assert.equal(seeded.status(), 200);
+  await page.goto(`${origin}/deals?mode=live`);
+  await page.locator('.kanban-card .card-open').first().click();
+  const form = page.locator('#detailUpdateForm');
+  await form.getByLabel('Update', { exact: true }).fill('Reviewed the example floor plan.');
+  await form.getByText('Change next step', { exact: true }).click();
+  await form.getByLabel('Next step', { exact: true }).fill('Send the example floor plan');
+  await form.getByRole('button', { name: 'Today', exact: true }).click();
+  assert.equal(await form.getByLabel('Next date', { exact: true }).inputValue(), '2026-12-31');
+  await form.getByRole('button', { name: 'Add update', exact: true }).click();
+  await form.getByRole('status').getByText('Update added', { exact: true }).waitFor({ timeout: 5000 });
+  await page.getByText('Send the example floor plan', { exact: true }).waitFor();
+});
+
 for (const width of [1440, 390]) test(`Add deal and Won or Lost save through the new database switch at ${width}px`, async t => {
   const page = await dealPages(t).newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Chicago' });
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `engine-deals-${width}`, viewer: 'joe', reset: true } });
@@ -2198,9 +2218,10 @@ for (const width of [1440, 390]) test(`Add deal and Won or Lost save through the
     await date.fill(earlyDate);
     await closeAsk.getByRole('button', { name: 'Close deal' }).click();
     await closeAsk.getByRole('status').getByText('Choose a closing date between the day the deal reached its current phase and today.', { exact: true }).waitFor();
+    if (width === 390) await page.locator('.toast').waitFor({ state: 'detached' });
     await date.fill(today);
     await page.screenshot({ path: join(evidence, `engine-${outcome.toLowerCase()}-dialog-${width}.png`) });
-    await closeAsk.getByRole('button', { name: 'Close deal' }).click();
+    await closeAsk.getByRole('button', { name: 'Close deal' }).click({ timeout: 5000 });
     await page.getByText(`Deal marked ${outcome.toLowerCase()}`, { exact: true }).first().waitFor();
     await page.getByRole('button', { name: 'Back to deals' }).click();
     await page.getByRole('button', { name: outcome === 'Won' ? 'Closed deals' : 'Lost deals', exact: true }).click();

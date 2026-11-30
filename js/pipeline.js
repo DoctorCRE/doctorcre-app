@@ -1162,9 +1162,11 @@ async function runMove(intent, form) {
 
   const [phaseStep, ...followUps] = plan.steps;
   if (phaseStep.verb === 'update-deal') {
-    const result = await runFollowUp(`close-deal:${intent.deal}`, phaseStep);
+    const operationKey = `close-deal:${intent.deal}`;
+    const result = await runFollowUp(operationKey, phaseStep);
     if (result.code === 'version_conflict') return { ok: false, errors: [], reload: true };
-    if (result.status !== 'ok') return { ok: false, errors: [result.hint || result.message] };
+    if (result.status !== 'ok') return { ok: false, errors: [result.hint || result.message],
+      inlineRefusal: result.status === 'refused' && result.code === 'invalid_field_value' ? operationKey : null };
     showToast(phaseStep.args.fields.outcome === 'won' ? 'Deal marked won' : 'Deal marked lost');
     return { ok: true, errors: [] };
   }
@@ -1557,7 +1559,7 @@ function syncUpdateForm() {
   const canSaveStepOnly = updateDraft.reviewed.currentStep !== undefined;
   const changed = updateStepChanged(updateDraft, resolvedDealDate(form.elements.date));
   const overdue = !isClosedDeal(state.panelDetail.deal)
-    && Boolean(updateDraft.reviewed.next_date && updateDraft.reviewed.next_date < (canSaveStepOnly ? businessDay() : todayIso()));
+    && Boolean(updateDraft.reviewed.next_date && updateDraft.reviewed.next_date < businessDay());
   $('detailUpdateDateHint').hidden = !overdue;
   if (overdue) form.elements.date.setAttribute('aria-describedby', 'detailUpdateDateHint');
   else form.elements.date.removeAttribute('aria-describedby');
@@ -1594,7 +1596,7 @@ function validateUpdateStep(draft, form, day) {
     form.elements.date.focus();
     return false;
   }
-  if (day && day < (draft.reviewed.currentStep !== undefined ? businessDay() : todayIso())) {
+  if (day && day < businessDay()) {
     $('detailUpdateStatus').textContent = day === draft.reviewed.next_date
       ? 'Current next date is overdue. Enter a new date today or later.'
       : 'Next date must be today or later';
@@ -1895,7 +1897,11 @@ async function movePathPhase(ask) {
       if (outcome.ok && state.panelDeal === intent.deal) await refreshPanel({ changed: true });
       return;
     }
-    if (outcome.errors.length) { ask.querySelector('[data-path-status]').textContent = outcome.errors.join(' '); return; }
+    if (outcome.errors.length) {
+      ask.querySelector('[data-path-status]').textContent = outcome.errors.join(' ');
+      if (outcome.inlineRefusal) dock.forget(outcome.inlineRefusal);
+      return;
+    }
     closePathQuestion({ focus: false });
     if (outcome.ok) await refreshPanel({ changed: true });
   } finally { submit.disabled = false; }
@@ -2030,9 +2036,23 @@ function loadSuggestionEmails(detail) {
     });
   }
 }
+const suggestionFormMarkup = new WeakMap();
+
+function sameSuggestionMarkup(current, fresh) {
+  const forms = [...current.querySelectorAll('[data-suggestion-decision]')];
+  if (!forms.some(form => suggestionFormMarkup.has(form))) return false;
+  const snapshot = current.cloneNode(true);
+  snapshot.querySelectorAll('[data-suggestion-decision]').forEach((form, index) => {
+    const markup = suggestionFormMarkup.get(forms[index]);
+    if (markup !== undefined) form.outerHTML = markup;
+  });
+  return snapshot.innerHTML === fresh.innerHTML;
+}
+
 function setSuggestionEdit(form, editing, focus = true) {
   const fields = form?.querySelector('[data-suggestion-edit]');
   if (!fields) return;
+  if (editing && !suggestionFormMarkup.has(form)) suggestionFormMarkup.set(form, form.outerHTML);
   fields.hidden = !editing;
   form.querySelector('[data-edit-suggestion]').hidden = editing;
   form.querySelector('[data-cancel-edit]').hidden = !editing;
@@ -2253,10 +2273,10 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     </section>` : ''}
       </div>
       ${fromEngine ? dealNextStepsHtml(detail, stepToday, {
-        addStep: ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add step</summary>${dealUpdateFormHtml(true, today)}</details>` : '',
+        addStep: ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add step</summary>${dealUpdateFormHtml(true)}</details>` : '',
         callReview: engineMode ? callReviewHtml : '',
         askDoc: engineMode ? `<a class="btn btn-quiet" href="/doc-chats?deal=${encodeURIComponent(d.id)}&amp;workflow=deal_follow_up">Ask Doc for an update</a>` : '' })
-      : ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add next step</summary>${dealUpdateFormHtml(true, today)}</details>` : ''}
+      : ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add next step</summary>${dealUpdateFormHtml(true)}</details>` : ''}
     ${tail}</section>`;
   const snapshotHtml = `<div data-detail-read="snapshot">
     <div class="deal-alert">${renderDealItems({...d,items:items.filter(item => item !== nextItem)},{today:stepToday,buttons:true,empty:false,itemOwners})}</div>
@@ -2269,7 +2289,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     <div data-detail-read="add-critical-date" data-available="${canAddCriticalDate}">${canAddCriticalDate ? criticalDateFormHtml() : ''}</div>
     <div class="deal-freshness"><time id="detailUpdated" title="Last updated"></time><button class="btn icon-btn" type="button" data-refresh-detail aria-label="Refresh deal" title="Refresh">↻</button></div><p id="detailReadStatus" role="status"></p>
     ${fromEngine ? `<p id="detailStepStatus" role="status"></p><div class="deal-parked-line" data-detail-read="parked">${parked ? `${parkingSummary}${controlsAvailable ? `<button type="button" class="btn" data-revive="${esc(d.id)}">Revive</button>` : ''}` : ''}</div>` : ''}
-    <div data-detail-read="path">${dealPathHtml({ phases: COLUMNS, current: columnByValue(d.phase)?.slug ?? null, checklist: detail.checklist, showTodos: fromEngine, today, canMove: controlsAvailable && !parked, focusedItem: focusedChecklistItem(d.id) })}</div>${fromEngine ? `<div class="deal-overview-grid">${stepsHtml(`${snapshotHtml}${ownStep ? '' : dealUpdateFormHtml(false, today)}`)}
+    <div data-detail-read="path">${dealPathHtml({ phases: COLUMNS, current: columnByValue(d.phase)?.slug ?? null, checklist: detail.checklist, showTodos: fromEngine, today, canMove: controlsAvailable && !parked, focusedItem: focusedChecklistItem(d.id) })}</div>${fromEngine ? `<div class="deal-overview-grid">${stepsHtml(`${snapshotHtml}${ownStep ? '' : dealUpdateFormHtml(false)}`)}
       <div data-detail-read="latest">${renderLatestActivity(detail, { planTours, note: activityNoteDrafts.get(d.id) ?? '', canNote: Boolean(state.selfActor), ports: activityPorts })}</div>
       <div class="deal-overview-side">
         <div data-detail-read="invoice">${dealInvoiceHtml(detail.invoice, dateCaption)}</div>
@@ -2278,7 +2298,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
         <div class="deal-park-line" data-detail-read="parking" data-parked="${parked}" data-next-parking="${nextParking}" data-available="${controlsAvailable}">${controlsAvailable && !parked ? parkFormHtml(nextParking) : ''}</div>
       </div></div>` : `${stepsHtml(snapshotHtml)}
     <div data-detail-read="checklist"></div>
-    ${ownStep ? '' : dealUpdateFormHtml(false, today)}
+    ${ownStep ? '' : dealUpdateFormHtml(false)}
     <section id="panelEmailFollowups" aria-label="Email follow-ups"><p role="status">Updating email follow-ups…</p></section>
     ${engineMode ? `${callReviewHtml}\n    ` : ''}${requirementEmailHtml(d)}
     <div data-detail-read="vendors">${renderDealVendors(d.vendors)}</div>${ownerHtml}${prospectHtml}
@@ -2370,8 +2390,8 @@ function showActivityItem(key) {
   if (key) $('activityPaneTitle')?.focus();
   else fresh.querySelector(`[data-activity-open="${CSS.escape(current.querySelector('.activity-open[aria-current]')?.dataset.activityOpen ?? '')}"]`)?.focus();
 }
-function dealUpdateFormHtml(stepEditor, today) {
-  const stepFields = `<div class="deal-next-step-fields"><label for="dealUpdateStep">${stepEditor ? 'Your next step' : 'Next step'}</label><textarea id="dealUpdateStep" name="step" maxlength="10000" autocomplete="off"></textarea><label for="dealUpdateDate">Next date</label><input id="dealUpdateDate" name="date" type="date" min="${today}"><small id="detailUpdateDateHint" hidden>Current next date is overdue.</small></div>`;
+function dealUpdateFormHtml(stepEditor) {
+  const stepFields = `<div class="deal-next-step-fields"><label for="dealUpdateStep">${stepEditor ? 'Your next step' : 'Next step'}</label><textarea id="dealUpdateStep" name="step" maxlength="10000" autocomplete="off"></textarea><label for="dealUpdateDate">Next date</label><input id="dealUpdateDate" name="date" type="date" min="${businessDay()}"><small id="detailUpdateDateHint" hidden>Current next date is overdue.</small></div>`;
   const noteField = `<label for="dealUpdate">${stepEditor ? 'Note' : 'Update'}</label><textarea id="dealUpdate" name="text" rows="2" maxlength="10000"${stepEditor ? '' : ' required'}></textarea>`;
   return `<form id="detailUpdateForm" class="deal-update-form" novalidate>
     ${stepEditor ? `${stepFields}<details id="detailNoteEditor"><summary>Add a note</summary>${noteField}</details>`
@@ -2499,7 +2519,8 @@ async function readPanel(id) {
         if (fresh.dataset.detailRead === 'parking' && fresh.dataset.parked === 'false'
             && current.dataset.parked === 'false' && current.dataset.nextParking === fresh.dataset.nextParking
             && current.dataset.available === fresh.dataset.available) continue;
-        if (current.innerHTML !== fresh.innerHTML) {
+        if (current.innerHTML !== fresh.innerHTML
+            && !(fresh.dataset.detailRead === 'suggested' && sameSuggestionMarkup(current, fresh))) {
           const expanded = new Set([...current.querySelectorAll('.deal-note details[open]')].map(n => n.closest('.deal-note').dataset.id));
           const focused = current.contains(document.activeElement) ? document.activeElement : null;
           const focusIdentity = focused?.dataset.detailFocus;

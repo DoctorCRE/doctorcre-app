@@ -22,8 +22,15 @@ function isView(value: unknown): value is SavedView {
   );
 }
 
+function readViews(storage: Storage, key: string): SavedView[] {
+  const stored: unknown = JSON.parse(storage.getItem(key) ?? "[]");
+  return Array.isArray(stored) ? stored.filter(isView).slice(0, MAX_VIEWS) : [];
+}
+
 export function mountSavedListViews(host: HTMLElement, options: ViewOptions) {
   const doc = host.ownerDocument;
+  const window = doc.defaultView;
+  if (!window) return;
   const trigger = doc.createElement("button");
   trigger.type = "button";
   trigger.className = "btn saved-list-views-trigger";
@@ -51,7 +58,6 @@ export function mountSavedListViews(host: HTMLElement, options: ViewOptions) {
   if (!entries || !status || !input) return;
 
   let key: string | null = null;
-  let views: SavedView[] = [];
   let generation = 0;
 
   async function storageKey() {
@@ -60,7 +66,7 @@ export function mountSavedListViews(host: HTMLElement, options: ViewOptions) {
     return actor && list === options.list() ? `doctorcre.list-views.v1:${list}:${encodeURIComponent(actor)}` : null;
   }
 
-  const render = () => {
+  const render = (views: SavedView[]) => {
     entries.replaceChildren();
     if (views.length === 0) {
       entries.textContent = "No saved views";
@@ -98,14 +104,12 @@ export function mountSavedListViews(host: HTMLElement, options: ViewOptions) {
     }
     if (dialog.open) return;
     key = scopedKey;
-    views = [];
     try {
-      const stored: unknown = JSON.parse(doc.defaultView?.localStorage.getItem(key) ?? "[]");
-      if (Array.isArray(stored)) views = stored.filter(isView).slice(0, MAX_VIEWS);
+      render(readViews(window.localStorage, scopedKey));
     } catch {
+      render([]);
       status.textContent = "Saved views could not be read.";
     }
-    render();
     dialog.showModal();
   });
 
@@ -113,12 +117,11 @@ export function mountSavedListViews(host: HTMLElement, options: ViewOptions) {
   dialog.addEventListener("close", () => {
     ++generation;
     key = null;
-    views = [];
     entries.replaceChildren();
     status.textContent = "";
     input.value = "";
   });
-  doc.defaultView?.addEventListener(
+  window.addEventListener(
     "doctorcre-session-invalidated",
     () => {
       ++generation;
@@ -134,24 +137,33 @@ export function mountSavedListViews(host: HTMLElement, options: ViewOptions) {
     const name = input.value.trim();
     const filters = options.capture();
     const openGeneration = generation;
+    const scopedKey = key;
+    const list = options.list();
     const verified = await storageKey().catch(() => null);
-    if (!name || !dialog.open || !key || key !== verified || generation !== openGeneration) return;
-    const next = [...views.filter((view) => view.name !== name), { name, filters }];
-    if (next.length > MAX_VIEWS) {
-      status.textContent = "You can save up to 12 views.";
-      return;
-    }
+    if (!name || !scopedKey || scopedKey !== verified) return;
+    const save = () => {
+      if (!dialog.open || key !== scopedKey || generation !== openGeneration || options.list() !== list) return;
+      const storage = window.localStorage;
+      const saved = readViews(storage, scopedKey);
+      const next = [...saved.filter((view) => view.name !== name), { name, filters }];
+      if (next.length > MAX_VIEWS) {
+        render(saved);
+        status.textContent = "You can save up to 12 views.";
+        return;
+      }
+      storage.setItem(scopedKey, JSON.stringify(next));
+      render(next);
+      status.textContent = "View saved on this device.";
+      input.value = "";
+      input.focus();
+    };
     try {
-      doc.defaultView?.localStorage.setItem(key, JSON.stringify(next));
+      const locks = window.navigator.locks;
+      if (locks) await locks.request(scopedKey, save);
+      else save();
     } catch {
-      status.textContent = "Could not save this view.";
-      return;
+      if (key === scopedKey && generation === openGeneration) status.textContent = "Could not save this view.";
     }
-    views = next;
-    render();
-    status.textContent = "View saved on this device.";
-    input.value = "";
-    input.focus();
   });
   return trigger;
 }

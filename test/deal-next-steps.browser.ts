@@ -369,6 +369,23 @@ for (const [width, height] of [
     assert.equal(await suggestion.getByLabel("Due date").inputValue(), "2026-11-27", "Escape keeps the date");
   });
 
+test("Deal refresh keeps keyboard focus in an open suggestion date editor", async (t) => {
+  const { page, tile } = await openDeal(t, { width: 390, height: 844 }, "light");
+  const suggestion = tile.getByRole("listitem", { name: "Ask the landlord whether rent can start in March" });
+  await suggestion.getByRole("button", { name: "Edit" }).click();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  const tomorrow = suggestion.getByRole("button", { name: "Tomorrow", exact: true });
+  assert.equal(await tomorrow.and(page.locator(":focus")).count(), 1);
+  const original = await tomorrow.elementHandle();
+
+  await page.clock.setFixedTime(new Date("2026-11-25T17:00:01Z"));
+  await page.getByRole("button", { name: "Refresh deal" }).dispatchEvent("click");
+  await page.locator('#recordPanel[data-updated="2026-11-25T17:00:01.000Z"]').waitFor();
+
+  assert.equal(await original.evaluate((button) => button === document.activeElement), true);
+});
+
 test("A suggestion's email is read once while the deal reads again", async (t) => {
   const { tile, emailReads, releaseEmail } = await openDeal(t, { width: 1440, height: 772 }, "light", {
     holdEmail: true,
@@ -506,9 +523,14 @@ test("typed dates preview the same Central day before a next step or critical da
   await page.getByRole("button", { name: "+ Add date", exact: true }).click();
   const critical = page.getByRole("dialog", { name: "Add critical date" });
   await critical.getByLabel("Kind").selectOption("lease_end");
-  await critical.getByLabel("Date", { exact: true }).fill("dec 4");
-  await critical.getByText("Friday, December 4, 2026", { exact: true }).waitFor();
   await critical.getByLabel("Where did this date come from?").fill("Example lease");
+  const criticalDate = critical.getByLabel("Date", { exact: true });
+  await criticalDate.fill("   ");
+  await critical.getByRole("button", { name: "Save critical date" }).click();
+  assert.equal(await critical.getByText("Enter a date.", { exact: true }).count(), 1);
+  assert.equal(writes.length, 1);
+  await criticalDate.fill("dec 4");
+  await critical.getByText("Friday, December 4, 2026", { exact: true }).waitFor();
   await critical.getByRole("button", { name: "Save critical date" }).click();
   await critical.waitFor({ state: "hidden" });
 

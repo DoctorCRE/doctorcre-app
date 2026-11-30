@@ -15,14 +15,15 @@ test("QA-005 the Opportunity card can be opened above the phone controls", {
   await expect(opener).toBeVisible();
   await opener.scrollIntoView();
   const unobstructed = await browser.evaluate(() => {
-    const button = document.querySelector("#leadBoard .lead-open");
+    const button = Array.from(document.querySelectorAll("#leadBoard .lead-open")).find(
+      (candidate) => candidate.textContent.trim() === "Dr. Demo 12",
+    );
     if (!button) return false;
     const { left, top, width, height } = button.getBoundingClientRect();
     // The control size follows the pointer: 44px on touch, 32px with a mouse.
     const floor = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--touch"));
-    return (
-      width >= floor && height >= floor && document.elementFromPoint(left + width / 2, top + height / 2) === button
-    );
+    const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+    return width >= floor && height >= floor && button.contains(hit);
   });
   expect(unobstructed).toBe(true);
   await opener.click();

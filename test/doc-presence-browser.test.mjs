@@ -71,7 +71,7 @@ async function producerRoute(route,{url,fixture}) {
 }
 test('versioned Leads details bind popup identity and native close clears it',async t=>{
  const {page,goto}=await setup(t,{onRoute:producerRoute});await goto('/leads?mode=live');
- await page.locator('.lead-card').first().click();
+ await page.locator('.lead-open').first().click();
  await page.waitForFunction(()=>document.querySelector('#detailBody')?.textContent.includes('Captured correspondence'));let c=await readContext(page);
  assert.equal(c.ready,true,JSON.stringify(c));assert.deepEqual(c.selected,{kind:'lead',id:workspace().leads[0].id});assert.equal(c.active.title,'Dr. Example 1');
  await escapeRecord(page,'#leadDetail');assert.equal((await readContext(page)).selected,null);
@@ -104,7 +104,7 @@ test('held Leads collection recovers in the current local filter before opening 
 });
 test('close readiness waits until queued context cleanup finishes',async t=>{
  const {page,goto}=await setup(t,{onRoute:producerRoute});await goto('/leads?mode=live');
- await page.locator('.lead-card').first().click();
+ await page.locator('.lead-open').first().click();
  await page.evaluate(async()=>{
   const c=(await import('/js/doc-context.js')).pageDocContext,select=c.select;
   c.select=(kind,id)=>id===null?setTimeout(()=>select(kind,id),250):select(kind,id);
@@ -135,7 +135,7 @@ for(const dataset of ['clients','vendors'])test(`R12/R13/R18 ${dataset} facts an
   if(url.pathname==='/mcp'&&route.request().postDataJSON().params.name==='find-and-catch-up'){
    await rpc(route,{state:'completed',match:{kind:dataset==='clients'?'client':'vendor',target:dataset==='clients'?'C-DEMO-1':'V-DEMO-1'},catch_up:{timeline:[{summary:'Older review',occurred_at:'2026-10-01T10:00:00Z'},{summary:'Newer review',occurred_at:'2026-10-01T11:00:00Z'}]}});return true;
   }return false;
- }});await goto('/'+dataset+'?all=true&mode=live');await page.locator('.record-row').first().click();await page.waitForFunction(()=>document.querySelector('#recordActivity')?.textContent.includes('Newer review'));
+ }});await goto('/'+dataset+'?all=true&mode=live');await page.locator('.record-row .row-name').first().click();await page.waitForFunction(()=>document.querySelector('#recordActivity')?.textContent.includes('Newer review'));
  const c=await readContext(page);assert.equal(c.ready,true);assert.equal(c.active.fields.find(f=>f.label==='Owner').value,'Joe');assert.equal(c.active.fields.find(f=>f.label==='Status').value,dataset==='clients'?'Active deal':'Warm');assert.equal(c.active.activity[0]?.text,'Newer review');
 });
 test('R11/R18 Search results support positive context through live MCP',async t=>{
@@ -167,7 +167,7 @@ test('R11/R12 valid empty directory activity remains an authorized empty read',a
  const {page,goto}=await setup(t,{onRoute:async(route,{url})=>{
   if(url.pathname.startsWith('/api/v1/business/')){await route.fulfill({json:directoryFixture(url.href)});return true;}
   if(url.pathname==='/mcp'&&route.request().postDataJSON().params.name==='find-and-catch-up'){await rpc(route,{state:'completed',match:{kind:'client',target:'C-DEMO-1'},catch_up:{timeline:[]}});return true;}return false;
- }});await goto('/clients?all=true&mode=live');await page.locator('.record-row').first().click();await page.waitForFunction(()=>document.querySelector('#recordActivity')?.textContent.includes('No recent activity'));
+ }});await goto('/clients?all=true&mode=live');await page.locator('.record-row .row-name').first().click();await page.waitForFunction(()=>document.querySelector('#recordActivity')?.textContent.includes('No recent activity'));
  const c=await readContext(page);assert.equal(c.ready,true);assert.deepEqual(c.active.activity,[]);
 });
 
@@ -244,7 +244,7 @@ for(const trigger of ['resume','identity-failure']) test(`F9 Leads ${trigger} cl
   if(hold && env.url.pathname==='/auth/session'){await held;if(trigger==='identity-failure'){await route.fulfill({status:503,body:''});return true;}}
   return producerRoute(route,env);
  }});
- await goto('/leads?mode=live');await page.locator('.lead-card').first().click();
+ await goto('/leads?mode=live');await page.locator('.lead-open').first().click();
  await page.waitForFunction(()=>window.docContext?.snapshot().active);
  hold=true;
  const suspended=await page.evaluate(trigger=>{
@@ -261,7 +261,7 @@ for(const trigger of ['resume','identity-failure']) test(`F9 Leads ${trigger} cl
 
 test('F9 ordinary Leads refresh restores the open detail context after revalidation',async t=>{
  const {page,goto}=await setup(t,{onRoute:producerRoute});await goto('/leads?mode=live');
- await page.locator('.lead-card').first().click();await page.waitForFunction(()=>window.docContext?.snapshot().active);
+ await page.locator('.lead-open').first().click();await page.waitForFunction(()=>window.docContext?.snapshot().active);
  await page.locator('#refreshBoard').evaluate(node=>node.click());
  await page.waitForFunction(()=>document.getElementById('leadBoard').getAttribute('aria-busy')==='false');
  const c=await readContext(page);assert.equal(c.ready,true);assert.equal(c.active?.title,'Dr. Example 1');
