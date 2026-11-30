@@ -367,12 +367,16 @@ export function mountRecordPanel(options: Options) {
   }
 
   async function move(action: () => void) {
-    if (guarding || traversal || leaving || !partner) return;
+    if (guarding || (navigation && traversal) || leaving || !partner) return;
     const from = entry;
     const revision = popVersion;
     guarding = true;
     try {
-      if ((await allowDeparture()) && entry === from && revision === popVersion && !leaving && !traversal) action();
+      if ((await allowDeparture()) && entry === from && revision === popVersion && !leaving) {
+        // Legacy history.go can do nothing without sending a popstate.
+        traversal = null;
+        action();
+      }
     } finally {
       guarding = false;
     }
@@ -427,6 +431,31 @@ export function mountRecordPanel(options: Options) {
     history.go(offset);
   }
 
+  function traverseTo(nav: Navigation, key: string, pending: Traversal, unavailable: () => void) {
+    traversal = pending;
+    const reject = () => {
+      if (traversal !== pending) return;
+      traversal = null;
+      unavailable();
+    };
+    const { committed } = nav.traverseTo(key);
+    if (committed) void committed.catch(reject);
+    else reject();
+  }
+
+  function backTo(point: Point | null, replace: () => void) {
+    if (!point || !immediatelyPrecedes(point, entry)) return replace();
+    if (!navigation) {
+      if (history.length > 1) return go(point, "approved", -1);
+      return replace();
+    }
+    const predecessor = navigation.entries()[(navigation.currentEntry?.index ?? -1) - 1];
+    if (!predecessor?.sameDocument || predecessor.key !== point.key || predecessor.url !== url(point.path).href) {
+      return replace();
+    }
+    traverseTo(navigation, predecessor.key, { point, kind: "approved" }, replace);
+  }
+
   function restoreEditorAsNewEntry() {
     const { origin, beside } = entry;
     // A new entry can still show the same record, but its old neighbors are unrelated.
@@ -441,16 +470,10 @@ export function mountRecordPanel(options: Options) {
       const href = url(entry.path).href;
       if (navigation.currentEntry?.key === key && location.href === href) return;
       if (navigation.entries().some((item) => item.key === key && item.sameDocument && item.url === href)) {
-        const restoring: Traversal = { point: currentPoint(), kind: "restore" };
-        traversal = restoring;
-        void navigation.traverseTo(key).committed?.catch(() => {
-          if (traversal !== restoring) return;
-          traversal = null;
-          restoreEditorAsNewEntry();
-        });
+        traverseTo(navigation, key, { point: currentPoint(), kind: "restore" }, restoreEditorAsNewEntry);
         return;
       }
-    } else if (target) {
+    } else if (!navigation && target && history.length > 1) {
       // Entry IDs can skip over unmanaged history, so only a recorded neighbor gives an offset.
       if (immediatelyPrecedes(target, entry)) {
         go(entry, "restore", 1);
@@ -564,8 +587,7 @@ export function mountRecordPanel(options: Options) {
     return move(() => {
       const point = returnPoint();
       if (!point) return;
-      if (immediatelyPrecedes(point, entry)) go(point, "approved", -1);
-      else write(point.path, "replaceState", { origin: entry.origin, beside: null });
+      backTo(point, () => write(point.path, "replaceState", { origin: entry.origin, beside: null }));
     });
   }
 
@@ -574,13 +596,11 @@ export function mountRecordPanel(options: Options) {
       if (selection.mode === "host") return;
       const origin = currentOrigin();
       const path = origin?.path ?? pathOf(fallback(entry.path));
-      if (origin && immediatelyPrecedes(origin, entry)) {
-        go(origin, "approved", -1);
-      } else {
+      backTo(origin, () => {
         rememberClose(path);
         write(path, "replaceState", { origin: null, beside: null }, origin);
         if (!origin) restoreFocus(null);
-      }
+      });
     });
   }
 

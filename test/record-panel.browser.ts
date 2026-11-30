@@ -89,6 +89,13 @@ function fixture(page: Page, ...action: Action) {
   }, action);
 }
 
+async function returnToOldestRetainedEntry(page: Page) {
+  for (let visit = 0; visit < 49; visit++) {
+    await fixture(page, "leaveForBoard");
+  }
+  await page.evaluate(() => history.go(-49));
+}
+
 for (const width of [390, 1440]) {
   test(`${width}px restores the exact source, host position, and focus across expansion and close`, async (t) => {
     const filtered = `${board}&search=Example%20Suite`;
@@ -132,6 +139,69 @@ for (const width of [390, 1440]) {
       loadedExtent: 30,
       scroll: 47,
     });
+  });
+
+  for (const action of ["Close record", "Return beside"]) {
+    test(`${width}px ${action} still works after Chromium evicts the preceding entry`, async (t) => {
+      const page = await open(t, width);
+      await click(page, "deal");
+      await expect(title(page)).toHaveText("Example deal");
+      const beside = page.url();
+      if (action === "Return beside") {
+        await page.getByRole("button", { name: "Open as page" }).click();
+        await expect(page).toHaveURL(`${origin}/deals?deal=deal-one`);
+      }
+      const record = page.url();
+
+      await returnToOldestRetainedEntry(page);
+      await expect(page).toHaveURL(record);
+      await expect(title(page)).toHaveText("Example deal");
+      assert.equal(await page.evaluate(() => navigation.currentEntry?.index), 0);
+
+      await page.getByRole("button", { name: action }).click();
+      await expect(page).toHaveURL(action === "Return beside" ? beside : origin + board);
+      assert.equal(await page.evaluate(() => navigation.currentEntry?.index), 0);
+      assert.equal(await page.evaluate(() => history.length), 50);
+      if (action === "Return beside") {
+        await expect(title(page)).toHaveText("Example deal");
+        await close(page);
+      }
+      await expect(title(page)).toBeHidden();
+      await expect(page.locator("#deal")).toBeFocused();
+      await expect(reopen(page)).toBeVisible();
+      await click(page, "another");
+      await expect(page).toHaveURL(`${origin + board}&beside=deal%3Adeal-two`);
+    });
+  }
+
+  test(`${width}px can still open as a page after Close finds no legacy history entry`, async (t) => {
+    const page = await open(t, width);
+    await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
+    await page.reload();
+    await click(page, "deal");
+    const beside = page.url();
+    await returnToOldestRetainedEntry(page);
+    await expect(page).toHaveURL(beside);
+    await expect(title(page)).toHaveText("Example deal");
+
+    await close(page);
+    await page.getByRole("button", { name: "Open as page" }).click();
+    await expect(page).toHaveURL(`${origin}/deals?deal=deal-one`);
+  });
+
+  test(`${width}px closes in place when the browser rejects the history traversal`, async (t) => {
+    const page = await open(t, width);
+    await click(page, "deal");
+    await page.evaluate(() => {
+      navigation.addEventListener("navigate", (event) => event.preventDefault(), { once: true });
+    });
+
+    await close(page);
+    await expect(page).toHaveURL(origin + board);
+    assert.equal(await page.evaluate(() => navigation.currentEntry?.index), 1);
+    await expect(reopen(page)).toBeVisible();
+    await reopen(page).click();
+    await expect(title(page)).toHaveText("Example deal");
   });
 
   test(`${width}px returns focus to the row or host heading when the opener disappears`, async (t) => {
