@@ -562,8 +562,10 @@ for (const storageBlocked of [false, true]) {
       await composer.fill("Unsent first question");
       await page.reload();
       await expect(composer).toHaveValue("Unsent first question");
+      // Retire the old document before the fixture starts answering as the next partner.
+      await page.goto("about:blank");
       actor = "dell";
-      await page.reload();
+      await page.goto(start, { waitUntil: "commit" });
       await expect(composer).toBeEnabled();
       await expect(composer).toHaveValue("");
       await page.goto(chat);
