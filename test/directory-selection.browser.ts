@@ -251,16 +251,6 @@ async function routeVendorResults(page: Page, roster = vendorRoster()) {
   });
 }
 
-async function collapseResults(page: Page) {
-  const results = page.getByRole("list", { name: "Selection results" });
-  await results.focus();
-  await page.keyboard.press("Escape");
-  const toggle = page.getByText("Group selection", { exact: true });
-  await expect(toggle).toBeFocused();
-  await expect(results).toBeHidden();
-  return toggle;
-}
-
 for (const [width, theme] of [
   [390, "dark"],
   [1440, "light"],
@@ -550,6 +540,9 @@ for (const [width, theme] of [
     await page.getByText("Demo Partner 01", { exact: true }).waitFor();
     const initialTop = await tableTop();
     for (let n = 1; n <= 20; n++) await selectRecord(page, `Demo Partner ${String(n).padStart(2, "0")}`, width);
+    const toggle = page.getByRole("button", { name: "Group selection", exact: true });
+    if (width === 390) await toggle.tap();
+    else await toggle.click();
     await page.getByLabel("Relationship for selected vendors").selectOption("core");
     await page.getByRole("button", { name: "Set relationship for selected vendors" }).click();
     await page
@@ -565,10 +558,13 @@ for (const [width, theme] of [
     if (width === 1440) {
       assert.equal(await tableTop(), initialTop);
     } else {
-      const toggle = await collapseResults(page);
+      await results.focus();
+      await page.keyboard.press("Escape");
+      await expect(toggle).toBeFocused();
+      await expect(results).toBeHidden();
       const hitTarget = await toggle.boundingBox();
       assert.ok(hitTarget && hitTarget.height >= 44);
-      await toggle.tap();
+      await toggle.press("Enter");
       const button = await undo.last().boundingBox();
       assert.ok(button && button.height >= 44);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -649,6 +645,8 @@ for (const [width, theme] of [
     assert.equal(await page.getByRole("checkbox", { name: "Select Demo Partner 01", exact: true }).isChecked(), true);
     await page.locator("#searchInput").fill("Demo Partner 01");
     await page.getByText("1 vendor", { exact: false }).first().waitFor();
+    const toggle = page.getByRole("button", { name: "Group selection", exact: true });
+    await toggle.click();
     await page.getByLabel("Relationship for selected vendors").selectOption("parked");
     await page.getByLabel("Reason for selected vendors").fill("Example ruling reason");
     await page.getByRole("button", { name: "Set relationship for selected vendors" }).click();
@@ -690,6 +688,11 @@ for (const [width, theme] of [
     assert.notEqual(inverse?.key, original.key);
     assert.deepEqual({ level: first.relationship_level, ruling: first.recorded_disposition, reason }, prior);
     await page.locator(`[data-record-id="${first.id}"] .row-name[data-relationship="avoid"]`).waitFor();
+    await page
+      .getByRole("dialog", { name: "Group selection" })
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
+    await expect(toggle).toBeFocused();
     await page.locator(`[data-record-id="${first.id}"]`).click();
     await page.locator("#recordTitle").getByText("Demo Partner 01", { exact: true }).waitFor();
     await page.locator(".rel-reason").getByText(prior.reason, { exact: true }).waitFor();
@@ -755,13 +758,62 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByText("Demo Partner 01", { exact: true }).waitFor();
     const initialRows = await wholeRows();
     assert.ok(initialRows >= 11, `initial table shows ${initialRows} whole vendor rows`);
-    for (let n = 1; n <= 39; n += 2) await selectRecord(page, `Demo Partner ${String(n).padStart(2, "0")}`, 1280);
-    await page.getByLabel("Relationship for selected vendors").selectOption("core");
-    await page.getByRole("button", { name: "Set relationship for selected vendors" }).click();
-    await page
-      .getByRole("dialog", { name: "Review Set relationship" })
-      .getByRole("button", { name: "Set relationship", exact: true })
-      .click();
+    const filters = territories.or(page.getByRole("group", { name: "Show only" }).getByRole("button"));
+    const obscuredFilters = () =>
+      filters.evaluateAll((buttons) =>
+        buttons
+          .filter((button) => {
+            const { x, y, width, height } = button.getBoundingClientRect();
+            return !button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+          })
+          .map((button) => button.textContent?.trim()),
+      );
+    await expect(filters).toHaveCount(30);
+    await selectRecord(page, "Demo Partner 01", 1280);
+    assert.deepEqual(await obscuredFilters(), [], "selecting a vendor keeps all 30 filters clickable");
+    assert.deepEqual(await obscuredFacts(), [], "selecting a vendor keeps all 11 rows readable");
+
+    const toggle = page.getByRole("button", { name: "Group selection", exact: true });
+    const tray = page.getByRole("dialog", { name: "Group selection" });
+    const relationship = tray.getByLabel("Relationship for selected vendors");
+    const submit = tray.getByRole("button", { name: "Set relationship for selected vendors" });
+    const review = page.getByRole("dialog", { name: "Review Set relationship" });
+    await toggle.click();
+    await relationship.selectOption("core");
+    await submit.click();
+    await review.getByRole("button", { name: "Cancel" }).click();
+    await expect(submit).toBeFocused();
+    await submit.click();
+    await review.getByRole("button", { name: "Remove Demo Partner 01" }).click();
+    await review.getByRole("button", { name: "Cancel" }).click({ timeout: 3_000 });
+    await tray.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(toggle).toBeHidden();
+
+    await selectRecord(page, "Demo Partner 01", 1280);
+    for (let n = 3; n <= 39; n += 2) await selectRecord(page, `Demo Partner ${String(n).padStart(2, "0")}`, 1280);
+    await table.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    assert.deepEqual(await obscuredFilters(), [], "a full selection keeps all 30 filters clickable");
+    assert.deepEqual(await obscuredFacts(), [], "a full selection keeps all 11 rows readable");
+
+    await toggle.press("Space");
+    await relationship.focus();
+    for (const key of ["Shift+Tab", "Tab"]) {
+      for (let n = 0; n < 8; n++) {
+        await page.keyboard.press(key);
+        assert.equal(
+          await tray.evaluate(
+            (dialog) => dialog.contains(document.activeElement) || document.activeElement === document.body,
+          ),
+          true,
+          `${key} keeps focus off the workspace behind Group selection`,
+        );
+      }
+    }
+    await relationship.selectOption("core");
+    await submit.click();
+    await review.getByRole("button", { name: "Set relationship", exact: true }).click();
 
     const results = page.getByRole("list", { name: "Selection results" });
     await results.getByRole("button", { name: "Undo", exact: true }).nth(19).waitFor();
@@ -770,13 +822,11 @@ for (const theme of ["light", "dark"] as const) {
       element.scrollTop = 0;
     });
     assert.equal(await wholeRows(), initialRows, "the results tray takes no height from the table");
-    const afterSave = await obscuredFacts();
-    const toggle = await collapseResults(page);
-    assert.deepEqual(
-      { afterSave, afterEscape: await obscuredFacts() },
-      { afterSave: [], afterEscape: [] },
-      "all 11 Territory and Location values stay readable",
-    );
+    await page.keyboard.press("Escape");
+    await expect(tray).toBeHidden();
+    await expect(toggle).toBeFocused();
+    assert.deepEqual(await obscuredFilters(), [], "Escape restores access to all 30 filters");
+    assert.deepEqual(await obscuredFacts(), [], "Escape reveals all 11 Territory and Location values");
     assert.equal(await wholeRows(), initialRows, "collapsing the results takes no height from the table");
     await toggle.press("Enter");
     const undo = results.getByRole("button", { name: "Undo", exact: true });
@@ -784,9 +834,14 @@ for (const theme of ["light", "dark"] as const) {
     await undo.last().focus();
     await page.keyboard.press("Enter");
     await expect(results.getByText("Undone", { exact: true })).toBeVisible();
-    await collapseResults(page);
+    await tray.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(toggle).toBeFocused();
+    assert.deepEqual(await obscuredFilters(), [], "Close restores access to all 30 filters");
+    assert.deepEqual(await obscuredFacts(), [], "Close reveals all 11 Territory and Location values");
     await selectRecord(page, "Demo Partner 21", 1280);
-    await expect(page.getByText("1 selected", { exact: true })).toBeVisible();
+    await expect(tray).toBeHidden();
+    await toggle.click();
+    await expect(tray.getByText("1 selected", { exact: true })).toBeVisible();
   });
 }
 

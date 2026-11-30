@@ -788,63 +788,18 @@ html[data-vendor-territory-tiles] .business-shell:has(.vendor-territories:not([h
 .record-item > [data-quick-menu] { position: absolute; inset-block-start: 0; inset-inline-end: calc(0px - var(--touch) - var(--space-1)); width: var(--touch); height: var(--touch); padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--fg-muted); cursor: pointer; }
 .record-item > [data-quick-menu]:is(:hover, :focus-visible) { background: var(--surface-2); color: var(--fg); }
 
-.directory-selection {
-  position: fixed;
-  z-index: 30;
-  left: 50%;
-  bottom: calc(var(--layout-bottom) + var(--space-2));
-  translate: -50%;
-  max-width: min(32rem, calc(100vw - 2 * var(--space-4)));
-  max-height: min(26rem, 48dvh);
-  overflow: auto;
-  overflow-wrap: anywhere;
-  padding: var(--space-2) var(--space-3);
-  border: var(--hairline-width) solid var(--hairline-strong);
-  border-radius: var(--radius-3);
-  background: var(--surface-1);
-  color: var(--fg);
-  box-shadow: var(--shadow-overlay);
+.table-toolbar:has(> .directory-selection:not([hidden])) { display: flex; align-items: start; gap: var(--space-2); }
+.directory-selection { flex: none; }
+.directory-selection-results { max-height: min(16rem, 40dvh); overflow-y: auto; overflow-wrap: anywhere; }
+.directory-selection-dialog form:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.directory-selection > button, :is(.directory-selection-dialog, .directory-selection-review) :is(button, select, textarea) { max-width: 100%; min-height: var(--touch); padding: var(--space-1) var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; }
+.directory-selection > button:focus-visible, :is(.directory-selection-dialog, .directory-selection-review) :focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
+.directory-selection > button { border-radius: var(--radius-round); }
+@media (min-width: 768px) and (pointer: fine) {
+  .directory-selection > button { min-height: 28px; padding: 0 var(--space-3); font-size: var(--font-size-1); }
 }
-.directory-selection > details > summary { min-height: var(--touch); align-content: center; cursor: pointer; }
-.directory-selection > details > summary:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
-@media (max-width: 767px) {
-  .directory-selection { left: var(--space-2); translate: none; max-width: calc(100vw - 2 * var(--touch) - 3 * var(--space-2)); }
-}
-.directory-selection-results { max-height: min(8rem, 16dvh); overflow-y: auto; }
-@media (min-width: 1024px) and (pointer: fine) {
-  .vendor-territories:not([hidden]) + .table-toolbar { display: flex; align-items: start; gap: var(--space-2); }
-  .vendor-territories:not([hidden]) + .table-toolbar .directory-selection {
-    position: static;
-    translate: none;
-    flex: none;
-    overflow: visible;
-    padding: 0 var(--space-3);
-    border-radius: var(--radius-round);
-    box-shadow: none;
-  }
-  .vendor-territories:not([hidden]) + .table-toolbar .directory-selection > details > summary {
-    min-height: 26px;
-    font-size: var(--font-size-1);
-  }
-  .vendor-territories:not([hidden]) + .table-toolbar .directory-selection-content {
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: 0;
-    width: min(32rem, 70%);
-    overflow: auto;
-    padding: var(--space-2) var(--space-3);
-    border: var(--hairline-width) solid var(--hairline-strong);
-    border-radius: var(--radius-3);
-    background: var(--surface-1);
-    box-shadow: var(--shadow-overlay);
-  }
-  .vendor-territories:not([hidden]) + .table-toolbar .directory-selection-results { max-height: none; overflow: visible; }
-}
-.directory-selection form:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-:is(.directory-selection, .directory-selection-review) :is(button, select, textarea) { max-width: 100%; min-height: var(--touch); padding: var(--space-1) var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; }
-:is(.directory-selection, .directory-selection-review) :focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
-.directory-selection-review { width: min(32rem, calc(100vw - 2 * var(--space-4))); max-height: 80dvh; padding: var(--space-4); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-3); background: var(--surface-1); color: var(--fg); }
-.directory-selection-review::backdrop { background: rgb(0 0 0 / .55); }
+:is(.directory-selection-dialog, .directory-selection-review) { width: min(32rem, calc(100vw - 2 * var(--space-4))); max-height: 80dvh; padding: var(--space-4); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-3); background: var(--surface-1); color: var(--fg); }
+:is(.directory-selection-dialog, .directory-selection-review)::backdrop { background: rgb(0 0 0 / .55); }
 .directory-selection-review button + button { margin-inline-start: var(--space-2); }
 .record-list:has(.directory-select) { padding-inline-end: calc(2 * (var(--touch) + var(--space-1))); }
 .record-item > .directory-select { position: absolute; inset-block-start: 0; inset-inline-end: calc(-2 * var(--touch) - var(--space-1)); display: grid; place-items: center; width: var(--touch); height: var(--touch); cursor: pointer; }

@@ -337,11 +337,6 @@ function isRelationship(value: string, words: Record<RelationshipKey, string>): 
 
 export function mountEngineDirectorySelection(host: HTMLElement, options: EngineHost) {
   const document = host.ownerDocument;
-  const tray = document.createElement("details");
-  const toggle = document.createElement("summary");
-  toggle.textContent = "Group selection";
-  const content = document.createElement("div");
-  content.className = "directory-selection-content";
   const panel = document.createElement("div");
   const form = document.createElement("form");
   const submit = document.createElement("button");
@@ -370,16 +365,43 @@ export function mountEngineDirectorySelection(host: HTMLElement, options: Engine
   form.append(submit);
   host.className = "directory-selection";
   host.hidden = true;
-  content.append(form, panel);
-  tray.append(toggle, content);
-  host.replaceChildren(tray);
-  tray.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !tray.open || tray.querySelector("dialog[open]")) return;
-    event.preventDefault();
-    event.stopPropagation();
-    tray.open = false;
-    toggle.focus({ preventScroll: true });
-  });
+  const vendorDialog = options.dataset === "vendors" ? document.createElement("dialog") : null;
+  let leadsTray: HTMLDetailsElement | undefined;
+  if (vendorDialog) {
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.textContent = "Group selection";
+    toggle.setAttribute("aria-haspopup", "dialog");
+    toggle.addEventListener("click", () => {
+      toggle.focus({ preventScroll: true });
+      vendorDialog.showModal();
+    });
+    vendorDialog.className = "directory-selection-dialog";
+    vendorDialog.setAttribute("aria-label", "Group selection");
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "Close";
+    close.autofocus = true;
+    close.addEventListener("click", () => vendorDialog.close());
+    vendorDialog.append(close, form, panel);
+    host.replaceChildren(toggle);
+    // Removing the last selection can hide the opener while Review is open.
+    document.body.append(vendorDialog);
+  } else {
+    const tray = document.createElement("details");
+    const toggle = document.createElement("summary");
+    toggle.textContent = "Group selection";
+    tray.append(toggle, form, panel);
+    host.replaceChildren(tray);
+    tray.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !tray.open || tray.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      tray.open = false;
+      toggle.focus({ preventScroll: true });
+    });
+    leadsTray = tray;
+  }
   let previousCount = 0;
   const selection = mountDirectorySelection(panel, {
     async send(intent) {
@@ -406,7 +428,7 @@ export function mountEngineDirectorySelection(host: HTMLElement, options: Engine
     onSaved: options.refresh,
     onSelection(count, ready, hasResults) {
       host.hidden = count === 0 && !hasResults;
-      if (count > previousCount) tray.open = true;
+      if (leadsTray && count > previousCount) leadsTray.open = true;
       previousCount = count;
       form.hidden = count === 0;
       submit.disabled = !ready;
@@ -433,6 +455,8 @@ export function mountEngineDirectorySelection(host: HTMLElement, options: Engine
     bind: selection.bind,
     dispose() {
       selection.dispose();
+      vendorDialog?.close();
+      vendorDialog?.remove();
       host.replaceChildren();
       host.hidden = true;
     },
