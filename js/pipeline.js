@@ -1,3 +1,4 @@
+import { saveStepItemProgress, stepChecklist } from './ui-step-item-progress.generated.js';
 import { repeatDateMessage, repeatMark, repeatOptions, writeStep } from "./ui-step-repeat.generated.js";
 import { createSharedNote, sharedNotesOn } from './leads-workspace-app.js';
 import { quickAddDeals, stepUnavailable, takeQuickAdd } from './ui-quick-add.generated.js';
@@ -2295,16 +2296,30 @@ function stepOrigin(step) {
 
 let repeatUndo;
 const completeStepKey = id => `complete-step:${state.selfActor}:${id}`;
+const savingStepItems = new Set();
+
+function dealStepChecklistHtml(checklist, canSave, saving) {
+  if (!checklist) return '';
+  return `<div class="step-checklist">
+    <p aria-live="polite">${esc(checklist.summary)}</p>
+    ${checklist.items.map(({id, text, date, checked}) => `<label>
+      <input type="checkbox" data-step-item="${esc(id)}" data-detail-focus="step-item-${esc(id)}"
+        ${checked ? 'checked' : ''}${canSave ? '' : ' disabled'}${saving ? ' aria-disabled="true"' : ''}>
+      <span>${date ? `<time datetime="${esc(date)}">${esc(date)}</time> · ` : ''}${esc(text)}</span>
+    </label>`).join('')}
+  </div>`;
+}
 
 function openStepOwnerHtml(step, textId, canSave, today) {
   const id = esc(step.id);
   const canFinish = canSave && dealStepVersion(step);
-  const saving = pendingCommand(commandState, completeStepKey(step.id))?.status === 'pending';
+  const savingItems = savingStepItems.has(step.id);
+  const saving = savingItems || pendingCommand(commandState, completeStepKey(step.id))?.status === 'pending';
   const repeat = repeatMark(step.repeat_cadence);
-  return `<div class="deal-step-owner" role="group" aria-labelledby="${textId} step-owner-${id}"${stepFocusAttrs(step)}>
+  return `<div class="deal-step-owner" role="group" aria-labelledby="${textId} step-owner-${id}" data-open-step="${id}"${stepFocusAttrs(step)}>
     ${canFinish ? `<button class="deal-step-done" type="button" data-complete-step="${id}" data-detail-focus="done-${id}" aria-label="Done" title="Mark done" aria-describedby="${textId} step-owner-${id}"${saving ? ' aria-disabled="true"' : ''}></button>` : ''}
     <div><p id="step-owner-${id}">${esc(actorName(step.owner))} · ${dueDateHtml(calendarDay(step.due_on), today)}${repeat ? ` · <small>${repeat}</small>` : ''}</p>
-      ${stepOrigin(step)}</div>
+      ${stepOrigin(step)}${dealStepChecklistHtml(stepChecklist(step), canFinish, savingItems)}</div>
   </div>`;
 }
 
@@ -2315,13 +2330,18 @@ function openDealStepsHtml(detail, steps, today) {
   const undo = canUndo ? '<button type="button" class="btn" data-undo-repeat-step data-detail-focus="undo-repeat-step">Undo</button>' : '';
   const label = isClosedDeal(detail.deal) && steps.length ? 'Open before this deal ended' : 'Open';
   const canSave = detail.next_deal_saves && Number.isSafeInteger(detail.deal.seen);
-  const groups = Map.groupBy(steps, step => step.description.trim());
-  const rows = Array.from(groups, ([wording, owners]) => {
-    const { id, display_title: title = wording, display_instruction: instruction } = owners[0];
-    const textId = `step-text-${esc(id)}`;
+  const displayedSteps = steps.map(step => {
+    const description = step.description?.trim();
+    const { display_title: title = step.title || description, display_instruction: instruction = description } = step;
+    return { step, title, instruction: instruction && instruction !== title ? instruction : null };
+  });
+  const groups = Map.groupBy(displayedSteps, ({ title, instruction }) => JSON.stringify([title, instruction]));
+  const rows = Array.from(groups.values(), owners => {
+    const { step, title, instruction } = owners[0];
+    const textId = `step-text-${esc(step.id)}`;
     return `<li><strong id="${textId}">${esc(title)}</strong>
       ${instruction ? `<p>${esc(instruction)}</p>` : ''}
-      ${owners.map(step => openStepOwnerHtml(step, textId, canSave, today)).join('')}
+      ${owners.map(({ step }) => openStepOwnerHtml(step, textId, canSave, today)).join('')}
     </li>`;
   }).join('');
   return `<h3 class="deal-steps-group">${label}</h3>
@@ -2330,19 +2350,58 @@ function openDealStepsHtml(detail, steps, today) {
 
 function dealNextStepsHtml(detail, today, { addStep, callReview, askDoc }) {
   const openSteps = dealOwnerFirstSteps(detail.deal, detail.next_actions);
+  const checklists = (detail.next_actions ?? []).filter(step => step.title && step.status === 'open' && stepChecklist(step));
   return `<section class="deal-next-steps" aria-labelledby="deal-next-steps-heading">
     <h2 id="deal-next-steps-heading">Next steps</h2>${attentionLineHtml(detail.deal)}${addStep}
-    <div class="deal-open-steps" data-detail-read="open-steps">${openDealStepsHtml(detail, openSteps, today)}</div>
+    <div class="deal-open-steps" data-detail-read="open-steps">${openDealStepsHtml(detail, [...openSteps, ...checklists], today)}</div>
     <div data-detail-read="suggested">${dealSuggestionsHtml(detail, openSteps, today)}</div>
     ${callReview}${askDoc}
   </section>`;
 }
 
+function displayedDealStep(id) {
+  return state.panelDetail?.next_actions?.find(row => row.id === id && (row.status === 'open' || row.status === undefined));
+}
+
+async function changeDealStepItem(input) {
+  const group = input.closest('[data-open-step]');
+  const id = group?.dataset.openStep;
+  const step = displayedDealStep(id);
+  const item = stepChecklist(step)?.items.find(item => item.id === input.dataset.stepItem);
+  if (!item) return;
+  const completed = input.checked;
+  input.checked = item.checked;
+  if (!state.panelDetail?.next_deal_saves || !dealStepVersion(step) ||
+      savingStepItems.has(id) || pendingCommand(commandState, completeStepKey(id))?.status === 'pending') return;
+
+  const notice = $('detailStepStatus');
+  const controls = '[data-step-item], [data-complete-step]';
+  savingStepItems.add(id);
+  group.querySelectorAll(controls).forEach(control => control.setAttribute('aria-disabled', 'true'));
+  notice.textContent = 'Saving…';
+  try {
+    const result = await saveStepItemProgress(state.selfActor, id, item.id, {
+      base_version: step.change_id, completed,
+    }, sessionFetch);
+    if (!notice.isConnected) return;
+    const refreshed = !result.refresh || await refreshPanel({ changed: true });
+    if (notice.isConnected) notice.textContent = refreshed
+      ? result.message
+      : 'Could not refresh this step. Reload the deal to see the latest progress.';
+  } catch {
+    if (notice.isConnected) notice.textContent = 'Could not confirm this item changed. Try again.';
+  } finally {
+    savingStepItems.delete(id);
+    $('panelBody').querySelector(`[data-open-step="${CSS.escape(id)}"]`)?.querySelectorAll(controls)
+      .forEach(control => control.removeAttribute('aria-disabled'));
+  }
+}
+
 async function completeDealStep(button) {
   const detail = state.panelDetail;
-  const step = ordinaryOpenSteps(detail?.next_actions).find(row => row.id === button.dataset.completeStep);
+  const step = displayedDealStep(button.dataset.completeStep);
   const version = dealStepVersion(step);
-  if (!detail?.next_deal_saves || !version || button.getAttribute('aria-disabled') === 'true') return;
+  if (!detail?.next_deal_saves || !version || savingStepItems.has(step.id) || button.getAttribute('aria-disabled') === 'true') return;
   const operationKey = completeStepKey(step.id);
   const actor = state.selfActor;
   const notice = $('detailStepStatus');
@@ -3820,6 +3879,7 @@ function wire() {
     }
   });
   $('panelBody').addEventListener('change', async e => {
+    if (e.target.matches('[data-step-item]')) return changeDealStepItem(e.target);
     if (e.target.id === 'timelineType') {
       timelineType = e.target.value;
       $('workspace-activity').querySelectorAll('[data-event-type]').forEach(row => { row.hidden = Boolean(e.target.value && row.dataset.eventType !== e.target.value); });

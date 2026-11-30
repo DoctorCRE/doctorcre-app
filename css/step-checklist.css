@@ -1,0 +1,6 @@
+.step-checklist { min-width: 0; margin-block-start: var(--space-2); }
+.step-checklist > p { margin: 0; color: var(--fg-muted); font-size: var(--font-size-1); }
+.step-checklist > label { display: flex; align-items: center; gap: var(--space-2); min-height: var(--touch); overflow-wrap: anywhere; }
+.step-checklist > label:has(input:not([aria-disabled="true"], :disabled)) { cursor: pointer; }
+.step-checklist input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.step-checklist input[aria-disabled="true"] { cursor: wait; }
