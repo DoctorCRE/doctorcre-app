@@ -58,7 +58,7 @@ type Job = z.infer<typeof job>;
 type JobInput = z.infer<typeof input>;
 type Occurrence = z.infer<typeof occurrence>;
 type ChatPage = z.infer<typeof chatPage>;
-type Editor = { kind: "new" } | { kind: "edit"; job: Job };
+type Editor = { kind: "new" } | { kind: "edit" | "delete"; job: Job };
 type View = { kind: "loading" | "error" } | { kind: "ready"; jobs: Job[] };
 
 const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -294,7 +294,10 @@ function JobEditor({
   );
 }
 
-type Change = { kind: "save"; original: Job | null; value: JobInput } | { kind: "run"; job: Job };
+type Change =
+  | { kind: "save"; original: Job | null; value: JobInput }
+  | { kind: "run"; job: Job }
+  | { kind: "delete"; job: Job };
 
 export function DocStandingJobSettings({ request }: { request: DocLinkRequest }) {
   const [view, setView] = useState<View>({ kind: "loading" });
@@ -362,6 +365,29 @@ export function DocStandingJobSettings({ request }: { request: DocLinkRequest })
         await load(signal);
         return;
       }
+      if (action.kind === "delete") {
+        const { id, version } = action.job;
+        const response = await request(`${path}/${id}`, {
+          ...init,
+          method: "DELETE",
+          body: JSON.stringify({ version }),
+        });
+        if (signal.aborted) return;
+        if (response.status === 409 || response.status === 404) {
+          setEditor(null);
+          setNotice("This job changed. Review the list before deleting it.");
+          await load(signal);
+          return;
+        }
+        if (response.status !== 204) throw Error("Standing job delete failed");
+        runKeys.current.delete(id);
+        setView((current) =>
+          current.kind === "ready" ? { kind: "ready", jobs: current.jobs.filter((row) => row.id !== id) } : current,
+        );
+        setEditor(null);
+        setNotice("Job deleted.");
+        return;
+      }
       const { original, value } = action;
       const response = await request(original ? `${path}/${original.id}` : path, {
         ...init,
@@ -397,7 +423,11 @@ export function DocStandingJobSettings({ request }: { request: DocLinkRequest })
           await load(signal);
         } else {
           setNotice(
-            action.kind === "run" ? "Couldn’t confirm the run. Try again." : "Couldn’t save the job. Try again.",
+            {
+              run: "Couldn’t confirm the run. Try again.",
+              save: "Couldn’t save the job. Try again.",
+              delete: "Couldn’t confirm deletion. Try again.",
+            }[action.kind],
           );
         }
       }
@@ -464,10 +494,35 @@ export function DocStandingJobSettings({ request }: { request: DocLinkRequest })
                 >
                   Run now
                 </button>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={busy || !!editor}
+                  onClick={() => setEditor({ kind: "delete", job: row })}
+                >
+                  Delete
+                </button>
               </div>
             </div>
           ))}
-          {editor ? (
+          {editor?.kind === "delete" ? (
+            <div className="setting-row">
+              <p>Delete the standing job “{editor.job.instruction}”?</p>
+              <div className="pref-act">
+                <button className="btn" type="button" disabled={busy} onClick={() => setEditor(null)}>
+                  Cancel
+                </button>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void change({ kind: "delete", job: editor.job })}
+                >
+                  Delete job
+                </button>
+              </div>
+            </div>
+          ) : editor ? (
             <JobEditor
               original={editor.kind === "edit" ? editor.job : null}
               request={request}

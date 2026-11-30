@@ -337,6 +337,152 @@ export function mountDealCatchUp(
   };
 }
 
+export const dealSkill = z.enum(["client_website", "compare_lois", "requirement_email"]);
+export const dealSkillSession = tourSession.omit({ tour: true }).extend({
+  skill: dealSkill,
+  title: z.string(),
+  record: z.object({ ref: dealRef, label: z.string() }),
+  completed_at: z.iso.datetime({ offset: true }).nullable(),
+});
+export const dealSkillNames = {
+  client_website: "Client website",
+  compare_lois: "LOI comparison",
+  requirement_email: "Requirement email",
+};
+const dealSkillActions = {
+  client_website: "Build client website",
+  compare_lois: "Compare LOIs",
+  requirement_email: "Draft requirement email",
+};
+const skillCompletion = {
+  client_website: "Built",
+  compare_lois: "Filed",
+  requirement_email: "Sent",
+};
+const skillDate = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric" });
+
+export function mountDealSkills(
+  host: HTMLElement,
+  dealId: string,
+  hasWebsite: () => boolean,
+  request: (path: string, init: RequestInit) => Promise<Response>,
+) {
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  const live = new URLSearchParams(location.search).get("mode") === "live";
+  const chatHref = (chat: string) => `/doc-chats?chat=${chat}${live ? "&mode=live" : ""}`;
+  const skills = dealSkill.options.map((skill) => {
+    const path = `/api/engine/doc/skill-sessions/deal/${dealId}/${skill}`;
+    const row = document.createElement("div");
+    host.append(row);
+    let session: z.infer<typeof dealSkillSession> | undefined;
+    let reading = false;
+    let starting = false;
+    let key: string | undefined;
+    let failed = false;
+    let markup = "";
+
+    function render() {
+      const action = skill === "client_website" && hasWebsite() ? "Update client website" : dealSkillActions[skill];
+      const chat = session?.conversation_id;
+      const status =
+        session?.state === "working"
+          ? "Started"
+          : session?.state === "waiting_on_you"
+            ? "Needs your input"
+            : session?.state === "done" && session.completed_at
+              ? `${skillCompletion[skill]} ${skillDate.format(new Date(session.completed_at))}`
+              : "Open chat";
+      const next =
+        chat && !starting
+          ? `<a class="btn" href="${esc(chatHref(chat))}">${action} · ${status}</a>`
+          : `<button class="btn" type="button"${starting || (!session && !failed) ? " disabled" : ""}>${action}</button>`;
+      const html = next + (failed ? '<p role="status">Could not open this Doc skill. Try again.</p>' : "");
+      if (html === markup) return;
+      const focused = row.contains(document.activeElement);
+      markup = html;
+      row.innerHTML = html;
+      if (focused) row.querySelector<HTMLElement>("button:not(:disabled), a")?.focus({ preventScroll: true });
+    }
+
+    async function read(startKey?: string) {
+      const response = await request(path, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+        ...(startKey && {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ idempotency_key: startKey }),
+        }),
+      });
+      if (!response.ok) throw Error("Doc skill unavailable");
+      const result = dealSkillSession.parse(await response.json());
+      if (result.skill !== skill || result.record.ref.id !== dealId || (startKey && !result.conversation_id))
+        throw Error("Doc skill does not match the deal");
+      return result;
+    }
+
+    async function refresh() {
+      if (signal.aborted || reading || starting || host.closest("[hidden]")) return;
+      reading = true;
+      try {
+        const result = await read();
+        if (!signal.aborted && !starting) {
+          session = result;
+          failed = false;
+        }
+      } catch {
+        if (!signal.aborted && !session) failed = true;
+      } finally {
+        reading = false;
+        if (!signal.aborted && !starting) render();
+      }
+    }
+
+    row.addEventListener(
+      "click",
+      async (event) => {
+        if (!(event.target instanceof HTMLButtonElement) || starting) return;
+        if (!session && !key) {
+          await refresh();
+          return;
+        }
+        starting = true;
+        failed = false;
+        render();
+        try {
+          key ??= crypto.randomUUID();
+          const result = await read(key);
+          if (signal.aborted) return;
+          session = result;
+          key = undefined;
+          if (result.conversation_id && !host.closest("[hidden]")) location.assign(chatHref(result.conversation_id));
+        } catch {
+          if (!signal.aborted) failed = true;
+        } finally {
+          starting = false;
+          if (!signal.aborted) render();
+        }
+      },
+      { signal },
+    );
+    render();
+    return { refresh, working: () => session?.state === "working" };
+  });
+  const stop = refreshWhileVisible(
+    async () => {
+      await Promise.all(skills.filter((skill) => skill.working()).map((skill) => skill.refresh()));
+    },
+    { immediate: false, delay: () => 15_000 },
+  );
+  return {
+    refresh: () => Promise.all(skills.map((skill) => skill.refresh())),
+    dispose() {
+      stop();
+      lifetime.abort();
+    },
+  };
+}
+
 export function mountDealDate(input: HTMLInputElement, label: string, changed?: (raw: string) => void) {
   const doc = input.ownerDocument;
   const host = doc.createElement("fieldset");

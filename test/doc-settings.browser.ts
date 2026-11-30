@@ -321,3 +321,53 @@ test("Assistant saves personal action choices and reads owner locks for both par
     });
   }
 });
+
+test("Standing jobs confirms deletion and uses the latest version after a conflict", async (t) => {
+  let version = 3;
+  let deleted = false;
+  const attempts: unknown[] = [];
+  const page = await settingsFixture(t, 390, async (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === standingPath)
+      return Response.json({
+        jobs: deleted
+          ? []
+          : [
+              {
+                id: jobId,
+                version,
+                last_run: null,
+                instruction: "Check the example record",
+                schedule: { kind: "weekly", weekdays: [1], time: "09:00" },
+                destination: { kind: "new_chat" },
+                paused: true,
+              },
+            ],
+      });
+    if (pathname === `${standingPath}/${jobId}`) {
+      assert.equal(request.method, "DELETE");
+      assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+      attempts.push(await request.json());
+      if (version === 3) {
+        version++;
+        return Response.json({ error: "version_conflict" }, { status: 409 });
+      }
+      deleted = true;
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({}, { status: 404 });
+  });
+  const jobs = page.getByRole("region", { name: "Standing jobs" });
+  const remove = jobs.getByRole("button", { name: "Delete", exact: true });
+  const confirm = jobs.getByRole("button", { name: "Delete job", exact: true });
+  await remove.click({ timeout: 5000 });
+  await jobs.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.deepEqual(attempts, []);
+  await remove.click();
+  await confirm.click();
+  await expect(jobs.getByRole("status")).toContainText("This job changed");
+  await remove.click();
+  await confirm.click();
+  await expect(jobs.getByText("No standing jobs.")).toBeVisible();
+  assert.deepEqual(attempts, [{ version: 3 }, { version: 4 }]);
+});

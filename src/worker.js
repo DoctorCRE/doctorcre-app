@@ -1278,7 +1278,11 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
     const documentWriteMethod = fileUpload ? 'PUT' : documentRecord ? 'POST' : null;
     const selection = /^\/api\/engine\/(leads|vendors)\/selection$/.exec(pathname);
     const writeMethod = selection ? 'POST' : documentWriteMethod;
-    const allowed = writeMethod ? [writeMethod] : ['GET', 'HEAD', 'POST'];
+    const standingJob = /^\/api\/engine\/doc\/standing-jobs\/([^/]+)$/.exec(pathname);
+    const standingJobDelete = standingJob && isUuid(standingJob[1]);
+    if (standingJobDelete && request.method === 'DELETE' && !engineSignIn(env))
+      return json({ error: 'not_found' }, 404);
+    const allowed = writeMethod ? [writeMethod] : ['GET', 'HEAD', 'POST', ...(standingJobDelete ? ['DELETE'] : [])];
     if (!allowed.includes(request.method)) {
       const response = json({ error: 'method_not_allowed' }, 405);
       response.headers.set('allow', allowed.join(', '));

@@ -1606,3 +1606,95 @@ test("Quick add saves a critical date on the open Deal", async (t) => {
     { kind: "other", source: "Example letter" },
   ]);
 });
+
+test("Deal Overview launches and reopens all three exact Doc skill sessions", async (t) => {
+  const skills = [
+    ["client_website", "Build client website", "Build client website", "00000000-0000-4000-8000-000000000081"],
+    ["compare_lois", "Compare LOIs", "Compare LOIs", "00000000-0000-4000-8000-000000000082"],
+    ["requirement_email", "Draft requirement email", "Draft requirement email", "00000000-0000-4000-8000-000000000083"],
+  ] as const;
+  const launches: string[] = [];
+  const states = new Map<string, "working" | "waiting_on_you" | "done">();
+  const created_at = "2026-11-25T17:00:00Z";
+  const { page, origin } = await openDeal(
+    t,
+    1440,
+    900,
+    [],
+    [],
+    { client_portal_url: null },
+    { engineSignIn: true },
+    {
+      actor: () => "joe",
+      async respond(request) {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/api/engine/doc/conversations")
+          return Response.json({ conversations: [], next_before: null });
+        for (const [skill, title, , chat] of skills) {
+          if (pathname === `/api/engine/doc/conversations/${chat}`)
+            return Response.json({
+              conversation: { id: chat, title, created_at },
+              turns: [
+                {
+                  id: proposedId,
+                  position: 1,
+                  created_at,
+                  question: title,
+                  idempotency_key: confirmedId,
+                  context: { kind: "deal", id: dealId, skill },
+                  draft_review: null,
+                  state: "answered",
+                  answer: { kind: "answer", text: `Exact ${title} chat`, sources: [], proposal: null },
+                  confirmation: null,
+                  waiting_reason: null,
+                },
+              ],
+            });
+          if (pathname !== `/api/engine/doc/skill-sessions/deal/${dealId}/${skill}`) continue;
+          if (request.method === "POST") {
+            assert.equal(request.headers.get("x-carr-csrf"), "synthetic-csrf");
+            assert.match((await request.json()).idempotency_key, /^[\da-f-]{36}$/);
+            launches.push(skill);
+            states.set(skill, "working");
+          }
+          const state = states.get(skill);
+          return Response.json({
+            skill,
+            title,
+            record: { ref: { kind: "deal", id: dealId }, label: "Example Cedar Dental Relocation" },
+            conversation_id: state ? chat : null,
+            state: state ?? "not_started",
+            completed_at: state === "done" ? created_at : null,
+          });
+        }
+      },
+    },
+  );
+  const dealPage = `${origin}/deals?mode=live&deal=${dealId}`;
+  const actions = page.getByRole("region", { name: "Ask Doc about this deal" });
+  await page.getByText("Draft requirement email", { exact: true }).first().waitFor();
+  for (const [skill, title, doneTitle, chat] of skills) {
+    await actions.getByRole("button", { name: title, exact: true }).click({ timeout: 5000 });
+    await page.waitForURL(`**/doc-chats?*chat=${chat}*`);
+    await expect(page.getByText(`Exact ${title} chat`)).toBeVisible();
+    for (const [state, label] of [
+      ["working", /Started/],
+      ["waiting_on_you", /Needs your input/],
+      ["done", new RegExp(`${doneTitle}.*Nov 25`)],
+    ] as const) {
+      states.set(skill, state);
+      await page.goto(dealPage);
+      const link = actions.getByRole("link", { name: label });
+      await link.click();
+      await page.waitForURL(`**/doc-chats?*chat=${chat}*`);
+      await expect(page.getByText(`Exact ${title} chat`)).toBeVisible();
+    }
+    await page.goto(dealPage);
+  }
+  assert.deepEqual(
+    launches,
+    skills.map(([skill]) => skill),
+  );
+  await page.locator("#requirementEmail summary").click();
+  await expect(page.getByRole("button", { name: "Copy email draft" })).toBeVisible();
+});

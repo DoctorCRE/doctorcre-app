@@ -7273,3 +7273,137 @@ for (const viewport of [
     });
   }
 }
+
+for (const kind of ["website_preview", "website_publish", "loi_comparison"] as const) {
+  test(`Doc skill result opens and confirms the exact ${kind} artifact`, async (t) => {
+    const deal_id = "00000000-0000-4000-8000-000000000071";
+    const document_id = "00000000-0000-4000-8000-000000000072";
+    const sha256 = "1".repeat(64);
+    const preview_href = `/api/engine/doc/turns/${answeredTurn.id}/skill-artifact/${sha256}`;
+    const open_href = `/api/engine/deals/${deal_id}/client-website/open`;
+    const href = `/api/engine/documents/${document_id}`;
+    const slug = "example-dental";
+    const password = "fixture-preview-password";
+    const name = "Example LOI comparison.xlsx";
+    const artifact = {
+      kind,
+      deal_id,
+      sha256,
+      preview_href,
+      ...(kind === "website_publish" && { slug }),
+      ...(kind === "loi_comparison" && { name, document_kind: "loi_comparison" }),
+    };
+    const result =
+      kind === "website_publish"
+        ? { kind, deal_id, client_portal_url: `https://example.com/${slug}`, open_href }
+        : { kind, deal_id, document_id, href };
+    let saved = false;
+    let viewed = false;
+    let opened = false;
+    const grantUrl = `https://example.com/${slug}/?grant=${document_id}`;
+    const { page, origin } = await docChatFixture(t, async (request) => {
+      switch (new URL(request.url).pathname) {
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath:
+          return Response.json({
+            conversation,
+            turns: [
+              {
+                ...answeredTurn,
+                idempotency_key: document_id,
+                answer: {
+                  ...answeredTurn.answer,
+                  proposal: kind === "website_preview" ? null : artifact,
+                  ...(kind === "website_preview" && { artifact }),
+                },
+                confirmation: saved ? result : null,
+              },
+            ],
+          });
+        case preview_href:
+          viewed = true;
+          return kind === "loi_comparison"
+            ? new Response("Example workbook", {
+                headers: { "content-disposition": `attachment; filename="${name}"` },
+              })
+            : new Response("<h1>Example private website</h1>", {
+                headers: { "content-type": "text/html", "content-security-policy": "sandbox" },
+              });
+        case href:
+          return new Response("Filed example workbook", {
+            headers: { "content-disposition": `attachment; filename="${name}"` },
+          });
+        case confirmationPath: {
+          assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+          assert.equal(request.method, "POST");
+          assert.ok(viewed);
+          const command = await request.json();
+          assert.match(command.idempotency_key, /^[\da-f-]{36}$/);
+          assert.deepEqual(command.edits, {
+            kind,
+            deal_id,
+            sha256,
+            ...(kind === "website_publish" && { slug, password }),
+          });
+          saved = true;
+          return Response.json({ result });
+        }
+        default:
+          return Response.json({}, { status: 404 });
+      }
+    });
+    await page.route(`${origin}${open_href}`, (route) => {
+      assert.equal(route.request().method(), "POST");
+      assert.equal(route.request().headers()["x-carr-csrf"], "joe-test");
+      opened = true;
+      return route.fulfill({
+        json: { url: grantUrl },
+        headers: { "x-doctorcre-client-website-origin": "https://example.com" },
+      });
+    });
+    await page.context().route(grantUrl, (route) => route.fulfill({ body: "Published example website" }));
+    await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+    const workbook = kind === "loi_comparison";
+    const approve = page.getByRole("button", { name: workbook ? "File comparison" : "Publish", exact: true });
+    if (workbook) {
+      await expect(approve).toBeDisabled();
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        page.getByRole("button", { name: "Open comparison workbook" }).click(),
+      ]);
+      assert.equal(download.suggestedFilename(), name);
+    } else {
+      await page.getByRole("button", { name: "Open website preview" }).click({ timeout: 5000 });
+      await expect(page.getByTitle("Private website preview")).toHaveAttribute("sandbox", "");
+      await expect(
+        page.frameLocator('iframe[title="Private website preview"]').getByRole("heading", {
+          name: "Example private website",
+        }),
+      ).toBeVisible();
+      if (kind === "website_preview") {
+        await expect(approve).toHaveCount(0);
+        return;
+      }
+      await page.getByLabel("Website password").fill(password);
+    }
+    if (workbook) {
+      const [filed] = await Promise.all([page.waitForEvent("download"), approve.click()]);
+      assert.equal(filed.suggestedFilename(), name);
+      const receipt = page.getByRole("link", { name: "Open filed comparison" });
+      await expect(receipt).toHaveAttribute("href", href);
+      await page.reload();
+      await expect(receipt).toHaveAttribute("href", href);
+    } else {
+      await approve.click();
+      const receipt = page.getByRole("button", { name: "Open published website" });
+      await expect(receipt).toBeVisible();
+      await page.reload();
+      const [popup] = await Promise.all([page.waitForEvent("popup"), receipt.click()]);
+      await popup.getByText("Published example website").waitFor();
+      await popup.close();
+      assert.equal(opened, true);
+    }
+    await expect(approve).toHaveCount(0);
+  });
+}

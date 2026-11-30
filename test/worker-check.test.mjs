@@ -742,3 +742,33 @@ test("directory selection follows the existing save gates and preserves the exac
     }
   }
 });
+
+test("Standing job DELETE forwards only the partner route with its version and write proof", async () => {
+  const path = "/api/engine/doc/standing-jobs/00000000-0000-4000-8000-000000000001";
+  const proof = {
+    cookie: "__Host-doctorcre_session=fixture",
+    "x-carr-csrf": "fixture-csrf",
+    "content-type": "application/json",
+    origin: new URL(request(path).url).origin,
+    "sec-fetch-site": "same-origin",
+  };
+  const forwarded = [];
+  const env = {
+    ...environment(), PARTNER_SIGN_IN: "carr",
+    PARTNER_APP: {
+      async fetch(req) {
+        forwarded.push([req.method, new URL(req.url).pathname, await req.json()]);
+        for (const [name, value] of Object.entries(proof)) assert.equal(req.headers.get(name), value);
+        return new Response(null, { status: 204 });
+      },
+    },
+  };
+  const remove = (target) => handleDoctorcreRequest(request(target, {
+    method: "DELETE", headers: proof, body: JSON.stringify({ version: 7 }),
+  }), env);
+  assert.equal((await remove(path)).status, 404);
+  env.PARTNER_SIGN_IN = "engine";
+  assert.equal((await remove(`${path}/run-now`)).status, 405);
+  assert.equal((await remove(path)).status, 204);
+  assert.deepEqual(forwarded, [["DELETE", path, { version: 7 }]]);
+});

@@ -13,7 +13,7 @@ import { createRoot } from "react-dom/client";
 import { z } from "zod";
 import { centralToday } from "./central-time";
 import { documentRefusalMessages, fileExtensions, fileRefusal, sendDocument } from "./deal-document-upload";
-import { tourAskContext, tourStopLabels } from "./deal-overview-side";
+import { dealSkill, dealSkillNames, dealSkillSession, tourAskContext, tourStopLabels } from "./deal-overview-side";
 import { docQuestionDraft } from "./device-text";
 import {
   type DocChoice,
@@ -81,7 +81,10 @@ const emailSkill = z.discriminatedUnion("kind", [
   vendorOutreach,
 ]);
 const outreachContext = z.union([leadOutreach, vendorOutreach]);
-type OutreachSession = z.infer<typeof leadOutreachSession> | z.infer<typeof vendorOutreachSession>;
+type RecordSkillSession =
+  | z.infer<typeof leadOutreachSession>
+  | z.infer<typeof vendorOutreachSession>
+  | z.infer<typeof dealSkillSession>;
 type VendorOutreachSession = z.infer<typeof vendorOutreachSession>;
 const emailField = z.enum(["recipients", "subject", "body"]);
 const emailRevisionContext = emailSkill.and(
@@ -96,10 +99,11 @@ const emailRevisionContext = emailSkill.and(
 const documentSkill = z.discriminatedUnion("kind", [
   skillContext.omit({ documents: true }).extend({
     kind: z.literal("deal"),
-    skill: z.enum(["client_website", "requirement_email", "compare_lois"]),
+    skill: dealSkill,
   }),
   skillContext.omit({ documents: true }).extend({ kind: z.literal("lead"), skill: z.literal("lead_outreach") }),
 ]);
+const recordSkillContext = z.union([outreachContext, documentSkill]);
 const documentPrompts = {
   client_website: "Drop MLS reports or paste property links",
   compare_lois: "Ask Doc or drop LOIs",
@@ -279,17 +283,52 @@ const docEmailDraft = emailValues.extend({
   copies: z.array(emailCopy),
 });
 const emailRetryReceipt = emailCopy.pick({ draft_id: true, version: true }).extend({ attempt_id: z.guid() });
+const artifactFields = {
+  deal_id: z.guid(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  preview_href: z.string(),
+};
+const websitePreview = z.object({ kind: z.literal("website_preview"), ...artifactFields });
+const skillProposal = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("website_publish"),
+    ...artifactFields,
+    slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  }),
+  z.object({
+    kind: z.literal("loi_comparison"),
+    ...artifactFields,
+    name: z.string(),
+    document_kind: z.string(),
+    supersedes_id: z.guid().optional(),
+  }),
+]);
+const skillReceipt = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("website_publish"),
+    deal_id: z.guid(),
+    client_portal_url: z.string(),
+    open_href: z.string(),
+  }),
+  z.object({ kind: z.literal("loi_comparison"), deal_id: z.guid(), document_id: z.guid(), href: z.string() }),
+]);
+type SkillArtifact = z.infer<typeof websitePreview> | z.infer<typeof skillProposal>;
+type SkillReceipt = z.infer<typeof skillReceipt>;
+const skillResult = z.object({ result: skillReceipt });
 const answer = z.object({
   kind: z.enum(["answer", "clarification", "refusal"]),
   text: z.string(),
   sources: z.array(source),
   proposal: z.union([
     proposal.nullable(),
+    skillProposal,
     z.object({ kind: z.enum(["new_email", "new_email_revision"]) }).transform(() => null),
   ]),
+  artifact: websitePreview.optional(),
   visuals: docVisuals,
 });
 const confirmation = z.discriminatedUnion("kind", [
+  ...skillReceipt.options,
   z.object({ kind: z.literal("save_plan"), lines: z.array(savedPlanLine).min(1).max(40) }),
   z.object({ kind: z.literal("preference") }),
   z.object({ kind: z.enum(["note", "next_step"]), id: z.guid(), href: z.string() }),
@@ -464,6 +503,10 @@ function sessionModule(): Promise<{
   sessionFetch(path: string, init: RequestInit): Promise<Response>;
 }> {
   return import(new URL("./private-session.js", import.meta.url).href);
+}
+
+function clientWebsiteModule(): Promise<{ openEngineClientWebsite(deal: string): Promise<string | null> }> {
+  return import(new URL("./client-portal-link.js", import.meta.url).href);
 }
 
 const api = "/api/engine/doc";
@@ -2768,6 +2811,199 @@ function TurnEmailCard({
   );
 }
 
+function matchesArtifactReceipt(result: SkillReceipt, artifact: SkillArtifact) {
+  return (
+    result.kind === artifact.kind &&
+    result.deal_id === artifact.deal_id &&
+    (result.kind === "website_publish"
+      ? result.open_href === `/api/engine/deals/${result.deal_id}/client-website/open`
+      : result.href === `/api/engine/documents/${result.document_id}`)
+  );
+}
+
+function SkillResultCard({
+  turnId,
+  artifact,
+  receipt,
+  storage,
+  onSaved,
+}: {
+  turnId: string;
+  artifact: SkillArtifact;
+  receipt: Confirmation | null;
+  storage: TextDraft;
+  onSaved: (result: SkillReceipt) => void;
+}) {
+  const [preview, setPreview] = useState(false);
+  const [reviewed, setReviewed] = useState(false);
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const request = useRef<AbortController | null>(null);
+  const { kind, deal_id, sha256, preview_href } = artifact;
+  const workbook = kind === "loi_comparison";
+  const publication = kind === "website_publish";
+  useEffect(() => () => request.current?.abort(), []);
+
+  if (preview_href !== `${api}/turns/${turnId}/skill-artifact/${sha256}`) return null;
+  const filed = skillReceipt.safeParse(receipt).data;
+
+  function download(href: string, name: string) {
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = name;
+    link.click();
+  }
+
+  async function openWorkbook() {
+    if (request.current || artifact.kind !== "loi_comparison") return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await documentRequest(preview_href, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
+      });
+      if (!response.ok) throw Error("Workbook unavailable");
+      const file = await response.blob();
+      if (controller.signal.aborted) return;
+      const href = URL.createObjectURL(file);
+      try {
+        download(href, artifact.name);
+      } finally {
+        URL.revokeObjectURL(href);
+      }
+      setReviewed(true);
+    } catch {
+      if (!controller.signal.aborted) setNotice("Could not open the comparison workbook. Try again.");
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  async function confirm() {
+    if (request.current || !reviewed || kind === "website_preview") return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setNotice("");
+    const idempotency_key = z.guid().safeParse(storage.read()).data ?? crypto.randomUUID();
+    storage.write(idempotency_key);
+    try {
+      const edits = publication ? { kind, deal_id, sha256, slug: artifact.slug, password } : { kind, deal_id, sha256 };
+      const { result } = await docFetch(confirmationPath(turnId), skillResult, {
+        body: { edits, idempotency_key },
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (!matchesArtifactReceipt(result, artifact)) throw Error("Invalid Doc confirmation");
+      storage.write("");
+      setPassword("");
+      onSaved(result);
+      if (result.kind === "loi_comparison" && artifact.kind === "loi_comparison") download(result.href, artifact.name);
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setNotice(error instanceof DocRequestFailed ? proposalRefusal(error).text : saveUncertain);
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  return (
+    <section className="doc-chat__proposal">
+      {filed && matchesArtifactReceipt(filed, artifact) ? (
+        filed.kind === "website_publish" ? (
+          <>
+            <p className="doc-chat__saved" data-tone="ok">
+              Client website published
+            </p>
+            <button
+              className="btn"
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setNotice("");
+                try {
+                  const { openEngineClientWebsite } = await clientWebsiteModule();
+                  setNotice((await openEngineClientWebsite(deal_id)) ?? "");
+                } catch {
+                  setNotice("Could not open the client website. Try again.");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Open published website
+            </button>
+          </>
+        ) : (
+          <a className="doc-chat__action" href={filed.href}>
+            Open filed comparison
+          </a>
+        )
+      ) : (
+        <>
+          {publication && <p>Website name · {artifact.slug}</p>}
+          {workbook && <p>{artifact.name}</p>}
+          {workbook ? (
+            <button className="btn" type="button" disabled={busy} onClick={() => void openWorkbook()}>
+              Open comparison workbook
+            </button>
+          ) : (
+            <button className="btn" type="button" aria-expanded={preview} onClick={() => setPreview(!preview)}>
+              {preview ? "Close website preview" : "Open website preview"}
+            </button>
+          )}
+          {preview && (
+            <iframe
+              title="Private website preview"
+              className="doc-chat__website-preview"
+              sandbox=""
+              src={preview_href}
+              onLoad={() => setReviewed(true)}
+            />
+          )}
+          {kind !== "website_preview" && (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void confirm();
+              }}
+            >
+              {publication && (
+                <label>
+                  Website password
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    required
+                    maxLength={1024}
+                    value={password}
+                    disabled={busy}
+                    onChange={(event) => setPassword(event.currentTarget.value)}
+                  />
+                </label>
+              )}
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={!reviewed || busy || (publication && !password)}
+              >
+                {workbook ? "File comparison" : "Publish"}
+              </button>
+            </form>
+          )}
+        </>
+      )}
+      {notice && <p role="alert">{notice}</p>}
+    </section>
+  );
+}
+
 function ProposalEditor({
   turnId,
   suggestion,
@@ -3386,7 +3622,7 @@ function DocChat() {
   const [sharing, setSharing] = useState(false);
   const [chatsOpen, setChatsOpen] = useState(false);
   const [title, setTitle] = useState("");
-  const [outreachRead, setOutreachRead] = useState<{ generation: number; session: OutreachSession }>();
+  const [outreachRead, setOutreachRead] = useState<{ generation: number; session: RecordSkillSession }>();
   const [outreachGeneration, setOutreachGeneration] = useState(0);
   const otherWorkingChats = recent
     .filter((chat) => chat.id !== id && chat.state === "working")
@@ -3441,14 +3677,16 @@ function DocChat() {
   const chatsToggle = useRef<HTMLButtonElement>(null);
   const questionBox = useRef<HTMLTextAreaElement>(null);
   const restoreCaret = useRef(false);
-  const outreach = outreachContext.safeParse(turns[0]?.context).data;
-  const outreachKind = outreach?.kind;
-  const outreachId = outreach?.id;
+  const origin = recordSkillContext.safeParse(turns[0]?.context).data;
+  const outreachKind = origin?.kind;
+  const outreachId = origin?.id;
+  const originSkill = origin?.skill;
   const outreachSession = outreachRead?.session;
   const outreachOrigin =
     outreachSession?.conversation_id === id &&
     outreachSession.record.ref.id === outreachId &&
-    outreachSession.record.ref.kind === outreachKind
+    outreachSession.record.ref.kind === outreachKind &&
+    outreachSession.skill === originSkill
       ? outreachSession
       : undefined;
   const currentVendorOutreach =
@@ -3708,21 +3946,23 @@ function DocChat() {
   }, [partner]);
 
   useEffect(() => {
-    if (!ready || !id || !outreachKind || !outreachId) return;
+    if (!ready || !id || !outreachKind || !outreachId || !originSkill) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const path = `/skill-sessions/${outreachKind}/${outreachId}/${outreachKind}_outreach`;
+    const path = `/skill-sessions/${outreachKind}/${outreachId}/${originSkill}`;
     const session =
       outreachKind === "vendor"
         ? docFetch(path, vendorOutreachSession, { signal })
-        : docFetch(path, leadOutreachSession, { signal });
+        : outreachKind === "deal"
+          ? docFetch(path, dealSkillSession, { signal })
+          : docFetch(path, leadOutreachSession, { signal });
     void session
       .then((session) => {
         if (!signal.aborted && !retired.current) setOutreachRead({ generation: outreachGeneration, session });
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [ready, id, outreachKind, outreachId, outreachGeneration]);
+  }, [ready, id, outreachKind, outreachId, originSkill, outreachGeneration]);
 
   useEffect(() => {
     for (const turn of turns) {
@@ -4240,6 +4480,7 @@ function DocChat() {
               <a className="doc-chat__action" href={emailDestination[outreachKind] + outreachId}>
                 Started from {outreachOrigin?.record.label ?? `this ${outreachKind}`}
               </a>
+              {origin && origin.kind === "deal" && ` · ${dealSkillNames[origin.skill]}`}
             </p>
           )}
           <div className="doc-chat__scroll" ref={conversationPane}>
@@ -4261,9 +4502,19 @@ function DocChat() {
                   );
                 }
                 const opinionOf = turn.second_opinion_of;
+                const answer =
+                  !opinionOf && turn.state === "answered" && turn.answer?.kind === "answer" ? turn.answer : null;
+                const candidate = answer?.proposal;
+                const artifact =
+                  answer?.artifact ??
+                  (candidate?.kind === "website_publish" || candidate?.kind === "loi_comparison" ? candidate : null);
                 const suggestion =
-                  !opinionOf && turn.state === "answered" && turn.answer?.kind === "answer" && turn.answer.proposal;
-                const storage = suggestion && ready && privateDraft.current?.("doc-proposal", turn.id);
+                  candidate?.kind === "website_publish" || candidate?.kind === "loi_comparison" ? null : candidate;
+                const storage = ready && privateDraft.current?.("doc-proposal", turn.id);
+                function saveConfirmation(result: Confirmation) {
+                  saveGeneration.current += 1;
+                  setTurns((rows) => rows.map((row) => (row.id === turn.id ? { ...row, confirmation: result } : row)));
+                }
                 const credited = creditedModel(turn, !!opinionOf || comparedTurns.has(turn.id));
                 const offersOpinion =
                   !!id &&
@@ -4357,6 +4608,16 @@ function DocChat() {
                         }
                       />
                     )}
+                    {artifact && storage && (
+                      <SkillResultCard
+                        key={artifact.sha256}
+                        turnId={turn.id}
+                        artifact={artifact}
+                        receipt={turn.confirmation}
+                        storage={storage}
+                        onSaved={saveConfirmation}
+                      />
+                    )}
                     {suggestion && turn.confirmation ? (
                       <SavedProposal result={turn.confirmation} suggestion={suggestion} turnId={turn.id} />
                     ) : (
@@ -4366,12 +4627,7 @@ function DocChat() {
                           turnId={turn.id}
                           suggestion={suggestion}
                           storage={storage}
-                          onSaved={(result) => {
-                            saveGeneration.current += 1;
-                            setTurns((rows) =>
-                              rows.map((row) => (row.id === turn.id ? { ...row, confirmation: result } : row)),
-                            );
-                          }}
+                          onSaved={saveConfirmation}
                         />
                       )
                     )}

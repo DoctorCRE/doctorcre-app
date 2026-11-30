@@ -630,3 +630,12 @@
 .doc-chat__vendor-recipients label { display: flex; align-items: center; gap: var(--space-2); min-block-size: max(44px, var(--touch)); overflow-wrap: anywhere; cursor: pointer; }
 .doc-chat__vendor-recipients input { flex: none; accent-color: var(--accent); }
 .doc-chat__vendor-recipients small { display: block; color: var(--fg-muted); }
+
+
+.doc-chat__website-preview {
+  display: block;
+  width: 100%;
+  min-height: 20rem;
+  border: 0;
+  background: white;
+}

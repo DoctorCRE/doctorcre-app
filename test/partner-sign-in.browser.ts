@@ -2403,12 +2403,13 @@ test("the Vendor card shows deal-history metrics with no rating in either sign-i
     await page.locator(".record-row").filter({ hasText: "Demo Partner 01" }).click({ timeout: 5000 });
     // The card's own relationship menu names the levels, so the old ratings are looked for in its body.
     const drawer = page.locator("#recordBody");
-    await drawer.getByText("Deals worked", { exact: true }).waitFor({ timeout: 5000 });
+    const partnership = drawer.getByRole("region", { name: "Partnership" });
+    await partnership.getByText("Deals worked", { exact: true }).waitFor({ timeout: 5000 });
     assert.doesNotMatch(
       (await drawer.textContent()) ?? "",
       /track record|working relationship|Trial|Proven|Established|Unrated|Trust rating/,
     );
-    assert.equal(await drawer.locator("form, select, input").count(), 0);
+    assert.equal(await partnership.locator("form, select, input").count(), 0);
     if (signIn === "engine") assert.equal(carrChecks(), 0);
   }
 });
