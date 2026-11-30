@@ -722,12 +722,13 @@ export function ReviewCard<Item extends ReviewItem>({
           <section className="home-email-thread" aria-label="Email thread">
             <h4>Email thread</h4>
             {thread.subject && <p>{sourceExcerptText(thread.subject)}</p>}
-            {thread.messages.map(({ id, sender, occurredAt, body, folded }) => (
+            {thread.messages.map(({ id, sender, occurredAt, body, folded, sendOutcome }) => (
               <article key={id}>
                 <h5 {...(id === answeredId && { id: sourceHeadingId, ref: sourceHeading, tabIndex: -1 })}>
                   From {sender || "unknown sender"} ·{" "}
                   <time dateTime={occurredAt}>{threadDate.format(new Date(occurredAt))}</time>
                 </h5>
+                {sendOutcome && <SendOutcomeBadge outcome={sendOutcome.outcome} />}
                 <p>{sourceExcerptText(body)}</p>
                 {folded !== null && <EarlierText text={folded} />}
               </article>

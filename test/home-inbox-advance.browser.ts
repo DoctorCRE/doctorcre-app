@@ -107,6 +107,7 @@ const draftCard = (version: number): Card => ({
 });
 type HomeFixture = {
   cards: Card[];
+  thread?: typeof thread;
   draft?: { version: number; subject: string; body: string } & Record<string, unknown>;
   submit?: (args: Record<string, unknown>) => unknown;
   retry?: (args: Record<string, unknown>) => unknown;
@@ -206,7 +207,7 @@ async function openHome(
         cc: "partner@example.test",
         attachments: [],
         source_activity: { id: id(92), subject: tourSubject },
-        thread,
+        thread: remote.thread ?? thread,
         ...remote.draft,
       };
     if (name === "submit-engine-home-draft" && remote.submit) result = remote.submit(args);
@@ -221,7 +222,7 @@ async function openHome(
         evidence: "The tour moved to the larger suite.",
         reason: "The tour moved to the larger suite.",
         source_activity: { kind: "email", id: decision.activity_id, subject: tourSubject },
-        thread,
+        thread: remote.thread ?? thread,
       };
     else if (name === "read-engine-home-proposal")
       result = {
@@ -429,6 +430,43 @@ const outcome = (state: string, retry = false) => ({
   failure_reason: state === "failed" ? "Outlook refused the submission." : null,
   retry_eligible: retry,
 });
+
+for (const width of [390, 1440])
+  for (const theme of ["light", "dark"] as const)
+    test(`Home marks only the confirmed outgoing message in a mixed thread at ${width}px in ${theme}`, async (t) => {
+      const title = "Review the tour email";
+      const cards = [{ ...suggestion(50, title), suggestions: replyDecisions.slice(1) }];
+      const outgoing = {
+        activity_id: id(79),
+        happened_at: "2026-11-25T15:30:00Z",
+        sender_name: "Joe",
+        body: "The tour is confirmed.",
+        folded: null,
+        send_outcome: outcome("confirmed_sent"),
+      };
+      const neighbor = {
+        activity_id: id(92),
+        happened_at: "2026-11-25T15:00:00Z",
+        sender_name: "Sam Example",
+        body: "Could we visit the larger suite?",
+        folded: null,
+      };
+      const page = await openHome(t, cards, { cards, thread: [neighbor, outgoing] }, { width, height: 900 }, theme);
+      await page.getByRole("link", { name: title, exact: true }).click();
+      const evidence = pane(page, title).getByRole("region", { name: "Email thread" });
+      const messages = evidence.getByRole("article");
+      await evidence.getByText(outgoing.body, { exact: true }).waitFor();
+
+      const confirmed = messages.filter({ hasText: outgoing.body });
+      const unmarked = messages.filter({ hasText: neighbor.body });
+      assert.equal(await messages.count(), 2);
+      assert.ok(
+        await confirmed.getByText("Confirmed sent", { exact: true }).isVisible(),
+        "Outgoing message has no confirmation badge",
+      );
+      assert.match(await confirmed.ariaSnapshot(), /text: Confirmed sent/);
+      assert.doesNotMatch(await unmarked.ariaSnapshot(), /Confirmed sent|Pending|Failed/);
+    });
 
 for (const width of [390, 1440])
   for (const theme of ["light", "dark"] as const)
