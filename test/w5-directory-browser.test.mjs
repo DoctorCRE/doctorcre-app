@@ -184,8 +184,9 @@ test('W5 failed continuous page is visible and polling retries without scroll',a
  assert.match(await page.locator('#noticeRegion').innerText(),/Loading more/);
  await failedPage.fulfill({status:503,json:{error:'DEPENDENCY_UNAVAILABLE'}});
  await page.getByText('Could not load more',{exact:true}).waitFor();
+ await page.clock.pauseAt(await page.evaluate(()=>Date.now()+1000));
  assert.match(await page.locator('#noticeRegion').innerText(),/Could not load more/);assert.equal(await page.locator('.record-row').count(),25);
- fail=false;await page.clock.fastForward(31000);await page.waitForFunction(()=>document.querySelectorAll('.record-row').length>=50);
+ fail=false;await page.clock.runFor(60000);await page.waitForFunction(()=>document.querySelectorAll('.record-row').length>=50);
 });
 test('W5 missing original details never displays summary as original',async t=>{
  const {page}=await open(t);await page.route('**/api/v1/business/vendors/*',r=>{const p=directoryFixture(r.request().url());p.record.relationship.recent_entries[0].detail=null;return r.fulfill({json:p});});
