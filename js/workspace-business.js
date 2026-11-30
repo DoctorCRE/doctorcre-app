@@ -40,8 +40,10 @@ import {
 import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountNotificationBadge } from "./shell.js";
 import { pageScroller } from "./touch-layout.js";
+import { emailConversation } from './ui-deal-suggestion-email.generated.js';
 import { activityCopy, activityRequest, activityState } from "./record-activity-model.js";
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const EXPIRY_TICK_MS = 5_000;
 const SEARCH_DEBOUNCE_MS = 350;
 
@@ -583,9 +585,25 @@ function vendorContactsHtml(record) {
   </section>`;
 }
 
+function vendorEmailThreadHtml(thread) {
+  const messages = thread?.filter(message => message.paragraphs.length).map(message =>
+    `<article><p>From ${escapeHtml(message.sender)} · <time datetime="${escapeHtml(message.occurredAt)}">${escapeHtml(message.sent)}</time></p>${message.paragraphs.map(text => `<p class="entry-detail">${escapeHtml(text)}</p>`).join('')}</article>`).join('');
+  const fallback = thread === undefined ? "Loading the conversation…" : thread === null
+    ? "This email couldn't be loaded." : "This email's text isn't in your mailbox.";
+  return messages || `<p role="status">${escapeHtml(fallback)}</p>`;
+}
+
+function linkedVendorEmailHtml(email, entry, thread) {
+  const title = vendorNote(entry?.summary) || "Filed email";
+  return `<li data-vendor-entry="${escapeHtml(email)}"><details class="record-details" data-details-key="entry-${escapeHtml(email)}"><summary>${escapeHtml(title)}</summary><div data-vendor-thread>${vendorEmailThreadHtml(thread)}</div></details></li>`;
+}
+
 function conversationsHtml(record) {
   const entries = record.relationship?.recent_entries || [];
-  return entries.length ? `<section class="record-section"><h3>Conversations</h3><ol class="network-list">${[...entries].sort((a,b) => compareInstants(a.when,b.when)).map(entry => `<li data-vendor-entry="${escapeHtml(entry.id)}">${vendorNote(entry.summary) ? `<p class="note-summary">${escapeHtml(shortNote(vendorNote(entry.summary)))}</p>` : ''}${entry.when ? `<time>${escapeHtml(formatMoment(entry.when))}</time>` : ''}${vendorNote(entry.detail) ? `<details class="record-details" data-details-key="entry-${escapeHtml(entry.id)}"><summary>Details</summary><p class="entry-detail">${escapeHtml(vendorNote(entry.detail))}</p></details>` : ''}</li>`).join('')}</ol></section>` : '';
+  const email = view.filedEmail;
+  const linked = email ? linkedVendorEmailHtml(email, entries.find(entry => entry.id === email), view.record.emailThread) : '';
+  const recent = entries.filter(entry => entry.id !== email).sort((a,b) => compareInstants(a.when,b.when)).map(entry => `<li data-vendor-entry="${escapeHtml(entry.id)}">${vendorNote(entry.summary) ? `<p class="note-summary">${escapeHtml(shortNote(vendorNote(entry.summary)))}</p>` : ''}${entry.when ? `<time>${escapeHtml(formatMoment(entry.when))}</time>` : ''}${vendorNote(entry.detail) ? `<details class="record-details" data-details-key="entry-${escapeHtml(entry.id)}"><summary>Details</summary><p class="entry-detail">${escapeHtml(vendorNote(entry.detail))}</p></details>` : ''}</li>`).join('');
+  return linked || recent ? `<section class="record-section"><h3>Conversations</h3><ol class="network-list">${linked}${recent}</ol></section>` : '';
 }
 
 function partnershipHtml(record) {
@@ -1550,9 +1568,26 @@ function settleList({ status, payload = null, code = null }, sequence) {
   renderList();
 }
 
+async function loadVendorEmail(id, email, sequence) {
+  const path = `/api/engine/vendors/${encodeURIComponent(id)}/emails/${encodeURIComponent(email)}`;
+  let thread = null;
+  try {
+    const response = await fetchRead(path, { headers: { accept: "application/json" }, cache: "no-store" });
+    if (response.status === 401) return expireNow();
+    if (response.ok) thread = emailConversation(await response.json());
+  } catch {
+    // The card and summary are still usable when the exact thread cannot be read.
+  }
+  if (!acceptsResponse(view.record.sequence, sequence) || view.recordId !== id) return;
+  view.record.emailThread = thread;
+  const slot = dom.panelBody.querySelector("[data-vendor-thread]");
+  if (slot) slot.innerHTML = vendorEmailThreadHtml(thread);
+}
+
 async function loadRecord(id, { focusOnOpen = false } = {}) {
   if (view.signedOut || view.recordId !== id) return;
   const sequence = ++view.record.sequence;
+  const focusEmail = focusOnOpen || view.record.status === "error";
   view.role = { id: null, value: null };
   selectDocRecord(view.dataset, id);
   const docTicket = pageDocContext?.begin('businessRecord', [{ dataset:view.dataset, id }]);
@@ -1590,12 +1625,17 @@ async function loadRecord(id, { focusOnOpen = false } = {}) {
     }
     settle("ready", null, payload);
     if (acceptsResponse(view.record.sequence, sequence) && view.recordId === id) {
-      const email = view.dataset === "vendors" && new URLSearchParams(window.location.search).get("email");
-      if (email && focusOnOpen) {
-        const entry = dom.panelBody.querySelector(`[data-vendor-entry="${CSS.escape(email)}"]`);
-        const details = entry?.querySelector("details");
-        if (details) details.open = true;
-        entry?.scrollIntoView({ block: "center", behavior: "instant" });
+      const email = view.email;
+      if (email) {
+        const entryId = view.filedEmail ?? email;
+        if (focusEmail) {
+          const entry = dom.panelBody.querySelector(`[data-vendor-entry="${CSS.escape(entryId)}"]`);
+          const details = entry?.querySelector("details");
+          if (details) details.open = true;
+          entry?.scrollIntoView({ block: "center", behavior: "instant" });
+          focusWithoutScrolling(details?.querySelector("summary"));
+        }
+        if (view.filedEmail) void loadVendorEmail(id, view.filedEmail, sequence);
       }
       loadActivity(id, payload.record);
       void loadRole(id);
@@ -1618,7 +1658,9 @@ function applyLocation({ reason = "initial", restoreScroll = null } = {}) {
   // form is what stops a bookmarked `?scope=everyone&owner=dell&page=0` from
   // living on in the address bar beside an empty chip bar. It rewrites within
   // the route it was already on and never invents a destination.
-  const email = parsed.dataset === "vendors" && parsed.recordId && new URLSearchParams(window.location.search).get("email");
+  const linkedEmail = parsed.dataset === "vendors" && parsed.recordId ? new URLSearchParams(window.location.search).get("email") : null;
+  const filedEmail = UUID.test(linkedEmail ?? "") ? linkedEmail.toLowerCase() : null;
+  const email = filedEmail ?? linkedEmail;
   const wantedHref = viewHref(parsed.query, parsed.recordId) + (email ? `&${new URLSearchParams({ email })}` : "");
   if (wantedHref !== currentHref()) {
     window.history.replaceState({ ...(window.history.state || {}) }, "", wantedHref);
@@ -1628,8 +1670,10 @@ function applyLocation({ reason = "initial", restoreScroll = null } = {}) {
   const datasetChanged = parsed.dataset !== view.dataset;
   const queryChanged = datasetChanged || !sameQuery(parsed.query, view.query);
   const recordChanged = parsed.recordId !== view.recordId;
+  const emailChanged = email !== view.email;
   const hadRecord = Boolean(view.recordId);
   capturePanelState();
+  if (recordChanged || emailChanged) view.record.emailThread = undefined;
   if (recordChanged) { view.panelState = null; delete dom.panelBody.dataset.recordId; clearCardSection(); }
   document.body.dataset.directory = parsed.dataset;
   if (reason === "initial" || datasetChanged) {
@@ -1638,6 +1682,8 @@ function applyLocation({ reason = "initial", restoreScroll = null } = {}) {
   view.dataset = parsed.dataset;
   view.query = parsed.query;
   view.recordId = parsed.recordId;
+  view.email = email;
+  view.filedEmail = filedEmail;
   if (datasetChanged) { clearVendorMeetings(); showDirectoryView("list"); }
   document.title = `${DATASET_LABEL[parsed.dataset]} · DoctorCRE`;
   if (dom.footer) dom.footer.textContent = `DoctorCRE · ${DATASET_LABEL[parsed.dataset]}`;
@@ -1658,9 +1704,9 @@ function applyLocation({ reason = "initial", restoreScroll = null } = {}) {
   if (queryChanged) void loadList(reason === "navigate" ? "navigate" : "history").then(syncVendorMeetings);
   else { renderList(); void syncVendorMeetings(); }
 
-  if (recordChanged) {
+  if (recordChanged || (parsed.recordId && emailChanged)) {
     if (parsed.recordId) {
-      loadRecord(parsed.recordId, { focusOnOpen: !hadRecord });
+      loadRecord(parsed.recordId, { focusOnOpen: !hadRecord || Boolean(email) });
     } else {
       view.record = { id: null, status: "idle", payload: null, code: null, sequence: view.record.sequence + 1 };
       renderRecordPanel();

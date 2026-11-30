@@ -55,6 +55,29 @@ function environment({ carr, assets } = {}) {
   };
 }
 
+test("vendor email threads follow the Clients and Vendors engine switch", async () => {
+  const path = "/api/engine/vendors/00000000-0000-4000-8000-000000000001/emails/00000000-0000-4000-8000-000000000099";
+  const cookie = "__Host-dealroom_session=opaque";
+  const forwarded = [];
+  const env = {
+    ...environment(),
+    ENGINE: { fetch: async (value) => {
+      forwarded.push(value);
+      return Response.json({ thread: [] });
+    } },
+    ENGINE_ROUTING: { get: async () => null },
+  };
+  assert.equal((await handleDoctorcreRequest(request(path), env)).status, 404);
+  assert.equal(forwarded.length, 0);
+  env.ENGINE_ROUTING.get = async (key) => key === "clients-vendors-from-engine" ? "on" : null;
+  const response = await handleDoctorcreRequest(request(path, { headers: { cookie } }), env);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { thread: [] });
+  assert.equal(forwarded.length, 1);
+  assert.equal(new URL(forwarded[0].url).pathname, path);
+  assert.equal(forwarded[0].headers.get("cookie"), cookie);
+});
+
 test("protected documents use CARR as the auth gate and serve DoctorCRE-owned assets", async () => {
   let forwarded;
   const env = environment({ carr: { fetch: async (value) => {

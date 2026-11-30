@@ -12,7 +12,17 @@ const vendorId = "00000000-0000-4000-8000-000000000001";
 const partyId = "00000000-0000-4000-8000-000000000301";
 
 // A person vendor, as production sends one: listed under their own contacts, no deal history yet.
-function personVendor(url: string, contactId: string) {
+function personVendor(
+  url: string,
+  contactId: string,
+  entries?: {
+    id: string;
+    kind: string;
+    when: string;
+    summary: string;
+    detail: null;
+  }[],
+) {
   const payload = directoryFixture(url);
   // The fixture is declared as a loose record; a detail read carries one vendor record.
   const record = payload.record as (Record<string, unknown> & { relationship: object }) | undefined;
@@ -25,6 +35,7 @@ function personVendor(url: string, contactId: string) {
     contact_state: "paused",
     relationship: {
       ...record.relationship,
+      ...(entries && { recent_entries: entries }),
       deals_referred: 0,
       deals_worked: 0,
       won: 0,
@@ -130,3 +141,95 @@ test("a vendor link opens the exact conversation entry", async (t) => {
     .waitFor({ timeout: 5000 });
   assert.equal(new URL(page.url()).searchParams.get("email"), "demo-entry");
 });
+
+const filedEmail = "00000000-0000-4000-8000-000000000099";
+const filedSummary = "Equipment quote sent";
+const filedBody = "Synthetic vendor email with the requested equipment quote.";
+const filedWhen = "2026-09-30T16:30:00Z";
+const earlierBody = "Synthetic vendor email requesting the equipment quote.";
+
+for (const scenario of ["recent", "older", "other partner", "missing", "expired session"]) {
+  const name =
+    scenario === "expired session"
+      ? "a vendor link clears the card after session expiry"
+      : `a vendor link opens the exact ${scenario} filed email`;
+  test(name, async (t) => {
+    const server = await startFixtureServer();
+    t.after(() => server.stop());
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const recent = scenario === "recent" || scenario === "other partner";
+    const entries = Array.from({ length: 20 }, (_, index) => ({
+      id: recent && index === 0 ? filedEmail : `00000000-0000-4000-8000-${String(index + 200).padStart(12, "0")}`,
+      kind: "email_out",
+      when: recent && index === 0 ? filedWhen : "2026-10-01T16:30:00Z",
+      summary: recent && index === 0 ? filedSummary : "Another vendor correspondence entry",
+      detail: null,
+    }));
+    await page.route("**/api/v1/business/**", (route) =>
+      route.fulfill({ json: personVendor(route.request().url(), vendorId, entries) }),
+    );
+    const requests: string[] = [];
+    const path = `/api/engine/vendors/${vendorId}/emails/${filedEmail}`;
+    await page.route("**/api/engine/vendors/*/emails/*", (route) => {
+      requests.push(new URL(route.request().url()).pathname);
+      if (scenario === "expired session") return route.fulfill({ status: 401, json: { error: "unauthorized" } });
+      if (scenario === "missing") return route.fulfill({ status: 404, json: { error: filedBody } });
+      return route.fulfill({
+        json: {
+          thread:
+            scenario === "other partner"
+              ? []
+              : [
+                  {
+                    activity_id: "00000000-0000-4000-8000-000000000098",
+                    sender_name: "Demo Vendor",
+                    happened_at: "2026-09-29T16:30:00Z",
+                    body: earlierBody,
+                    folded: null,
+                  },
+                  {
+                    activity_id: filedEmail,
+                    sender_name: "Joe",
+                    happened_at: filedWhen,
+                    body: filedBody,
+                    folded: null,
+                  },
+                ],
+        },
+      });
+    });
+    const parameter = scenario === "older" ? "id" : "record";
+    await page.goto(`${server.url}/vendors?${parameter}=${vendorId}&email=${filedEmail}`);
+    if (scenario === "expired session") {
+      await page.getByRole("heading", { name: "Your session has ended" }).waitFor({ timeout: 5000 });
+      assert.equal(await page.getByRole("heading", { name: "Conversations", exact: true }).count(), 0);
+      assert.deepEqual(requests, [path]);
+      return;
+    }
+    const section = page
+      .locator("#recordPanel section")
+      .filter({ has: page.getByRole("heading", { name: "Conversations", exact: true }) });
+    const entry = section.locator("details[open]");
+    const text =
+      scenario === "missing"
+        ? "This email couldn't be loaded."
+        : scenario === "other partner"
+          ? "This email's text isn't in your mailbox."
+          : filedBody;
+    await entry.getByText(text, { exact: true }).waitFor({ timeout: 5000 });
+    assert.equal(
+      await entry.locator(":scope > summary").evaluate((summary) => summary === document.activeElement),
+      true,
+    );
+    if (recent) assert.match((await entry.textContent()) ?? "", /Equipment quote sent/);
+    if (scenario === "missing" || scenario === "other partner") {
+      assert.equal(await page.getByText(filedBody, { exact: true }).count(), 0);
+      assert.equal(await page.getByText(earlierBody, { exact: true }).count(), 0);
+    } else {
+      assert.equal(await entry.getByText(earlierBody, { exact: true }).isVisible(), true);
+    }
+    assert.deepEqual(requests, [path]);
+  });
+}

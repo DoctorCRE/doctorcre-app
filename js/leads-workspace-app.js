@@ -333,7 +333,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   async function openRequestedLead() {
     if (state.openedRequestedLead || !state.board) return;
     const params = new URLSearchParams(win.location.search);
-    const ref = params.get("lead");
+    const ref = params.get("lead") ?? params.get("id");
     if (!ref) return;
     const linkedEmail = params.get("email");
     state.openedRequestedLead = true;
@@ -626,6 +626,8 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       validateLeadDetail(response.detail, id);
       if (resolvedDetail) publishDocRead("getLeadDetail", response, [lead]);
       selectDocRecord("lead", id);
+      const email = linkedEmail && UUID.test(linkedEmail) ? linkedEmail.toLowerCase() : null;
+      let searchOlderEmail = Boolean(email);
       const budgets = new Map(historyKinds.map(kind => [kind, createPageBudget({ document: doc })]));
       // eslint-disable-next-line no-restricted-syntax -- Max 100 continuation reads per history kind.
       for (;;) {
@@ -634,12 +636,14 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
           if (!current()) return;
         }
         const kind = historyKinds.find(kind => {
+          if (!response.detail[`${kind}_page`]?.has_more) return false;
           const tail = intent?.historyTails[kind] ?? historyTail(open ? null : state.detail, kind);
-          return tail && response.detail[`${kind}_page`]?.has_more &&
-            !response.detail[kind].some(entry => entry[historyKeys[kind]] === tail);
+          const missing = target => target && !response.detail[kind].some(entry => entry[historyKeys[kind]] === target);
+          return missing(tail) || (kind === "correspondence" && searchOlderEmail && missing(email));
         });
         if (!kind) break;
-        budgets.get(kind)();
+        const remaining = budgets.get(kind)();
+        if (kind === "correspondence" && remaining === 0) searchOlderEmail = false;
         const older = await client.getLeadDetail(lead, { [`${kind}_cursor`]: response.detail[`${kind}_page`].next_cursor });
         if (!current()) return;
         if (!older.detail || !eligibleLead(older.detail)) { $("leadDetail").close(); state.detail = null; return; }
@@ -650,8 +654,8 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       if (failedKind && !response.detail[`${failedKind}_page`]?.has_more) state.historyError = null;
       const unchanged = JSON.stringify(state.detail) === JSON.stringify(response.detail);
       state.detail = response.detail; if (!unchanged || !researchView) paintDetail(response.detail, intent);
-      if (linkedEmail && UUID.test(linkedEmail)) {
-        const entry = $("detailBody").querySelector(`.correspondence details[data-entry-key="${CSS.escape(linkedEmail)}"]`);
+      if (email) {
+        const entry = $("detailBody").querySelector(`.correspondence details[data-entry-key="${CSS.escape(email)}"]`);
         if (entry) {
           entry.open = true;
           entry.querySelector("summary")?.focus();

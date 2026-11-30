@@ -127,7 +127,7 @@ export function parseViewState(pathname, search) {
   query.all = params.get("all") === "true" ? "true" : "";
   query.owner = ["joe", "dell"].includes(params.get("owner")) ? params.get("owner") : "all";
   query.territory = dataset === "vendors" ? (params.get("territory") || "").slice(0,80) : "";
-  const record = params.get("record");
+  const record = params.get("record") ?? (dataset === "vendors" ? params.get("id") : null);
   return { dataset, query, recordId: record && UUID.test(record) ? record.toLowerCase() : null };
 }
 
