@@ -390,8 +390,37 @@ function opened() {
       ...deal.correspondence.map((entry) =>
         entry.kind === "meeting"
           ? { ...entry, properties: [{ id: "lot-1", name: "Example Clinic", address: "10 Example Way" }] }
-          : entry,
+          : {
+              ...entry,
+              direction: "outbound",
+              send_outcome: {
+                outcome: "confirmed_sent",
+                email_activity_id: entry.activity_id,
+                draft_id: "draft-1",
+                version: 3,
+                attempt_id: "attempt-1",
+                failure_reason: null,
+                retry_eligible: false,
+              },
+            },
       ),
+      {
+        kind: "email",
+        activity_id: "same-subject",
+        subject: "Example suite floor plan",
+        sender_name: "Example Neighbor",
+        happened_at: "2026-11-17T20:00:00Z",
+        direction: "outbound",
+        send_outcome: {
+          outcome: "confirmed_sent",
+          email_activity_id: "mail-1",
+          draft_id: "draft-1",
+          version: 3,
+          attempt_id: "attempt-1",
+          failure_reason: null,
+          retry_eligible: false,
+        },
+      },
       {
         kind: "email",
         activity_id: "mail-2",
@@ -491,7 +520,11 @@ test("an Activity row opens beside the list, an email as its cleaned conversatio
           await page.screenshot({ path: `${evidence}/di-C2-${name}-${width}-${theme}.png`, animations: "disabled" });
       };
 
-      await activity.getByRole("button", { name: /^Example suite floor plan/ }).click();
+      const matching = activity.getByRole("button", { name: /Example suite floor plan.*Example Broker/s });
+      const unrelated = activity.getByRole("button", { name: /Example suite floor plan.*Example Neighbor/s });
+      await matching.getByText("Confirmed sent", { exact: true }).waitFor({ timeout: 3000 });
+      assert.equal(await unrelated.getByText("Confirmed sent", { exact: true }).count(), 0);
+      await matching.click();
       const pane = activity.getByRole("region", { name: "Example suite floor plan" });
       await pane.getByText("Here is the plan.", { exact: true }).waitFor();
       assert.deepEqual(await pane.locator(".activity-message .deal-suggestion-from").allTextContents(), [
@@ -568,7 +601,7 @@ test("an Activity row opens beside the list, an email as its cleaned conversatio
         await pane.getByRole("button", { name: "Back" }).click();
         await reopenCollapsed();
         await activity.getByRole("button", { name: "Back" }).click();
-        await activity.getByRole("button", { name: /^Example suite floor plan/ }).waitFor();
+        await activity.getByRole("button", { name: /Example suite floor plan.*Example Broker/s }).waitFor();
       }
 
       for (const [row, name, heading, body] of [
@@ -645,7 +678,7 @@ test("an opened imported change shows each fact once, and suggestions wait for s
   const facts = await change.locator(".activity-pane-body > p").allTextContents();
   assert.ok(facts.length > 0 && !facts.includes("Opened the deal"), "the facts follow the heading once");
 
-  await activity.getByRole("button", { name: /^Example suite floor plan/ }).click();
+  await activity.getByRole("button", { name: /Example suite floor plan.*Example Broker/s }).click();
   const pane = activity.getByRole("region", { name: "Example suite floor plan" });
   await pane.getByText("Here is the plan.", { exact: true }).waitFor();
   await pane.getByRole("listitem", { name: "Send Rob the signed plan" }).waitFor();

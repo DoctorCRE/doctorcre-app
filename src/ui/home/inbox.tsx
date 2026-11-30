@@ -1,3 +1,4 @@
+import type { SendOutcome } from "../send-outcome.ts";
 import type { EmailThread } from "./email-thread.ts";
 import { cardKey, type MarkUndo, markArgs, markDropTarget, markTarget } from "./engine-marks.ts";
 import {
@@ -6,6 +7,7 @@ import {
   hasEngineReview,
   loadEngineReview,
   proposalIds,
+  type ReplyEvidence,
   readDealFilingReason,
   type Suggestion,
   saveEngineReview,
@@ -809,7 +811,7 @@ type Review = ReturnType<typeof parseReview>;
 export type ReviewRequest =
   | LegacyReviewRequest
   | {
-      verb: "decide-engine-home-proposal";
+      verb: "decide-engine-home-proposal" | "retry-engine-home-draft";
       args: Record<string, unknown> & { idempotency_key: string };
     };
 export type CardReview =
@@ -824,6 +826,8 @@ export type CardReview =
       correctRecipients?: boolean;
       attachments?: { id: string; name: string }[];
       statusMessage?: string | null;
+      sendOutcome?: SendOutcome | null;
+      reviewEvidence?: ReplyEvidence | null;
     });
 
 function incomingEmail(value: unknown): IncomingEmail | null {
@@ -1046,6 +1050,8 @@ export function createInboxClient(
               source_id: id,
               reply_draft_id: null,
               fallback_reply_draft: null,
+              send_outcome: null,
+              review_required: false,
               suggestions: [ref ?? { id }],
             },
             { home_proposal_drop: true },

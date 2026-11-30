@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { showToast } from "../../../js/toast.js";
 import type { DocLinkRequest } from "../doc-link";
+import { SendOutcomeBadge } from "../send-outcome-badge";
 import { HomeWatchDetail } from "../watches/home-detail.tsx";
 import { ComingUpTile } from "./coming-up-tile";
 import {
@@ -29,7 +30,14 @@ import { createDraftEdits, type DraftEdits, type PrivateReplyDraft } from "./dra
 import { DropReason } from "./drop-reason.tsx";
 import { dropCategoryForItem } from "./drop-reasons.ts";
 import { type MarkUndo, markTarget, restoreMark } from "./engine-marks.ts";
-import { draftCardStatus, draftReference, hasEngineReview, openStepRefusal } from "./engine-review.ts";
+import {
+  draftCardStatus,
+  draftDelivery,
+  draftReference,
+  draftRequiresReview,
+  hasEngineReview,
+  openStepRefusal,
+} from "./engine-review.ts";
 import {
   type Action,
   askRecordUrl,
@@ -99,7 +107,8 @@ const snoozeDate = new Intl.DateTimeFormat("en-US", {
   timeStyle: "short",
 });
 const isWaitingCard = (item: InboxItem) =>
-  item.engine_marks === true && ["working", "held", "snoozed"].includes(item.section);
+  item.engine_marks === true &&
+  (item.section === "held" || item.section === "snoozed" || (item.section === "working" && !draftRequiresReview(item)));
 
 // A click that did not come from focusing the button itself, such as the E/S
 // shortcut, returns focus to what the partner had focused in the row.
@@ -1036,11 +1045,15 @@ function Inbox({
         ? (item.days_late ?? lateDays(item.due_on, today))
         : 0;
     const dueCaption = daysLate ? `${daysLate} day${daysLate === 1 ? "" : "s"} late` : due && <>Due {due}</>;
-    const cue = home ? homeCardCue(item) : null;
+    const delivery = draftDelivery(item);
+    const reviewCue = draftRequiresReview(item) ? "Review reply again" : null;
+    const cue = home && !delivery && !reviewCue ? homeCardCue(item) : null;
+    const deliveryMark = delivery && <SendOutcomeBadge outcome={delivery.outcome} />;
     const legacyFailedReply =
       !item.engine_marks && item.source_type === "email_proposal" && item.source_state === "failed";
     const detail =
       snoozeLabel(item) ||
+      reviewCue ||
       draftCardStatus(item) ||
       (item.section === "done" || (!item.engine_marks && item.auto_settled)
         ? completionLabel(item)
@@ -1147,13 +1160,17 @@ function Inbox({
     const repeats = tile === "reminders" && repeatsTitle(item.title, presentation?.why);
     const line =
       tile === "waiting"
-        ? [snoozeLabel(item) || hold || waitingOn || detail, returns, item.knowledgeReviewUrl && presentation?.why]
+        ? [
+            snoozeLabel(item) || hold || reviewCue || waitingOn || detail,
+            returns,
+            item.knowledgeReviewUrl && presentation?.why,
+          ]
         : [
             covered ? null : item.context_label,
             cue,
             item.covers && `Covers ${item.covers.length} reminders`,
             covered,
-            repeats ? detail : presentation?.why || detail,
+            repeats || reviewCue ? detail : presentation?.why || detail,
             emailAt && `Received ${snoozeDate.format(new Date(emailAt))}`,
           ];
     const deepLinked = item_id === item.item_id && !open && (
@@ -1165,7 +1182,13 @@ function Inbox({
     );
     const titleId = `home-title-${item.item_id}`;
     const reasonId = `home-reason-${item.item_id}`;
-    const previewReason = line.filter(Boolean).join(" · ");
+    const previewReason = (
+      delivery?.failure_reason
+        ? [delivery.failure_reason, ...line.filter((entry) => entry !== delivery.failure_reason)]
+        : line
+    )
+      .filter(Boolean)
+      .join(" · ");
     const openedReason =
       tile === "reminders" || feedbackReview || isDoneStep(item) ? presentation?.why || previewReason : previewReason;
     return (
@@ -1220,6 +1243,7 @@ function Inbox({
                 {titleLink}
               </h3>
               <p id={reasonId} className="inbox-why">
+                {deliveryMark}
                 {previewReason}
               </p>
               {item.knowledgeReviewUrl && due && <p className="inbox-context">Due {due}</p>}
@@ -1297,9 +1321,16 @@ function Inbox({
                   Received <time dateTime={emailAt}>{snoozeDate.format(new Date(emailAt))}</time>
                 </p>
               )}
-              {(detail || hold || waitingOn || returns || item.section === "held") && (
+              {(delivery || detail || hold || waitingOn || returns || item.section === "held") && (
                 <p className="inbox-detail">
-                  {[waitingOn, detail, returns, hold || (item.section === "held" && "On hold")]
+                  {deliveryMark}
+                  {[
+                    delivery?.failure_reason,
+                    waitingOn,
+                    detail,
+                    returns,
+                    hold || (item.section === "held" && "On hold"),
+                  ]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>

@@ -1,3 +1,5 @@
+import { sendOutcome, sendOutcomeLabel } from "./send-outcome.ts";
+
 export type ActivityPorts = {
   businessDay: (when: Date) => string;
   compareInstants: (left: string, right: string) => number;
@@ -31,6 +33,7 @@ type ActivityItem = {
   text: string;
   /** A filed email, opened as its conversation. */
   email?: string;
+  sendMark?: string;
   /** A finished tour's visited properties. */
   properties?: string[];
   /** An activity whose deal attribution the open item can show. */
@@ -40,7 +43,7 @@ type ActivityItem = {
 };
 
 type ItemFacts = Pick<ActivityItem, "id" | "filter" | "who" | "title"> &
-  Partial<Pick<ActivityItem, "text" | "email" | "properties" | "activity">> & { when: unknown };
+  Partial<Pick<ActivityItem, "text" | "email" | "sendMark" | "properties" | "activity">> & { when: unknown };
 
 const CALLS = new Set(["call", "meeting", "tour"]);
 const ENDED_STEPS = new Map([
@@ -67,6 +70,13 @@ const EMPTY_LINE = new Map([
 
 const plainEmail: EmailFold = (body) => ({ text: body });
 const activityOf = (id: unknown) => (typeof id === "string" && id ? { activity: id } : {});
+
+export function filedSendOutcomeHtml(value: unknown, activityId: unknown): string {
+  const delivery = sendOutcome(value);
+  return delivery?.outcome === "confirmed_sent" && activityId && delivery.email_activity_id === activityId
+    ? `<span class="send-outcome" data-outcome="${delivery.outcome}"><span aria-hidden="true"></span>${sendOutcomeLabel(delivery.outcome)}</span>`
+    : "";
+}
 
 function propertyLine(property: Record<string, unknown>): string[] {
   const address = text(property.address);
@@ -231,7 +241,9 @@ export function activityItems(
           : text(entry.sender_name) || text(entry.sender) || "Unknown sender",
         title,
         ...activityOf(id),
-        ...(meeting ? { text: [title, activitySummaries.get(id)].filter(Boolean).join("\n") } : { email: id }),
+        ...(meeting
+          ? { text: [title, activitySummaries.get(id)].filter(Boolean).join("\n") }
+          : { email: id, sendMark: filedSendOutcomeHtml(entry.send_outcome, id) }),
         ...(visited.length ? { properties: visited } : {}),
       },
       now,
@@ -418,7 +430,7 @@ export function renderDealActivity(
           const meta = who && when ? `${who} · ${when}` : who || when;
           const hidden = selected !== "all" && item.filter !== selected;
           const current = item.key === opened?.key ? ' aria-current="true"' : "";
-          return `<li class="activity-row" data-activity-kind="${item.filter}"${hidden ? " hidden" : ""}><button type="button" class="activity-open" data-activity-open="${esc(item.key)}"${current}><span class="activity-title">${esc(item.title)}</span><span class="activity-meta">${meta}</span></button></li>`;
+          return `<li class="activity-row" data-activity-kind="${item.filter}"${hidden ? " hidden" : ""}><button type="button" class="activity-open" data-activity-open="${esc(item.key)}"${current}><span class="activity-title">${esc(item.title)}</span><span class="activity-meta">${item.sendMark ?? ""}${meta}</span></button></li>`;
         })
         .join("")}</ol></section>`;
     })
@@ -482,5 +494,5 @@ function openItemHtml(
     ? `<button type="button" class="btn btn-quiet" data-attribution-id="${esc(item.activity)}" aria-expanded="false">Show deal attribution</button>`
     : "";
   return `<section class="activity-pane" aria-labelledby="activityPaneTitle"><header class="activity-pane-head"><h3 id="activityPaneTitle" tabindex="-1">${esc(oneLine(heading))}</h3><div class="activity-pane-actions">${actions}<button type="button" class="btn btn-quiet" data-activity-close><span class="activity-close-wide">Close</span><span class="activity-close-narrow">Back</span></button></div></header>
-    <p class="activity-meta">${meta}</p><div class="activity-pane-body">${body}${visited}</div>${attribution}</section>`;
+    <p class="activity-meta">${item.sendMark ?? ""}${meta}</p><div class="activity-pane-body">${body}${visited}</div>${attribution}</section>`;
 }

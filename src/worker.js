@@ -339,6 +339,7 @@ const HOME_WRITES = new Map([
   ['edit-engine-home-draft', ['reply-drafts', 'edit']],
   ['dismiss-engine-home-draft', ['reply-drafts', 'dismissal']],
   ['submit-engine-home-draft', ['reply-drafts', 'submission']],
+  ['retry-engine-home-draft', ['reply-drafts', 'retry']],
 ]);
 const homeDetail = (path, query = {}) => ({ key: HOME, path: '/api/engine/' + path, segment: 'id', engineOnly: true,
   args: { id: value => isUuid(value), ...query }, accepts: ({ id }) => isUuid(id) });

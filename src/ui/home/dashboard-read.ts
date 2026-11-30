@@ -96,6 +96,8 @@ export async function readCoveredDashboard(signal: AbortSignal, itemId: string |
       missing: false,
     };
 
+  if (!itemId.startsWith("next_action:")) return { partner: partner.name, reminders: [], waiting: [], missing: true };
+
   const response = await request(`/api/engine/home/cards/${encodeURIComponent(itemId)}?cover=other`, { signal });
   if (!response.ok && response.status !== 404) throw Error("This shared step could not be loaded.");
   const card = response.ok ? parseCoveredCard(await response.json()) : null;
