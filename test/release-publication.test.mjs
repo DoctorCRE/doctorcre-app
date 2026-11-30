@@ -6,8 +6,8 @@ import { fixture, canary } from './release-publication-fixture.mjs';
 test('both actual publishers refuse ancestor, mismatched and external Wrangler entrypoints', t => {
   for (const installation of ['missing', 'mismatch', 'symlink']) {
     const f = fixture(t);
-    const prepared = f.run('prepare-release');
-    assert.equal(prepared.status, 0, prepared.stderr);
+    const built = f.run('build-artifact');
+    assert.equal(built.status, 0, built.stderr);
     const provider = join(f.root, 'node_modules/wrangler');
     const entry = readFileSync(join(provider, 'bin/wrangler.js'), 'utf8');
     if (installation === 'missing') {

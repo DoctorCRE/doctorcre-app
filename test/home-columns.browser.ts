@@ -247,16 +247,15 @@ async function openHome(
       },
     }),
   );
-  if (tours.length)
-    await page.route("**/api/engine/calendar/meetings?*", (route) =>
-      route.fulfill({
-        json: {
-          schema_version: "calendar-meetings.v1",
-          meetings: [{ partner: "joe", name: "Joe", state: "empty", items: [] }],
-          tours: { state: "ready", reason: null, items: tours },
-        },
-      }),
-    );
+  await page.route("**/api/engine/calendar/meetings?*", (route) =>
+    route.fulfill({
+      json: {
+        schema_version: "calendar-meetings.v1",
+        meetings: [{ partner: "joe", name: "Joe", state: "empty", items: [] }],
+        tours: { state: tours.length ? "ready" : "empty", reason: null, items: tours },
+      },
+    }),
+  );
   await page.route("**/api/engine/weekly-reviews?week_of=2026-11-23", (route) =>
     route.fulfill(
       right.failedRead === "weekly review"
@@ -306,13 +305,39 @@ async function openHome(
   await right.configure?.(page);
   const response = await page.goto(`${server.origin}/?mode=live`, { waitUntil: "domcontentloaded" });
   assert.equal(response?.status(), 200);
-  await page.locator("#homeRoot[data-home-ready]").waitFor();
-  await page
-    .locator(".home-pulse-counts a[href='/leads'] strong")
-    .filter({ hasText: /[0-9]|—/ })
-    .waitFor();
-  await page.waitForFunction(() => !document.querySelector(".home-placeholder"));
+  await waitForHome(page);
   return page;
+}
+
+async function waitForHome(page: Page) {
+  const queue = page.getByRole("region", { name: "Action Queue", exact: true });
+  const schedule = page.getByRole("region", { name: "Today's Schedule", exact: true });
+  const dates = page.getByRole("region", { name: "Critical Dates (14d)", exact: true });
+  const pulse = page.getByRole("region", { name: "Pipeline Pulse", exact: true });
+  const leads = pulse.getByRole("link", { name: /New leads/ });
+  await Promise.all([
+    page
+      .locator("#homeRoot[data-home-ready]")
+      .filter({ has: queue, hasNot: page.getByText("Loading your inbox…", { exact: true }) })
+      .waitFor(),
+    schedule
+      .and(page.locator('[aria-busy="false"]'))
+      .or(schedule.getByText("Meetings unavailable.", { exact: true }))
+      .waitFor(),
+    dates
+      .getByRole("list", { name: "Upcoming critical dates" })
+      .or(dates.getByText(/^(No critical dates in the next 14 days|Coming up unavailable)\.$/))
+      .waitFor(),
+    pulse
+      .getByText("Deal breakdown", { exact: true })
+      .or(pulse.getByText("Deals unavailable.", { exact: true }))
+      .waitFor(),
+    leads
+      .locator("strong")
+      .filter({ hasText: /^\d+$/ })
+      .or(leads.getByText("Lead counts unavailable", { exact: true }))
+      .waitFor(),
+  ]);
 }
 
 for (const [width, height] of [
@@ -562,6 +587,7 @@ test("Home Catch me up prefills Ask Doc and preserves an existing private draft"
   assert.equal(await readQuestion(), "Catch me up.");
   await question.fill("Keep this sample question.");
   await page.goto(`${new URL(page.url()).origin}/?mode=live`);
+  await waitForHome(page);
   assert.equal(await readQuestion(), "Keep this sample question.");
 });
 
@@ -688,6 +714,7 @@ for (const [width, height] of [
       resolution = { ...completed, change_id: 62 };
       open = [];
       await page.goto(`${new URL(page.url()).origin}/?mode=live&test-repeat=stale`, { waitUntil: "domcontentloaded" });
+      await waitForHome(page);
       await review.click();
       await page.getByRole("button", { name: "Undo", exact: true }).click();
       await page.getByText("This completion changed. Check the latest steps.", { exact: true }).waitFor();
@@ -780,7 +807,6 @@ for (const [width, height] of [
       },
     ]);
     const row = page.getByRole("region", { name: "Today's Schedule", exact: true }).locator(".home-tour");
-    await row.waitFor();
     const rowLeft = (await row.boundingBox())?.x ?? assert.fail("the tour row is not drawn");
     const markLeft = (await row.locator(".home-today-time").boundingBox())?.x ?? assert.fail("Tour is not drawn");
     const title = row.locator(".home-today-title");
@@ -1427,6 +1453,7 @@ test("Shared critical dates show proposals on Calendar and confirmed dates on Ho
       route.fulfill({ json: { schema_version: "calendar-critical-dates.v1", critical_dates: [legacy, resolved] } }),
     );
     await page.goto(`${new URL(page.url()).origin}/?mode=live`);
+    await waitForHome(page);
     const comingUp = page.getByRole("list", { name: "Upcoming critical dates", exact: true });
     await comingUp.getByRole("link", { name: /Lease expiration/ }).waitFor();
     assert.equal(await comingUp.getByRole("link").count(), 1);
@@ -1720,6 +1747,7 @@ test("In light mode at 1440x900 Home and an opened item draw light grounds with 
     ),
   );
   await page.reload({ waitUntil: "domcontentloaded" });
+  await waitForHome(page);
   const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
   await inbox.getByRole("link", { name: "Send your reply to the sample practice" }).click();
   const details = page.getByRole("region", { name: "Details for Send your reply to the sample practice" });
@@ -1908,13 +1936,19 @@ async function swipeReviewTo(review: Locator, target: Locator, label: string) {
       const down = box.y > panel.y + panel.height / 2;
       const x = Math.round(panel.x + panel.width - 24);
       const y = Math.round(panel.y + panel.height * (down ? 0.8 : 0.2));
-      await input.send("Input.synthesizeScrollGesture", {
-        x,
-        y,
-        yDistance: Math.round(panel.height * (down ? -0.55 : 0.55)),
-        gestureSourceType: "touch",
-        speed: 1600,
-      });
+      const distance = Math.round(panel.height * (down ? -0.55 : 0.55));
+      const start = Date.now() / 1000;
+      await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }], timestamp: start });
+      for (const step of [1, 2, 3, 4]) {
+        await input.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x, y: y + Math.round((distance * step) / 4) }],
+          timestamp: start + step * 0.05,
+        });
+      }
+      // Lift after a stationary finger, so momentum cannot carry a reached control out of view.
+      await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [], timestamp: start + 0.4 });
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     }
     assert.ok(await reviewTargetInView(target), `Swiping the review brings ${label} into view`);
   } finally {
@@ -2264,6 +2298,7 @@ for (const [width, theme, actor] of [
     assert.deepEqual(forbidden, []);
     assert.equal(requests.length, 4);
     await returnHome.click();
+    await waitForHome(page);
     await page.getByText("Follow up on the sample tour for Example Therapy", { exact: true }).waitFor();
     assert.ok(ownReads > 0, "returning reads your Home without cover");
     assert.ok(await page.getByRole("region", { name: "Action Queue", exact: true }).isVisible());
@@ -2307,7 +2342,7 @@ for (const [width, theme, actor] of [
     assert.equal(await coveredHome.getByRole("button", { name: /Take this|Review|Send/ }).count(), 0);
     assert.ok(paths.every((path) => path.endsWith("?cover=other")));
     await coveredHome.getByRole("button", { name: "Return to my Home" }).click();
-    await page.getByRole("region", { name: "Action Queue", exact: true }).waitFor();
+    await waitForHome(page);
   });
 }
 

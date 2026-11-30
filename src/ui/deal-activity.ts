@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { sendOutcome, sendOutcomeLabel } from "./send-outcome.ts";
+import { filedSendOutcomeHtml } from "./send-outcome.ts";
 
 export type ActivityPorts = {
   businessDay: (when: Date) => string;
@@ -71,13 +71,6 @@ const EMPTY_LINE = new Map([
 
 const plainEmail: EmailFold = (body) => ({ text: body });
 const activityOf = (id: unknown) => (typeof id === "string" && id ? { activity: id } : {});
-
-export function filedSendOutcomeHtml(value: unknown, activityId: unknown): string {
-  const delivery = sendOutcome(value);
-  return delivery?.outcome === "confirmed_sent" && activityId && delivery.email_activity_id === activityId
-    ? `<span class="send-outcome" data-outcome="${delivery.outcome}"><span aria-hidden="true"></span>${sendOutcomeLabel(delivery.outcome)}</span>`
-    : "";
-}
 
 function propertyLine(property: Record<string, unknown>): string[] {
   const address = text(property.address);

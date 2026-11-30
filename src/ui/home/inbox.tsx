@@ -1,6 +1,6 @@
+import { repeatMark } from "../repeat-cadence.ts";
 import type { SendOutcome } from "../send-outcome.ts";
 import { stepChecklist } from "../step-item-progress.ts";
-import { repeatMark } from "../step-repeat.ts";
 import type { EmailThread } from "./email-thread.ts";
 import { cardKey, type MarkUndo, markArgs, markDropTarget, markTarget } from "./engine-marks.ts";
 import {

@@ -1,4 +1,5 @@
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
+import { readFile } from "node:fs/promises";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,6 +37,7 @@ export const UI_ENTRIES = {
   'ui-record-links': 'record-links',
   'ui-relationship-shapes': 'relationship-shapes',
   'ui-card-menu': 'card-quick-menu',
+  'ui-directory-selection': 'directory-selection',
   'ui-saved-list-views': 'saved-list-views',
   'ui-note-bullets': 'note-bullets',
   'ui-card-due': 'card-due',
@@ -80,6 +82,7 @@ export const UI_ENTRIES = {
   'ui-inbox': 'inbox-entry',
   'ui-email-fold': 'home/email-signature',
   'ui-deal-activity': 'deal-activity',
+  'ui-send-outcome': 'send-outcome',
   'ui-deal-overview-side': 'deal-overview-side',
   'ui-home-today': 'home/today-panel',
   'ui-step-repeat': 'step-repeat',
@@ -124,6 +127,11 @@ async function buildUi(readSource, options) {
     tsconfigRaw: "{}", define: { "process.env.NODE_ENV": '"production"' },
     ...options,
     plugins: [{ name: "ui-source", setup(builder) {
+      builder.onLoad({ filter: /[\/]elkjs[\/]lib[\/]elk\.bundled\.js$/, namespace: "file" }, async ({ path }) => {
+        // ELK bundles its own modules. Its Browserify fallback has no Node loader in the browser.
+        const { code } = await transform(await readFile(path, "utf8"), { define: { require: "undefined" } });
+        return { contents: code, loader: "js" };
+      });
       // Island imports are relative and extensionless; each must name an
       // admitted .tsx or .ts file under src/ui/, or the shared read budget.
       builder.onResolve({ filter: /^\.|^src\/ui\// }, async (args) => {

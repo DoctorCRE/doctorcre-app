@@ -1,22 +1,16 @@
-const cadences = {
-  every_week: "Every week",
-  every_2_weeks: "Every 2 weeks",
-  every_month: "Every month",
-  every_quarter: "Every quarter",
-  every_year: "Every year",
-} as const;
-type Cadence = keyof typeof cadences;
+import { type Cadence, cadences, isCadence, repeatMark } from "./repeat-cadence.ts";
+
+export { repeatMark };
+
 const uuid = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const version = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
-const isCadence = (value: unknown): value is Cadence => typeof value === "string" && Object.hasOwn(cadences, value);
 const stepPath = "/api/engine/next-steps";
 
 export const repeatDateMessage = "Choose a due date for a repeating step.";
-export const repeatMark = (value: unknown) => (isCadence(value) ? `Repeats · ${cadences[value]}` : "");
 export const repeatOptions =
   '<option value="">Does not repeat</option>' +
   Object.entries(cadences)

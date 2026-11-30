@@ -4,6 +4,13 @@ import { build } from "esbuild";
 import { chromium, componentDocument } from "./browser-harness.mjs";
 import { ownedServer } from "./fixture-probe.ts";
 
+// Register all cases before waiting for the fixture server.
+let server: Awaited<ReturnType<typeof ownedServer>>;
+test.before(async () => {
+  server = await ownedServer();
+});
+test.after(() => server?.stop());
+
 const fixture = `
   import { mountQuickAdd } from "./src/ui/quick-add.ts";
   const page = document.querySelector("main");
@@ -33,9 +40,6 @@ const fixture = `
   document.getElementById("new-deal").onclick = (event) => picker.newDeal(event.currentTarget);
   document.getElementById("navigate").onclick = () => picker.dismiss();
 `;
-
-const server = await ownedServer();
-test.after(() => server.stop());
 
 for (const width of [390, 1440]) {
   test(`Quick Add uses exact compatible targets and shared forms at ${width}px`, async (t) => {

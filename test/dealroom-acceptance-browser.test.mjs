@@ -915,6 +915,7 @@ for (const width of [1440, 390]) {
       account_client_id: account, workspace_kind: 'national_account' };
     const board = { schema_version: 'local-deals-board.v2', actor: 'joe', deals: [parkedDeal, deal, checklistOnly, singleStep, flagged, national],
       accounts: [{ account_client_id: account, account_name: 'Example Account', account_owner: 'dell' }] };
+    const stepChanges = `/api/engine/next-steps/${otherStep.id}/changes`;
     const writes = [], moves = [];
     const steps = new Map([deal, national].map(row => [row.id, structuredClone(row.open_actions)]));
     const env = {
@@ -926,6 +927,16 @@ for (const width of [1440, 390]) {
           moves.push(body.phase);
           deal.phase = body.phase.to;
           return Response.json({ deal_id: deal.id, change_id: ++deal.seen });
+        }
+        if (path === stepChanges && request.method === 'POST') {
+          const body = await request.json();
+          writes.push(body);
+          const own = steps.get(deal.id)[0];
+          assert.equal(body.strict_version, true);
+          if (body.seen_change_id !== own.change_id)
+            return Response.json({ error: 'version_conflict' }, { status: 409 });
+          Object.assign(own, { description: body.what, due_on: body.due_on, change_id: own.change_id + 1 });
+          return Response.json({ next_step_id: own.id, change_id: own.change_id });
         }
         if (request.method === 'POST') {
           assert.equal(path, '/api/engine/next-steps');
@@ -944,9 +955,9 @@ for (const width of [1440, 390]) {
             { ...item, owner: 'joe', description: item.title, change_id: 45 }] });
       } },
     };
-    await page.route('**/mcp', async route => {
+    await page.route(url => url.pathname === '/mcp' || url.pathname === stepChanges, async route => {
       const request = route.request();
-      if (!['deal-room-board', 'get-deal-room', 'set-next-step', 'add-deal-note', 'patch-deal-field'].includes(request.postDataJSON()?.params?.name)) return route.continue();
+      if (new URL(request.url()).pathname === '/mcp' && !['deal-room-board', 'get-deal-room', 'set-next-step', 'add-deal-note', 'patch-deal-field'].includes(request.postDataJSON()?.params?.name)) return route.continue();
       const response = await handleDoctorcreRequest(new Request(request.url(), {
         method: request.method(), headers: await request.allHeaders(), body: request.postDataBuffer(),
       }), env);
@@ -1019,7 +1030,7 @@ for (const width of [1440, 390]) {
     const discard = page.getByRole('button', { name: 'Discard draft', exact: true });
     assert.equal(await discard.count(), 0);
     assert.equal(await page.getByLabel('Update', { exact: true }).count(), 0);
-    await page.getByText('Add step', { exact: true }).click({ timeout: 3000 });
+    await snapshot.getByText('Edit step', { exact: true }).click({ timeout: 3000 });
     const localStep = page.getByLabel('Your next step', { exact: true });
     assert.equal(await localStep.inputValue(), otherStep.description);
     await localStep.fill('Unsaved step');
@@ -1030,12 +1041,12 @@ for (const width of [1440, 390]) {
     await page.getByLabel('Next date', { exact: true }).fill('2026-11-23');
     await page.locator('#detailUpdateForm').screenshot({ path: join(evidence, `owner-next-step-${width}-local-editor.png`) });
     await page.getByRole('button', { name: 'Save next step', exact: true }).click();
-    await page.getByText('Next step saved.', { exact: true }).waitFor();
+    await snapshot.getByText('Confirm the plan', { exact: false }).waitFor();
     assert.equal(writes.length, 1);
     assert.equal(writes[0].due_on, '2026-11-23');
-    assert.deepEqual(writes[0].seen_current_step, { next_step_id: otherStep.id, change_id: 77 });
+    assert.equal(writes[0].seen_change_id, 77);
+    assert.equal(writes[0].repeat_cadence, null);
     assert.deepEqual(steps.get(deal.id)[1], ownerStep);
-    await snapshot.getByText('Confirm the plan', { exact: false }).waitFor();
 
     await page.goto(`${origin}/deals?view=national&mode=live`);
     assert.equal(await page.title(), 'Deals · DoctorCRE');
@@ -2745,6 +2756,7 @@ for (const width of [1440, 390]) {
       { id: crypto.randomUUID(), owner: 'joe', status: 'open', description: 'Send a draft', due_on: row.next_date,
         change_id: 5 },
     ];
+    const stepChanges = `/api/engine/next-steps/${next_actions[2].id}/changes`;
     const prospectNote = { by: 'dell', at: '2026-11-09T15:00:00Z', summary: 'Example prospect note' };
     const prospectRow = { party_id: prospect, name: 'Birch Prospect', owner: null, how_found: 'referral',
       change_id: 2, latest_note: prospectNote, reviewed: null, seen_change_id: 0, state: 'open', needs_attention: true,
@@ -2779,6 +2791,15 @@ for (const width of [1440, 390]) {
             if (body.about[0].deal_id) dealNotes.unshift({ id: crypto.randomUUID(), kind: 'note', text: body.summary, actor: 'joe', recorded_at: '2026-11-09T15:00:00Z' });
             if (body.about[0].party_id) prospectRow.latest_note = { by: 'joe', at: '2026-11-09T15:00:00Z', summary: body.summary };
             return Response.json({ activity_id: crypto.randomUUID(), change_id: 7 }, { status: 201 });
+          }
+          if (url.pathname === stepChanges) {
+            const current = next_actions[2];
+            assert.equal(body.strict_version, true);
+            if (body.seen_change_id !== current.change_id)
+              return Response.json({ error: 'version_conflict' }, { status: 409 });
+            Object.assign(current, { description: body.what, due_on: body.due_on, change_id: current.change_id + 1 });
+            Object.assign(review[0], { next_step: body.what, next_date: body.due_on });
+            return Response.json({ next_step_id: current.id, change_id: current.change_id });
           }
           if (url.pathname === '/api/engine/next-steps') {
             if (body.party_id) Object.assign(prospectRow.follow_ups[0], { what: body.what, display_title: body.what });
@@ -2828,7 +2849,7 @@ for (const width of [1440, 390]) {
         return Response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ deals: [row] }) }] } });
       } },
     };
-    const routeReview = target => target.route(url => url.pathname === '/mcp' || url.pathname.startsWith('/api/engine/weekly-reviews')
+    const routeReview = target => target.route(url => url.pathname === '/mcp' || url.pathname === stepChanges || url.pathname.startsWith('/api/engine/weekly-reviews')
       || url.pathname.startsWith('/api/engine/prospects')
       || (url.pathname === '/deals' && ['review', 'dropped-prospect'].includes(url.searchParams.get('view'))), async route => {
       const request = route.request();
@@ -3098,15 +3119,18 @@ for (const width of [1440, 390]) {
       await page.getByRole('button', { name: 'Back', exact: true }).click();
       await page.getByRole('button', { name: 'Back', exact: true }).click();
       await page.getByRole('link', { name: row.name }).click();
-      await page.getByText('Add step', { exact: true }).click();
+      await page.getByRole('region', { name: 'Deal snapshot' }).getByText('Edit step', { exact: true }).click();
       await page.getByText('Add a note', { exact: true }).click();
       await page.getByRole('tabpanel', { name: 'Overview', exact: true }).getByLabel('Note', { exact: true }).fill('Example deal page update');
       const localStep = page.getByLabel('Your next step', { exact: true });
       assert.equal(await localStep.inputValue(), 'Send the revised plan');
       await localStep.fill('Send the final plan');
       await page.getByRole('button', { name: 'Save next step', exact: true }).click();
-      await page.locator('#detailUpdateStatus').getByText('Update added', { exact: true }).waitFor();
-      assert.deepEqual(stepBody().seen_current_step, { next_step_id: next_actions[2].id, change_id: 9 });
+      await page.getByRole('region', { name: 'Deal snapshot' }).getByText('Send the final plan', { exact: false }).waitFor();
+      assert.equal(dealNotes[0]?.text, 'Example deal page update');
+      const stepChange = writes.find(([path]) => path === stepChanges)?.[1];
+      assert.equal(stepChange.seen_change_id, 9);
+      assert.equal(stepChange.repeat_cadence, null);
     }
     review = review.filter(item => item.deal_id);
     await other.reload();

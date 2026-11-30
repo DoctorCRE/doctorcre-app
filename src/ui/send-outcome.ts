@@ -42,3 +42,10 @@ export function sendOutcome(value: unknown): SendOutcome | null {
 export function sendOutcomeLabel(outcome: Outcome) {
   return labels[outcome];
 }
+
+export function filedSendOutcomeHtml(value: unknown, activityId: unknown): string {
+  const delivery = sendOutcome(value);
+  return delivery?.outcome === "confirmed_sent" && activityId && delivery.email_activity_id === activityId
+    ? `<span class="send-outcome" data-outcome="${delivery.outcome}"><span aria-hidden="true"></span>${sendOutcomeLabel(delivery.outcome)}</span>`
+    : "";
+}
