@@ -1155,12 +1155,16 @@ function DocChat() {
           !chatId && (initialInvoice || initialEmail)
             ? new URLSearchParams(location.hash.slice(1)).get("question")
             : null;
+        const homeEntry = !chatId && !initialContext ? new URLSearchParams(location.hash.slice(1)).get("home") : null;
+        const homeQuestion =
+          homeEntry === "catch-up" ? "Catch me up." : homeEntry === "next-step" ? "Help me add a next step." : "";
         const question =
           initialEmail && savedQuestion
             ? savedQuestion
             : (prefill ??
-              (savedQuestion || (!chatId && initialDealFollowUp ? "What needs attention on this deal?" : "")));
-        if (prefill) {
+              (savedQuestion ||
+                (!chatId && initialDealFollowUp ? "What needs attention on this deal?" : homeQuestion)));
+        if (prefill || homeQuestion) {
           if (question !== savedQuestion) draft.write(question);
           history.replaceState(history.state, "", location.pathname + location.search);
         }

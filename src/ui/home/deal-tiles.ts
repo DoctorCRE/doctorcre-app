@@ -98,7 +98,7 @@ export function dealsAtAGlance(board: unknown, rules: BoardRules) {
   return {
     phases: columns.map(({ slug, label, deals }) => ({ slug, label, count: deals.length })),
     attention: open.flatMap((deal) => {
-      const reason = rules.attentionReason(deal);
+      const reason = rules.attentionReason(deal) ?? (rules.missingNextStep(deal) ? "No next step set." : null);
       return reason ? [{ id: deal.id, name: rules.dealName(deal.name), reason }] : [];
     }),
     missingNextStep: open.filter(rules.missingNextStep).length,

@@ -175,13 +175,13 @@ async function openHome(
     });
   });
   await page.goto(`${server.origin}/?mode=live`);
-  const region = page.getByRole("region", { name: "Reminders", exact: true });
+  const region = page.getByRole("region", { name: "Your Moves", exact: true });
   await region.waitFor();
   await page.waitForFunction(() => !document.querySelector(".home-placeholder"));
   return { page, region };
 }
 
-test("a long Reminders title shows at least 40 characters on its first line at 1024x768 in three columns, and hovering the row does not change its height", {
+test("a long Reminders title shows at least 40 characters on its first line at 1024x768 in the workspace, and hovering the row does not change its height", {
   timeout: 180_000,
 }, async (t: TestContext) => {
   assert.ok(title.length >= 60, "the seeded title is long enough to wrap");
@@ -189,12 +189,13 @@ test("a long Reminders title shows at least 40 characters on its first line at 1
   t.after(() => browser.close());
   const { page, region: reminders } = await openHome(browser);
 
-  const inbox = page.getByRole("region", { name: "Inbox", exact: true });
-  const side = page.getByRole("region", { name: "Today's meetings", exact: true });
+  const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
+  const side = page.getByRole("region", { name: "Today's Schedule", exact: true });
   const left = (await reminders.boundingBox()) ?? assert.fail("Reminders is not drawn");
   const middle = (await inbox.boundingBox()) ?? assert.fail("Inbox is not drawn");
   const right = (await side.boundingBox()) ?? assert.fail("the day column is not drawn");
-  assert.ok(left.x + left.width <= middle.x && middle.x + middle.width <= right.x, "three columns, left to right");
+  assert.ok(middle.x + middle.width <= left.x, "the queue sits beside Your Moves");
+  assert.ok(right.y + right.height <= middle.y, "the overview sits above the queue");
 
   const row = reminders.locator("article.inbox-row").filter({ hasText: title });
   await row.getByRole("button", { name: "Snooze", exact: true }).waitFor();

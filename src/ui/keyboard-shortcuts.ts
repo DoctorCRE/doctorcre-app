@@ -78,9 +78,7 @@ function arrowsStepCards(root: Document): boolean {
   return onCard && active.closest("[data-lifted]") === null;
 }
 
-// E and S click the focused Home row's own Done or Snooze button, so they share
-// that button's save path. They stand down in the same places arrows do, while
-// any item is open, and when the row or its button is not shown.
+// Use the row's own save control so the keyboard follows the same write path.
 function homeRowShortcut(root: Document, key: string): boolean {
   const action = key === "e" || key === "E" ? "done" : key === "s" || key === "S" ? "snooze" : null;
   if (!action || !arrowsStepCards(root) || root.querySelector(".home-inline-review")) return false;
@@ -88,18 +86,20 @@ function homeRowShortcut(root: Document, key: string): boolean {
   if (!(active instanceof HTMLElement) || active === root.body) return false;
   const row = active.closest<HTMLElement>("[data-inbox-row]");
   if (!row || !shown(row)) return false;
-  const button = Array.from(
-    row.querySelectorAll<HTMLButtonElement>(":scope > button.home-done, :scope > .inbox-actions > button"),
+  const control = Array.from(
+    row.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
+      ":scope > button.home-done, :scope > .home-done > input[type=checkbox], :scope > .inbox-actions > button",
+    ),
   ).find((node) => {
-    const text = node.textContent?.replace(/\s+/g, " ").trim() ?? "";
+    const text = (node.getAttribute("aria-label") ?? node.textContent)?.replace(/\s+/g, " ").trim() ?? "";
     return (
       !node.disabled &&
       shown(node) &&
       (action === "snooze" ? text === "Snooze" : text === "Mark done" || text === "Done")
     );
   });
-  if (!button) return false;
-  button.click();
+  if (!control) return false;
+  control.click();
   return true;
 }
 

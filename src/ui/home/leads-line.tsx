@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Fragment } from "react";
+import { PulseCount } from "./deals-tile";
 
 type Counts = { newFromEmail: number; followUpsLate: number };
 const count = (value: unknown) => (Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : null);
@@ -19,37 +19,26 @@ async function readLeadCounts(signal: AbortSignal): Promise<Counts> {
   return { newFromEmail, followUpsLate };
 }
 
-function leadsSummary({ newFromEmail, followUpsLate }: Counts) {
-  return [
-    newFromEmail && `${newFromEmail} new from email`,
-    followUpsLate && `${followUpsLate} ${followUpsLate === 1 ? "follow-up" : "follow-ups"} late`,
-  ].filter((part): part is string => Boolean(part));
-}
-
-/** One line that opens Leads with the counts its New from email and Follow-up late badges show. */
-export function LeadsLine() {
+export function LeadPulse() {
   const leads = useQuery({
     queryKey: ["home-leads"],
     queryFn: ({ signal }) => readLeadCounts(signal),
     // eslint-disable-next-line no-restricted-syntax -- The Leads counts read once a minute while visible and online.
     refetchInterval: () => (navigator.onLine && document.visibilityState === "visible" ? 60_000 : false),
   });
-  const summary = leads.data ? leadsSummary(leads.data) : leads.isError ? ["Lead counts unavailable"] : [];
-  if (!summary.length) return null;
+  const late = leads.data?.followUpsLate ?? 0;
   return (
-    <section className="home-slice home-door-tile" aria-label="Leads">
-      <a className="home-door" href="/leads">
-        <strong>Leads</strong>
-        {leads.data?.newFromEmail ? <span className="home-dot-info" aria-hidden="true" /> : null}
-        <span className="home-door-detail">
-          {summary.map((part, index) => (
-            <Fragment key={part}>
-              {index > 0 && " · "}
-              <span>{part}</span>
-            </Fragment>
-          ))}
-        </span>
-      </a>
-    </section>
+    <PulseCount
+      label="New leads"
+      count={leads.data?.newFromEmail ?? null}
+      href="/leads"
+      note={
+        leads.isError
+          ? "Lead counts unavailable"
+          : late
+            ? `${late} ${late === 1 ? "follow-up" : "follow-ups"} late`
+            : undefined
+      }
+    />
   );
 }

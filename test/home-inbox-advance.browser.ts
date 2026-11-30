@@ -262,7 +262,7 @@ test("Accepting an Inbox item keeps it open while decisions are left, then remov
     suggestion(12, "Send the plan to Pat"),
   ]);
   await page
-    .getByRole("region", { name: "Inbox", exact: true })
+    .getByRole("region", { name: "Action Queue", exact: true })
     .getByRole("link", { name: "Choose the deal for Maya's email" })
     .click();
   const first = pane(page, "Choose the deal for Maya's email");
@@ -275,21 +275,21 @@ test("Accepting an Inbox item keeps it open while decisions are left, then remov
         (button) => button.textContent === "Accept",
       ).length === 1,
   );
-  assert.deepEqual(await rowTitles(page, "Inbox"), ["Choose the deal for Maya's email", "Send the plan to Pat"]);
+  assert.deepEqual(await rowTitles(page, "Action Queue"), ["Choose the deal for Maya's email", "Send the plan to Pat"]);
   await accept.click();
   const second = pane(page, "Send the plan to Pat");
   await second.getByRole("button", { name: "Accept", exact: true }).waitFor();
   assert.equal(await first.count(), 0);
-  assert.deepEqual(await rowTitles(page, "Inbox"), ["Send the plan to Pat"]);
+  assert.deepEqual(await rowTitles(page, "Action Queue"), ["Send the plan to Pat"]);
   await second.getByRole("button", { name: "Accept", exact: true }).click();
   await second.waitFor({ state: "detached" });
-  assert.deepEqual(await rowTitles(page, "Inbox"), []);
+  assert.deepEqual(await rowTitles(page, "Action Queue"), []);
 });
 
 test("Mark done in an opened reminder removes its row and opens the next reminder, and the last one closes the pane", async (t) => {
   const page = await openHome(t, [step(1, "Call the sample practice"), step(2, "Send the sample floor plan")]);
   await page
-    .getByRole("region", { name: "Reminders", exact: true })
+    .getByRole("region", { name: "Your Moves", exact: true })
     .getByRole("link", { name: "Call the sample practice" })
     .click();
   const first = pane(page, "Call the sample practice");
@@ -297,10 +297,10 @@ test("Mark done in an opened reminder removes its row and opens the next reminde
   const second = pane(page, "Send the sample floor plan");
   await second.waitFor();
   assert.equal(await first.count(), 0);
-  assert.deepEqual(await rowTitles(page, "Reminders"), ["Send the sample floor plan"]);
+  assert.deepEqual(await rowTitles(page, "Your Moves"), ["Send the sample floor plan"]);
   await second.getByRole("button", { name: "Mark done", exact: true }).click();
   await second.waitFor({ state: "detached" });
-  assert.deepEqual(await rowTitles(page, "Reminders"), []);
+  assert.deepEqual(await rowTitles(page, "Your Moves"), []);
 });
 
 test("The opened item's heading says where it sits in its tile, and Next walks the rows as drawn, and moves on from an item finished elsewhere", async (t) => {
@@ -312,13 +312,13 @@ test("The opened item's heading says where it sits in its tile, and Next walks t
     ],
   };
   const page = await openHome(t, remote.cards, remote);
-  assert.deepEqual(await rowTitles(page, "Reminders"), [
+  assert.deepEqual(await rowTitles(page, "Your Moves"), [
     "Send the sample floor plan",
     "Book the sample tour",
     "Call the sample practice",
   ]);
   await page
-    .getByRole("region", { name: "Reminders", exact: true })
+    .getByRole("region", { name: "Your Moves", exact: true })
     .getByRole("link", { name: "Send the sample floor plan" })
     .click();
   const first = pane(page, "Send the sample floor plan");
@@ -339,7 +339,7 @@ test("Accepting one decision keeps the card open with the text typed into anothe
     suggestion(12, "Send the plan to Pat"),
   ]);
   await page
-    .getByRole("region", { name: "Inbox", exact: true })
+    .getByRole("region", { name: "Action Queue", exact: true })
     .getByRole("link", { name: "Choose the deal for Maya's email" })
     .click();
   const open = pane(page, "Choose the deal for Maya's email");
@@ -353,7 +353,7 @@ test("Accepting one decision keeps the card open with the text typed into anothe
 test("Finishing the last item on Home closes the pane and puts focus on a tile heading, not the whole page", async (t) => {
   const page = await openHome(t, [suggestion(12, "Send the plan to Pat")]);
   await page
-    .getByRole("region", { name: "Inbox", exact: true })
+    .getByRole("region", { name: "Action Queue", exact: true })
     .getByRole("link", { name: "Send the plan to Pat" })
     .click();
   const open = pane(page, "Send the plan to Pat");
@@ -361,7 +361,7 @@ test("Finishing the last item on Home closes the pane and puts focus on a tile h
   await open.waitFor({ state: "detached" });
   assert.match(
     await page.evaluate(() => `${document.activeElement?.tagName} ${document.activeElement?.textContent}`),
-    /^H2 Coming up/,
+    /^H2 Action Queue/,
   );
 });
 
@@ -376,7 +376,7 @@ for (const viewport of [
       draft: { version: 3, subject: `Re: ${tourSubject}`, body: "Here is the larger suite plan." },
     };
     const page = await openHome(t, remote.cards, remote, viewport);
-    const inbox = page.getByRole("region", { name: "Inbox", exact: true });
+    const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
     if (viewport.width === 390) {
       await inbox.getByRole("button", { name: "See all 6" }).waitFor();
       assert.equal(await inbox.getByRole("link", { name: replyTitle, exact: true }).count(), 0);
@@ -629,7 +629,7 @@ test("Home keeps private delivery details out of Cover and shows confirmation on
     exactCoverReads += 1;
     return route.fulfill({ json: confirmed });
   });
-  await page.getByRole("button", { name: "Cover the other partner" }).click();
+  await page.getByRole("button", { name: "Cover Dell" }).click();
   const cover = page.getByRole("region", { name: "Covered Home" });
   await cover.getByText("No shared steps to cover.").waitFor();
   assert.equal(await cover.getByText("Confirmed sent", { exact: true }).count(), 0);

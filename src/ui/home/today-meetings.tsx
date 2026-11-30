@@ -97,16 +97,15 @@ export function TodayMeetings({ data, today }: { data: MeetingRead; today: strin
 
   const tourRows = tours.data ?? [];
   const count = tourRows.length + rows.length;
-  if (!count && !tours.isError) return null;
 
   const calendar = `/calendar?${new URLSearchParams({ view: "day", d: today })}`;
   const line = nowLine(rows, now);
   const timed = rows.some(({ meeting }) => meeting.all_day !== true);
   return (
-    <section className="home-slice home-today" aria-label="Today's meetings">
+    <section className="home-slice home-today" aria-label="Today's Schedule">
       <header>
         <h2 tabIndex={-1}>
-          <a href={calendar}>Today's meetings</a> <span>{count}</span>
+          <a href={calendar}>Today's Schedule</a> <span>{count}</span>
         </h2>
         <a className="home-tile-door" href={calendar}>
           Calendar
@@ -117,6 +116,7 @@ export function TodayMeetings({ data, today }: { data: MeetingRead; today: strin
           Tours unavailable.
         </p>
       )}
+      {!count && !tours.isError && !tours.isPending && <p className="home-tile-status">Nothing scheduled today.</p>}
       <section className="home-today-list">
         {tourRows.map((tour) => {
           const deal = href(tour.records[0]?.url);

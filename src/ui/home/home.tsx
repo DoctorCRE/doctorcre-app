@@ -15,6 +15,7 @@ import { showToast } from "../../../js/toast.js";
 import type { DocLinkRequest } from "../doc-link";
 import { SendOutcomeBadge } from "../send-outcome-badge";
 import { HomeWatchDetail } from "../watches/home-detail.tsx";
+import { HomeActions, inQueue, type QueueFilter, QueueFilters } from "./actions";
 import { ComingUpTile } from "./coming-up-tile";
 import {
   type AskAction,
@@ -26,7 +27,7 @@ import {
   takeCoveredStep,
   undoAutomaticCompletion,
 } from "./dashboard-read";
-import { DealsTile } from "./deals-tile";
+import { DealsAttention, PipelinePulse, useHomeDeals } from "./deals-tile";
 import { createDraftEdits, type DraftEdits, type PrivateReplyDraft } from "./draft-edits.ts";
 import { DropReason } from "./drop-reason.tsx";
 import { dropCategoryForItem } from "./drop-reasons.ts";
@@ -61,7 +62,7 @@ import {
   type TaskReceipt,
   taskCommand,
 } from "./inbox";
-import { LeadsLine } from "./leads-line.tsx";
+import { LeadPulse } from "./leads-line.tsx";
 import { MeetingReview, readMeetings, useMeetingOutcomes } from "./meetings";
 import { ReviewCard, reviewDispositionLabel } from "./review-card";
 import { recordPages, recordRoutes } from "./routes";
@@ -185,7 +186,7 @@ function undoable(entry: Undo, items: readonly InboxItem[]) {
 }
 
 const cardTitle = ":is(h3 a, h3[tabindex])";
-const rowButtons = ":scope > button.home-done, :scope > .inbox-actions > button";
+const rowControls = ":scope > button.home-done, :scope > .home-done > input, :scope > .inbox-actions > button";
 const visibleRow = (node: HTMLElement) => !node.closest("details:not([open])") && node.getClientRects().length > 0;
 const isEngineStep = (item: InboxItem) => item.engine_marks && item.source_type === "next_action";
 const isDoneStep = (item: InboxItem) =>
@@ -247,6 +248,7 @@ type InboxProps = {
   client: InboxClient;
   docLinkRequest: DocLinkRequest | undefined;
   drafts: DraftEdits;
+  actor?: "joe" | "dell" | null | undefined;
 };
 function PartnerAskCard({
   itemId,
@@ -423,10 +425,14 @@ function Inbox({
   docLinkRequest,
   drafts,
   coverPartner,
+  actor,
 }: InboxProps & { coverPartner?: (() => void) | undefined }) {
   const route = useLocation();
   const home = route.pathname === "/";
   const engineHome = document.documentElement.hasAttribute("data-home-today-from-engine");
+  const redesigned = home && engineHome;
+  const partner = actor === "joe" ? "Dell" : actor === "dell" ? "Joe" : "partner";
+  const [filter, setFilter] = useState<QueueFilter>("all");
   const { item_id: inboxItemId } = useParams();
   const item_id = home ? new URLSearchParams(route.search).get("card") || undefined : inboxItemId;
   const cache = useQueryClient();
@@ -449,6 +455,7 @@ function Inbox({
     refetchInterval: () => (navigator.onLine && document.visibilityState === "visible" ? 60_000 : false),
   });
   const [meetingDay, setMeetingDay] = useState(() => day(new Date()));
+  const deals = useHomeDeals(redesigned, meetingDay);
   const [handledMeetings, setHandledMeetings] = useState<ReadonlySet<string>>(() => new Set());
   const finishMeeting = useCallback((key: string, message: string) => {
     setHandledMeetings((handled) => new Set([...handled, key]));
@@ -486,7 +493,9 @@ function Inbox({
       setReviewing(null);
       return null;
     }
-    const live = dashboardCards(cache.getQueryData<Snapshot>(queryKey)?.items ?? [], day(new Date()))[tileOf(saved)];
+    const snapshot = dashboardCards(cache.getQueryData<Snapshot>(queryKey)?.items ?? [], day(new Date()));
+    const group = tileOf(saved);
+    const live = snapshot[group].filter((item) => !redesigned || group === "reminders" || inQueue(item, filter));
     const kept = live.find((item) => cardKey(item) === cardKey(saved));
     const at = queue.findIndex((item) => cardKey(item) === cardKey(saved));
     const following = [...queue.slice(at + 1), ...queue.slice(0, Math.max(at, 0)).reverse()];
@@ -521,10 +530,10 @@ function Inbox({
       ? opener
       : (links.find((link) => !preceding.has(link)) ??
         links.at(-1) ??
-        tile?.querySelector<HTMLElement>("h2") ??
         Array.from(root.current?.querySelectorAll<HTMLElement>(`[data-inbox-row] ${cardTitle}`) ?? []).find(
           visibleRow,
         ) ??
+        tile?.querySelector<HTMLElement>("h2") ??
         root.current?.querySelector<HTMLElement>(".home-slice h2"));
     (target || root.current)?.focus({ preventScroll: true });
     if (covering) scrollTo({ top: focus.scrollY });
@@ -608,15 +617,20 @@ function Inbox({
           name: (row) => row.querySelector("h3")?.textContent ?? "",
           actions: (row) => {
             // Only the row's own buttons: an open review card has actions of its own.
-            const buttons = Array.from(row.querySelectorAll<HTMLButtonElement>(rowButtons))
+            const buttons = Array.from(row.querySelectorAll<HTMLInputElement | HTMLButtonElement>(rowControls))
               .filter((button) => !button.disabled)
-              .map((button) => ({ label: button.textContent?.trim() ?? "", control: button }));
+              .map((button) => ({
+                label: button.getAttribute("aria-label") ?? button.textContent?.trim() ?? "",
+                control: button,
+              }));
             const title = row.querySelector<HTMLElement>("h3 a");
             return buttons.length || !title ? buttons : [{ label: "Open", control: title }];
           },
           focusTarget: (row) =>
             row.querySelector<HTMLElement>("h3 a") ??
-            Array.from(row.querySelectorAll<HTMLButtonElement>(rowButtons)).find((button) => !button.disabled) ??
+            Array.from(row.querySelectorAll<HTMLInputElement | HTMLButtonElement>(rowControls)).find(
+              (button) => !button.disabled,
+            ) ??
             null,
         });
       })
@@ -947,7 +961,10 @@ function Inbox({
   const homeLoaded = query.data != null;
   useHomeTabBadge(home, homeLoaded ? tiles.reminders.length + tiles.inbox.length : null);
   // The open item's tile as drawn, which Next and moving on after a save walk.
-  const queue = pinnedTile ? drawn[pinnedTile] : [];
+  const triage = [...drawn.inbox, ...drawn.waiting].filter((item) => inQueue(item, filter));
+  const queue = pinnedTile
+    ? drawn[pinnedTile].filter((item) => !redesigned || pinnedTile === "reminders" || inQueue(item, filter))
+    : [];
   function position(open: InboxItem) {
     const at = queue.findIndex((item) => cardKey(item) === cardKey(open));
     if (at < 0) return undefined;
@@ -1254,14 +1271,27 @@ function Inbox({
           <>
             {tile === "reminders" &&
               (completable || tourDone ? (
-                <button
-                  type="button"
-                  className="home-done"
-                  disabled={busy || open}
-                  onClick={() => finish(item, tourDone ? "done" : "complete")}
-                >
-                  <span className="sr-only">Mark done</span>
-                </button>
+                redesigned ? (
+                  <label className="home-done">
+                    <input
+                      type="checkbox"
+                      aria-label="Mark done"
+                      aria-describedby={titleId}
+                      checked={false}
+                      disabled={busy || open}
+                      onChange={() => finish(item, tourDone ? "done" : "complete")}
+                    />
+                  </label>
+                ) : (
+                  <button
+                    type="button"
+                    className="home-done"
+                    disabled={busy || open}
+                    onClick={() => finish(item, tourDone ? "done" : "complete")}
+                  >
+                    <span className="sr-only">Mark done</span>
+                  </button>
+                )
               ) : (
                 <span className="home-done" />
               ))}
@@ -1561,13 +1591,13 @@ function Inbox({
   }
   const coverButton = coverPartner && (
     <button className="home-cover-entry" type="button" disabled={openingLocked || !!reviewing} onClick={coverPartner}>
-      Cover the other partner
+      Cover {partner}
     </button>
   );
   return (
     <section
       aria-label="Inbox cards"
-      className={home ? "home-inbox" : undefined}
+      className={redesigned ? "home-inbox home-redesigned" : home ? "home-inbox" : undefined}
       ref={root}
       tabIndex={home ? -1 : undefined}
       onKeyDown={(event) => {
@@ -1588,6 +1618,8 @@ function Inbox({
         }
       }}
     >
+      {redesigned && <HomeActions today={meetingDay} cover={coverButton} />}
+      {home && !redesigned && <h1 className="sr-only">Home</h1>}
       {!home && (
         <header className="inbox-header">
           <div>
@@ -1732,14 +1764,89 @@ function Inbox({
           )}
         </>
       )}
-      {coverButton && !drawn.reminders.length && <div className="home-cover-toolbar">{coverButton}</div>}
-      {home && (
-        <HomeGrid snapshot={query.data} calendar={meetings.data}>
+      {redesigned && (
+        <HomeGrid redesigned snapshot={query.data} calendar={meetings.data}>
+          <section className="home-overview" aria-label="Home overview">
+            {meetings.data ? (
+              <TodayMeetings data={meetings.data} today={meetingDay} />
+            ) : meetings.isPending ? (
+              <PlaceholderTile />
+            ) : (
+              <section className="home-slice" aria-label="Today's Schedule">
+                <header>
+                  <h2>Today's Schedule</h2>
+                </header>
+                <p className="home-tile-status" role="status">
+                  Meetings unavailable.
+                </p>
+              </section>
+            )}
+            <ComingUpTile today={meetingDay} />
+            <PipelinePulse data={deals.data} unavailable={deals.isError} leads={<LeadPulse />} />
+          </section>
+          <div className="home-workspace">
+            <CardTile
+              title="Action Queue"
+              rows={triage}
+              count={triage.length}
+              pinned={pinnedTile !== "reminders" ? reviewing : null}
+              current={reviewing?.item_id || item_id}
+              empty={
+                query.isPending
+                  ? "Loading the queue…"
+                  : query.isError && !query.data
+                    ? "Action Queue unavailable."
+                    : "Nothing to review."
+              }
+              action={
+                <QueueFilters
+                  active={filter}
+                  partner={partner}
+                  select={(next) => {
+                    if (openingLocked || next === filter) return;
+                    reviewFocus.current = null;
+                    setReviewing(null);
+                    setFilter(next);
+                  }}
+                />
+              }
+              after={
+                filter === "all" || filter === "doc"
+                  ? meetingOutcomes.map((review) => (
+                      <MeetingReview key={review.key} data={meetings.data} review={review} finish={finishMeeting} />
+                    ))
+                  : []
+              }
+              row={row}
+            />
+            <div className="home-moves-column">
+              <CardTile
+                title="Your Moves"
+                grouped
+                rows={drawn.reminders}
+                count={tiles.reminders.length}
+                pinned={pinnedTile === "reminders" ? reviewing : null}
+                current={reviewing?.item_id || item_id}
+                empty={
+                  query.isPending
+                    ? "Loading your steps…"
+                    : query.isError && !query.data
+                      ? "Steps unavailable."
+                      : "No steps due."
+                }
+                row={row}
+              />
+              <DealsAttention data={deals.data} partner={actor ?? null} />
+            </div>
+          </div>
+        </HomeGrid>
+      )}
+      {home && !redesigned && (
+        <HomeGrid snapshot={query.data}>
           <div className="home-column">
             {query.isPending && <PlaceholderTile />}
             <CardTile
               title="Reminders"
-              action={coverButton}
               grouped
               rows={drawn.reminders}
               count={tiles.reminders.length}
@@ -1756,9 +1863,6 @@ function Inbox({
               count={tiles.inbox.length}
               pinned={pinnedTile === "inbox" ? reviewing : null}
               current={reviewing?.item_id || item_id}
-              after={meetingOutcomes.map((review) => (
-                <MeetingReview key={review.key} data={meetings.data} review={review} finish={finishMeeting} />
-              ))}
               row={row}
             />
             <CardTile
@@ -1770,16 +1874,9 @@ function Inbox({
               row={row}
             />
           </div>
-          <div className="home-column home-side">
-            {engineHome && meetings.isPending && <PlaceholderTile />}
-            {meetings.data && <TodayMeetings data={meetings.data} today={meetingDay} />}
-            {engineHome && <DealsTile />}
-            {engineHome && <ComingUpTile />}
-            {engineHome && <LeadsLine />}
-          </div>
         </HomeGrid>
       )}
-      {home && meetings.isError && (
+      {redesigned && meetings.isError && meetings.data && (
         <p className="home-read-status" role="status">
           Meetings unavailable.
         </p>
@@ -1962,8 +2059,9 @@ function CoveredHome({
   all.delete("card");
   return (
     <section className="home-inbox home-covered" aria-label="Covered Home">
+      <HomeActions today={day(new Date())} restricted />
       <header className="home-cover-toolbar">
-        <h2>{data ? `${data.partner}’s Home` : "Covered Home"}</h2>
+        <h2>{data ? `Covering ${data.partner}’s shared work` : "Covered Home"}</h2>
         <button type="button" disabled={saving} onClick={returnHome}>
           Return to my Home
         </button>
@@ -2127,6 +2225,7 @@ export function mountInbox(
   client: InboxClient,
   docLinkRequest?: DocLinkRequest,
   privateDraft?: PrivateReplyDraft,
+  actor?: InboxProps["actor"],
 ) {
   const query = new QueryClient({
     defaultOptions: {
@@ -2145,7 +2244,7 @@ export function mountInbox(
     },
   });
   const root = createRoot(host);
-  const props = { client, docLinkRequest, drafts: createDraftEdits(privateDraft) };
+  const props = { client, docLinkRequest, drafts: createDraftEdits(privateDraft), actor };
   const inbox: ReactNode = <Inbox {...props} />;
   root.render(
     <QueryClientProvider client={query}>

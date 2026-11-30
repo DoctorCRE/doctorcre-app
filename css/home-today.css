@@ -1,4 +1,4 @@
-/* Home's right column: Today's meetings, Deals, Coming up and the Leads line (docs/screens/home-inbox.md). */
+/* Home schedule, critical dates, and deal details. */
 .home-slice > header > h2 a, .home-deals-counts a { color: inherit; text-decoration: none; }
 .home-slice > header > h2 a:hover, .home-deals-counts a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .home-deals-counts { margin: 0; color: var(--fg-muted); font-size: 0.75rem; }
@@ -19,61 +19,271 @@ details.home-today-row > :not(summary) { margin: 0 0 var(--space-1); padding-inl
 .home-today-row > a { display: inline-flex; align-items: center; min-height: var(--touch); }
 .home-now { height: 1px; margin: var(--space-1) var(--space-2); border: 0; background: var(--accent); }
 
-.home-door-tile { padding: 0; }
-.home-door { display: flex; align-items: center; gap: var(--space-2); min-height: calc(var(--touch) + var(--space-2)); padding-inline: var(--space-4); border-radius: var(--panel-radius); color: var(--fg); font-size: var(--font-size-2); text-decoration: none; }
-.home-door:hover { background: var(--surface-2); }
-.home-door strong { flex: 1; font-weight: var(--font-weight-strong); }
-.home-door-detail { color: var(--fg-quiet); font-size: var(--font-size-1); }
-.home-door-detail > span { white-space: nowrap; }
-.home-door::after { content: "›"; color: var(--fg-quiet); }
-.home-dot-info { width: 6px; height: 6px; flex: none; border-radius: var(--radius-round); background: var(--status-info-ink); }
-
 /* Deals and Coming up: one-line rows that open the screen each number counts. */
 .home-deals ul, .home-coming-up ul { margin: 0; padding: 0; list-style: none; }
-/* Two phase columns when the tile has room, else one. */
+/* Phase counts share the width of the breakdown. */
 .home-phases { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); column-gap: var(--space-2); }
 .home-deals, .home-coming-up { --home-deal-control-size: max(34px, var(--touch)); }
 .home-deals :is(li > a, .home-deals-line), .home-coming-up li > a { display: flex; align-items: center; gap: var(--space-2); min-height: var(--home-deal-control-size); padding: 0 var(--space-2); border-radius: var(--radius-2); color: var(--fg); text-decoration: none; transition: background-color var(--duration-hover) var(--ease-out); }
-.home-deals :is(li > a, .home-deals-line):hover, .home-coming-up li > a:hover, .home-fold-disclosure:hover { background: var(--surface-2); }
-.home-phases a { justify-content: space-between; color: var(--fg-muted); font-size: var(--font-size-1); white-space: nowrap; }
+.home-deals :is(li > a, .home-deals-line):hover, .home-coming-up li > a:hover {
+  background: var(--surface-2);
+}
+.home-phases a { justify-content: space-between; color: var(--fg-muted); font-size: var(--font-size-1); }
 .home-phases a span { color: var(--fg); font-weight: var(--font-weight-strong); font-variant-numeric: tabular-nums; }
-.home-short-fold h3 { margin: var(--space-2) var(--space-2) var(--space-1); color: var(--fg-muted); font-size: var(--font-size-1); font-weight: var(--font-weight-strong); }
-.home-deals :is(li > a > span, .home-deals-line span) { margin-inline-start: auto; color: var(--fg-muted); font-size: var(--font-size-1); white-space: nowrap; }
-/* The week's closings wrap under the review's progress so the line never runs past the tile. */
+.home-deals-line span { margin-inline-start: auto; color: var(--fg-muted); font-size: var(--font-size-1); white-space: nowrap; }
 .home-deals .home-deals-line:has(small) { flex-wrap: wrap; row-gap: 0; padding-block: var(--space-1); }
 .home-deals-line small { flex-basis: 100%; color: var(--fg-muted); font-size: var(--font-size-1); }
-/* The engine's reason is a full sentence, so it sits under the deal's name. */
-.home-deals .home-deals-attention a { flex-wrap: wrap; row-gap: 0; padding-block: var(--space-1); }
-.home-deals .home-deals-attention .home-deal-name { flex: 1; min-width: 0; margin: 0; color: inherit; font: inherit; white-space: normal; }
-.home-deals .home-deals-attention .home-deal-reason { flex-basis: 100%; margin-inline-start: calc(6px + var(--space-2)); white-space: normal; }
-.home-deals-attention a::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: var(--radius-round); background: var(--status-warn-ink); }
-.home-today-row > summary, .home-coming-up li > a {
-  display: grid;
+.home-today-row > summary {
   grid-template-columns: max-content minmax(0, 1fr) max-content;
   gap: 0 var(--space-2);
   padding-block: var(--space-1);
 }
-:is(.home-today-row > summary, .home-coming-up li > a) > .home-today-time { grid-area: 1 / 1; }
+.home-today-row > summary > .home-today-time { grid-area: 1 / 1; }
 .home-today-row > summary > .home-today-context { grid-area: 1 / 2; }
 .home-today-row > summary > .home-today-mark { grid-area: 1 / 3; }
 .home-today-row > summary > .home-today-title { grid-area: 2 / 1 / auto / -1; }
-.home-coming-up li > a > .home-today-time { align-self: start; }
-.home-coming-up li > a > .home-today-title { grid-area: 1 / 2 / auto / -1; }
-.home-coming-up li > a > .home-today-context { grid-area: 2 / 1 / auto / -1; }
-.home-fold-disclosure { display: none; background: transparent; border-radius: var(--radius-2); }
-@container home (min-width: 936px) { @media (max-height: 720px) {
-  .home-column.home-side { gap: var(--space-2); }
-  .home-side > :is(.home-today, .home-deals, .home-coming-up) { flex: 1 1 0; max-block-size: max-content; }
-  .home-phases { grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr)); }
-  .home-slice:is(.home-deals, .home-coming-up) { --home-header-size: 44px; scroll-padding-block-start: 0; }
-  .home-slice:is(.home-deals, .home-coming-up) > header { block-size: var(--home-header-size); padding-top: 0; }
-  .home-coming-up > header > h2 { white-space: nowrap; }
-  .home-slice > header > .home-fold-disclosure { display: inline-block; min-block-size: var(--home-header-size); padding-block: 0; white-space: normal; }
-  .home-coming-up > header > .home-fold-disclosure { padding-inline: var(--space-1); }
-  .home-slice:is(.home-deals, .home-coming-up) :is(a, button) { scroll-margin-block-start: var(--home-header-size); }
-  .home-deals .home-short-fold li:first-child > a { scroll-margin-block-end: var(--space-4); }
-  .home-short-fold:not([data-open]), .home-short-fold > h3, .home-coming-up > header h2 span { display: none; }
-  .home-coming-up:has(.home-short-fold:not([data-open])) { flex: none; min-block-size: auto; }
-  /* Meetings take the spare space while dates are folded. */
-  .home-side:has(> .home-coming-up > .home-short-fold:not([data-open])) > .home-today { flex-grow: 2; }
-} }
+
+/* The overview and work areas align with the Home title. */
+.home-utility,
+.home-utility-date,
+.home-utility-controls {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-3);
+}
+.home-utility {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-height: 48px;
+  margin-bottom: var(--space-3);
+}
+.home-utility h1 {
+  margin: 0;
+  font-size: var(--font-size-3);
+  font-weight: var(--font-weight-strong);
+}
+.home-utility time {
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+  white-space: nowrap;
+}
+.home-utility-controls { flex-wrap: wrap; gap: var(--space-2); }
+.inbox-shell .home-utility-controls > :is(button, a),
+.inbox-shell .home-queue-filters button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--touch);
+  min-height: var(--touch);
+  padding-inline: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-2);
+  background: var(--surface-1);
+  color: var(--fg);
+  font-size: var(--font-size-1);
+  text-decoration: none;
+}
+.inbox-shell :is(.home-utility-controls, .home-queue-filters) > :is(button, a):hover,
+.inbox-shell .home-queue-filters button[aria-pressed="true"] {
+  background: var(--surface-3);
+}
+.home-quick-add {
+  width: min(320px, calc(100vw - 2 * var(--space-4)));
+  max-height: calc(100dvh - 2 * var(--space-4));
+  padding: var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--panel-radius);
+  color: var(--fg);
+  background: var(--surface-1);
+}
+.home-quick-add::backdrop { background: var(--scrim); }
+.home-quick-add h2 { margin: 0 0 var(--space-2); font-size: var(--font-size-3); }
+.home-quick-add a {
+  display: flex;
+  align-items: center;
+  min-height: var(--touch);
+}
+.home-quick-add form { margin-top: var(--space-2); }
+
+.home-overview, .home-workspace, .home-moves-column {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  gap: var(--space-3);
+}
+.home-executive > .home-overview,
+.home-executive > .home-workspace { min-width: 0; }
+.home-executive .home-slice[aria-label="Action Queue"] > header { flex-wrap: wrap; }
+.home-queue-filters { display: flex; gap: var(--space-1); flex-wrap: wrap; min-width: 0; margin: 0; padding: 0; border: 0; }
+.home-executive .inbox-row:has(h3 > a[aria-expanded="true"]) {
+  background: var(--surface-2);
+}
+.home-executive .inbox-row > .inbox-actions { margin-inline-start: auto; }
+.home-queue-waiting { margin-top: var(--space-2); border-top: 1px solid var(--hairline); }
+@media (hover: hover) {
+  .home-executive .home-slice[aria-label="Action Queue"]
+    .inbox-row:not(.home-queue-waiting .inbox-row, :hover, :focus-within) > .inbox-actions {
+    opacity: 0;
+  }
+}
+.home-executive .inbox-row > .inbox-copy h3 { min-width: 0; }
+.home-executive .home-done::before { border-radius: var(--radius-1); }
+.home-executive .home-done > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.home-executive .home-done:has(:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.home-executive .home-coming-up li > a {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  grid-template-areas: "date title urgency" ". deal urgency";
+  align-items: start;
+  gap: 0 var(--space-2);
+  padding-block: var(--space-1);
+}
+.home-executive .home-coming-up li > a > .home-today-time { grid-area: date; }
+.home-executive .home-coming-up li > a > .home-today-title { grid-area: title; }
+.home-executive .home-coming-up li > a > .home-today-context {
+  grid-area: deal;
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+}
+.home-date-urgency {
+  grid-area: urgency;
+  border-radius: var(--radius-2);
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-2);
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+}
+.home-date-urgency[data-urgency="urgent"] { color: var(--status-danger-ink); }
+.home-date-urgency[data-urgency="soon"] { color: var(--status-warn-ink); }
+
+.home-pulse-counts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.home-pulse-counts > * {
+  display: flex;
+  flex-direction: column;
+  min-height: var(--touch);
+  min-width: 0;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-2);
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+  text-decoration: none;
+}
+.home-pulse-counts > a:hover { background: var(--surface-2); }
+.home-pulse-counts strong {
+  font-size: var(--font-size-3);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+.home-pulse-counts small { font-size: inherit; }
+.home-deal-breakdown > summary {
+  display: list-item;
+  padding: var(--space-2);
+  min-height: var(--touch);
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+  cursor: pointer;
+}
+.home-deal-breakdown > summary:hover { background: var(--surface-2); }
+
+.home-attention ul { margin: 0; padding: 0; list-style: none; }
+.inbox-shell .home-attention li > button {
+  position: relative;
+  display: grid;
+  align-content: center;
+  width: 100%;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
+  border: 0;
+  border-radius: var(--radius-2);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.home-attention li > button::before {
+  position: absolute;
+  inset-block-start: var(--space-3);
+  inset-inline-start: var(--space-1);
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--radius-round);
+  background: var(--status-warn-ink);
+  content: "";
+}
+.home-attention .home-deal-reason {
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+}
+.inbox-shell .home-deal-record {
+  border: 1px solid var(--hairline);
+  border-radius: var(--panel-radius);
+  background: var(--surface-1);
+}
+.inbox-shell .home-deal-record:not(:modal) {
+  position: absolute;
+  z-index: 4;
+  inset-block: 0;
+  inset-inline-end: 0;
+  box-shadow: var(--shadow-overlay);
+}
+.home-deal-record :is(h1, p) { margin: 0; overflow-wrap: anywhere; }
+.home-deal-record h1 { flex: 1 0 100%; font-size: var(--font-size-3); }
+.home-deal-record .shared-record-panel-body { display: grid; gap: var(--space-3); }
+.home-deal-record .shared-record-panel-body a { align-content: center; min-height: var(--touch); }
+
+@container home (min-width: 936px) {
+  .home-sections.home-executive {
+    display: grid;
+    grid-template-rows: minmax(152px, 26%) minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+  .home-overview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .home-workspace { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+  .home-moves-column { grid-template-rows: minmax(0, 2fr) minmax(0, 1fr); }
+  .home-moves-column:has(.home-attention ul:empty) { grid-template-rows: minmax(0, 1fr) auto; }
+  .home-executive .home-slice { min-block-size: 0; }
+  .home-workspace .home-slice:not(.home-attention) {
+    container-type: size;
+    --home-header-size: calc(var(--touch) + var(--space-3));
+  }
+  .home-executive .home-slice > header { z-index: 2; }
+  .home-sections.home-executive .home-inline-review {
+    position: static;
+    overflow: auto;
+    overscroll-behavior-y: contain;
+    max-block-size: calc(100cqh - var(--home-header-size) - var(--space-2));
+    scroll-margin-block-start: calc(var(--home-header-size) + var(--space-2));
+    flex: 1 0 100%;
+    padding: var(--space-3);
+    border-top: 1px solid var(--hairline);
+    border-radius: 0;
+    background: var(--surface-2);
+  }
+}
+@container home (max-width: 935.98px) {
+  .home-executive .home-coming-up li > a { min-height: max(44px, var(--touch)); }
+  .home-executive .inbox-row > .inbox-actions { flex-basis: 100%; }
+  .home-executive .home-done,
+  .home-executive .home-attention li > button { min-width: 44px; min-height: 44px; }
+  .inbox-shell .home-deal-record:not(:modal) { position: fixed; inset-block: 0; }
+}
+@media (max-width: 760px) {
+  .inbox-shell .home-utility-controls > :is(button, a),
+  .inbox-shell .home-queue-filters button { min-width: 44px; min-height: 44px; }
+}
