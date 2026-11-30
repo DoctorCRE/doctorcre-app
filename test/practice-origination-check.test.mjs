@@ -65,7 +65,7 @@ test('rendered reasons preserve date meaning, relationship routing, review holds
   assert.equal(host.querySelectorAll('button').length,1);
 });
 
-test('Home caps new research reasons at two and links each to Leads', async t => {
+test('The reasons preview caps research reasons at two and keeps the evidence links', async t => {
   const {JSDOM} = await import('jsdom');
   const {mountContactReasons} = await import('../js/contact-reasons.mjs');
   const {practiceOriginationFixture} = await import('../data/fixtures/practice-origination.mjs');
@@ -76,7 +76,9 @@ test('Home caps new research reasons at two and links each to Leads', async t =>
   t.after(()=>view.dispose());
   await view.refresh();
   assert.equal(host.querySelectorAll('article').length,2);
-  assert.equal(host.querySelectorAll('h3 a[href="/leads#contactReasons"]').length,2);
+  assert.equal(host.querySelectorAll('h3 a').length,0);
+  assert.equal(host.querySelectorAll('header a').length,0);
+  assert.equal(host.querySelectorAll('article a[target="_blank"]').length,2);
   assert.doesNotMatch(host.textContent,/Follow up with|Needs review/);
 });
 

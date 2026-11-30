@@ -11,7 +11,6 @@ import { parseReachability } from './ui-lead-reachability.generated.js';
 import { mountLeadResearch } from './ui-lead-research.generated.js';
 import { mountLeadGuidance } from './ui-lead.generated.js';
 import { createPageBudget } from './read-budget.mjs';
-import { mountContactReasons } from './contact-reasons.mjs';
 import { workCard } from './work-card.js';
 import { linkRecordNames } from './ui-record-links.generated.js';
 import { businessDay, BUSINESS_TIME_ZONE } from './business-date.js';
@@ -174,7 +173,7 @@ export function createSharedNote(target, actor, onSaved) {
 export function mountLeadsWorkspace(doc = document, client = createLeadBoardClient(), { mapFactory = mountTerritoryMap } = {}) {
   const $ = id => doc.getElementById(id), win = doc.defaultView || globalThis.window;
   const params = new URL(win.location.href).searchParams;
-  const leadRef = params.get("lead"), activity = params.get("activity"), step = params.get("step");
+  const leadRef = params.get("lead") ?? params.get("id"), activity = params.get("activity"), step = params.get("step");
   const stepId = step && UUID.test(step) ? step.toLowerCase() : null;
   const activityId = !stepId && activity && UUID.test(activity) ? activity.toLowerCase() : null;
   let linkedLeadId = null;
@@ -195,13 +194,6 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   }
   const quietFilter = $("quietFilter");
   quietFilter.hidden = typeof client.getQuietFollowUps !== "function";
-  // The closed strip shows how many reasons the panel shows.
-  $("contactReasons")?.addEventListener("contact-reasons-shown", ({ detail }) => {
-    $("reasonsCount").textContent = detail ? `(${detail.count}${detail.more ? "+" : ""})` : "";
-  });
-  const reasons = $("contactReasons") && client.listPracticeOrigination ? mountContactReasons({host:$("contactReasons"),window:win,client}) : null;
-  // Home's "All reasons" link lands here, so it opens the strip it points into.
-  if (win.location.hash === "#contactReasons" && $("reasonsStrip")) $("reasonsStrip").open = true;
   const engagement = engagementWriterFor(client, engagementStorage(win));
   let researchView = null, researchSubject = null, researchKind = '', researchAttention = '';
   function clearResearch() { researchView?.dispose(); researchView = null; researchSubject = null; researchKind = ''; researchAttention = ''; }
@@ -249,6 +241,60 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     const basis = lastContact ? `Last contact ${shortDate(lastContact, true)}.` : `No contact recorded. Added ${shortDate(row.anchor_on, true)}.`;
     target.textContent = `${basis} Follow-up due ${shortDate(row.due_on, true)}.`;
   }
+  const outreachKeys = new Map();
+  let outreach = null;
+  const outreachMessage = id => outreach?.id === id
+    ? outreach.pending ? "Opening Ask Doc…" : "Couldn’t open Ask Doc. Try again."
+    : "";
+
+  function reachOutButton(lead) {
+    if (doc.documentElement.dataset.partnerSignIn !== "engine" || !UUID.test(lead.id)) return "";
+    return `<button type="button" data-reach-out="${esc(lead.id)}" aria-disabled="${Boolean(outreach?.pending)}">Reach out</button><span class="outreach-status" role="status">${outreachMessage(lead.id)}</span>`;
+  }
+
+  function paintOutreach() {
+    for (const button of doc.querySelectorAll("[data-reach-out]")) {
+      button.setAttribute("aria-disabled", String(Boolean(outreach?.pending)));
+      button.nextElementSibling.textContent = outreachMessage(button.dataset.reachOut);
+    }
+  }
+
+  async function openOutreach(id) {
+    if (!state.identityReady || outreach?.pending || !UUID.test(id)) return;
+    const actor = state.actor;
+    const session = privateSession();
+    if (!session) return;
+    const attempt = { id, pending: true };
+    outreach = attempt;
+    paintOutreach();
+    const idempotency_key = outreachKeys.get(id) ?? win.crypto.randomUUID();
+    outreachKeys.set(id, idempotency_key);
+    const signal = AbortSignal.timeout(12_000);
+    try {
+      const verified = await session.verify({ fresh: true, waitForBudget: true });
+      if (verified.actor.slug !== actor || outreach !== attempt) throw new Error("Lead session changed");
+      const response = await session.fetch(`/api/engine/doc/skill-sessions/lead/${id}/lead_outreach`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idempotency_key }), signal,
+      }, { waitForBudget: true });
+      if (!response.ok) throw new Error("Lead outreach unavailable");
+      const result = await response.json();
+      if (result?.skill !== "lead_outreach" || result.record?.ref?.kind !== "lead" ||
+          result.record.ref.id !== id || typeof result.conversation_id !== "string" || !UUID.test(result.conversation_id))
+        throw new Error("Outreach response does not match this lead");
+      const current = await session.verify({ fresh: true, waitForBudget: true });
+      if (outreach !== attempt || current.actor.slug !== actor || state.actor !== actor || !state.identityReady)
+        throw new Error("Lead session changed");
+      const query = new URLSearchParams({ chat: result.conversation_id });
+      if (new URLSearchParams(win.location.search).get("mode") === "live") query.set("mode", "live");
+      win.location.assign(`/doc-chats?${query}`);
+    } catch {
+      if (outreach === attempt) {
+        attempt.pending = false;
+        paintOutreach();
+      }
+    }
+  }
+
   const canSelectLead = lead => eligibleLead(lead) && !lead.owner && BOARD_STAGES.some(([stage]) => stage === normalizedStage(lead))
     && typeof lead.revision === "string" && Boolean(lead.revision) && UUID.test(lead.id);
   function selectionControl(lead) {
@@ -265,12 +311,12 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       meta: esc(ownerName(lead.owner)),
       status: followUp(lead)?.days_overdue > 0 ? "Follow-up late" : "",
       body: badge + (editable ? "" : `<p>${readOnlyMessage}</p>`),
-      actions: selectionControl(lead) + claimButton(lead) + `<button type="button" data-quick-menu="${esc(lead.id)}" aria-label="Quick actions"><span aria-hidden="true">⋯</span></button>` });
+      actions: reachOutButton(lead) + selectionControl(lead) + claimButton(lead) + `<button type="button" data-quick-menu="${esc(lead.id)}" aria-label="Quick actions"><span aria-hidden="true">⋯</span></button>` });
   }
   function focusIdentity(node) {
     const container = node?.closest?.("#leadBoard, #detailBody, #marketCounts, #territoryMapFrame");
     if (container) {
-      for (const attr of ["data-select-lead", "data-claim", "data-undo", "data-link", "data-open", "data-quick-menu", "data-lead-id", "data-market", "data-expand-stage", "data-map-lead", "data-map-marker"]) {
+      for (const attr of ["data-reach-out", "data-select-lead", "data-claim", "data-undo", "data-link", "data-open", "data-quick-menu", "data-lead-id", "data-market", "data-expand-stage", "data-map-lead", "data-map-marker"]) {
         if (node.hasAttribute(attr)) return { container: container.id, attr, value: node.getAttribute(attr), client: node.dataset.clientId };
       }
     }
@@ -468,6 +514,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     clearPrivateTextDrafts(win, state.actor);
     sharedNote = null;
     emailAcknowledgements.clear();
+    outreachKeys.clear(); outreach = null;
     clearGuidance();
     clearQuiet();
     expandedStages.clear();
@@ -515,7 +562,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   }
   function openLinkedLead(lead, resolvedDetail) {
     linkedLeadId = lead.id;
-    return readDetail(lead.id, { resolvedDetail });
+    return readDetail(lead.id, { resolvedDetail, linkedEmail: params.get("email") });
   }
   async function openRequestedLead() {
     if (state.openedRequestedLead || !state.board || !leadRef) return;
@@ -645,6 +692,17 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     const label = state.historyRequest?.kind === kind ? "Loading…" : kind === "correspondence" ? "Load older correspondence" : "Load older stage changes";
     return `${counts}${unavailable}<button type="button" id="load-${kind}" data-load-history="${kind}"${state.historyRequest ? " disabled" : ""}>${label}</button>`;
   }
+  function docResults(results) {
+    if (!Array.isArray(results)) return "";
+    const entries = results.filter(entry => entry && typeof entry.text === "string" &&
+      typeof entry.job_id === "string" && /^[0-9a-f-]{36}$/i.test(entry.job_id) &&
+      entry.href === `/api/engine/doc/child-jobs/${entry.job_id}`);
+    if (!entries.length) return "";
+    return `<section class="detail-panel" aria-label="Doc results"><h3>Doc results</h3><ul class="lead-doc-results">${entries.map(({ job_id, text }) =>
+      `<li><p>${esc(text)}</p><a href="/doc-chats?job=${job_id}">Open in Doc chat</a></li>`).join("")}</ul></section>`;
+  }
+
+
   let sharedNote;
   function paintDetail(detail, intent = null) {
     const active = doc.activeElement;
@@ -693,7 +751,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       <p id="leadReadOnly" hidden>${readOnlyMessage}</p>
       ${linkedStep ? `<section class="detail-panel"><h3>${linkedStep.status === "done" ? "Completed step" : "Next step"}</h3><p id="lead-linked-step" class="original-entry" data-linked-entry tabindex="-1">${esc(linkedStep.what)}${stepOrigin ? `<small> · ${esc(stepOrigin)}</small>` : ""}${linkedRepeat ? `<small> · ${linkedRepeat}</small>` : ""}</p></section>` : ""}
       ${addNote ? '<section class="detail-panel" data-step-slot></section>' : ""}
-      <div class="detail-actions">${claimButton(detail)}
+      <div class="detail-actions">${reachOutButton(detail)}${claimButton(detail)}
         ${move ? `<div class="auto-move">Moved automatically: ${esc(move.reason || "stage updated")} ${shortDate(move.evidence_date || move.occurred_at, !!move.evidence_date)}${undo ? `<button data-undo="${esc(detail.id)}">Undo</button>` : ""}</div>` : ""}
         ${detail.possible_clients.map(match => `<button class="client-hint" data-link="${esc(detail.id)}" data-client-id="${esc(match.client_id)}">Link to client ${esc(match.name)}</button>`).join("")}
       </div>
@@ -701,6 +759,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       ${plan || leaseDate ? `<section class="detail-panel"><h3>Plans</h3>${plan ? `<p>${linkRecordNames(plan, detail.record_links)}</p>` : ""}${planDetails.length ? `<details class="plan-details" data-entry-key="plans"><summary>More about these plans</summary><div class="original-entry">${linkRecordNames(planDetails.join("\n\n"), detail.record_links)}</div></details>` : ""}${leaseDate ? `<dl class="plan-window"><dt>Estimated lease date</dt><dd><time datetime="${esc(leaseDate)}">${esc(shortDate(leaseDate, true))}</time></dd></dl>` : ""}</section>` : ""}
       </div>
       ${source ? `<section class="detail-panel"><h3>Source email</h3><time>${stamp(source.occurred_at)}</time>${sourceExcerpt ? `<p>${esc(sourceExcerpt)}</p>` : ""}${source.detail?.trim() ? `<details data-entry-key="source-email"><summary>Details</summary><div class="original-entry">${esc(source.detail)}</div></details>` : ""}</section>` : ""}
+      ${docResults(detail.doc_results)}
       ${timingMarkup(detail.opportunity_timing, true, !!leaseDate)}
       <div id="leadGuidance"></div>
       <div id="leadResearch"></div>
@@ -830,7 +889,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     copyLinkTimer = setTimeout(() => setCopyLinkStatus(""), 2000);
   }
 
-  async function readDetail(id, { open = true, intent = null, resolvedDetail = null, focusStage = false } = {}) {
+  async function readDetail(id, { open = true, intent = null, resolvedDetail = null, focusStage = false, linkedEmail = null } = {}) {
     const lead = leadById(id), epoch = ++state.detailEpoch, actor = state.actor;
     state.historyRequest = null;
     if (open) state.historyError = null;
@@ -851,6 +910,8 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       validateLeadDetail(response.detail, id);
       if (resolvedDetail) publishDocRead("getLeadDetail", response, [lead]);
       selectDocRecord("lead", id);
+      const email = linkedEmail && UUID.test(linkedEmail) ? linkedEmail.toLowerCase() : null;
+      let searchOlderEmail = Boolean(email);
       const budgets = new Map(historyKinds.map(kind => [kind, createPageBudget({ document: doc })]));
       // eslint-disable-next-line no-restricted-syntax -- Max 100 continuation reads per history kind.
       for (;;) {
@@ -859,12 +920,14 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
           if (!current()) return;
         }
         const kind = historyKinds.find(kind => {
+          if (!response.detail[`${kind}_page`]?.has_more) return false;
           const tail = intent?.historyTails[kind] ?? historyTail(open ? null : state.detail, kind);
-          return tail && response.detail[`${kind}_page`]?.has_more &&
-            !response.detail[kind].some(entry => entry[historyKeys[kind]] === tail);
+          const missing = target => target && !response.detail[kind].some(entry => entry[historyKeys[kind]] === target);
+          return missing(tail) || (kind === "correspondence" && searchOlderEmail && missing(email));
         });
         if (!kind) break;
-        budgets.get(kind)();
+        const remaining = budgets.get(kind)();
+        if (kind === "correspondence" && remaining === 0) searchOlderEmail = false;
         const older = await client.getLeadDetail(lead, { [`${kind}_cursor`]: response.detail[`${kind}_page`].next_cursor });
         if (!current()) return;
         if (!older.detail || !eligibleLead(older.detail)) { $("leadDetail").close(); state.detail = null; return; }
@@ -885,6 +948,13 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       state.detail = detail;
       if (!unchanged || !researchView) paintDetail(detail, intent);
       if (open && !intent && id === linkedLeadId) $("detailBody").querySelector("[data-linked-entry]")?.focus();
+      if (email) {
+        const entry = $("detailBody").querySelector(`.correspondence details[data-entry-key="${CSS.escape(email)}"]`);
+        if (entry) {
+          entry.open = true;
+          entry.querySelector("summary")?.focus();
+        }
+      }
       state.resumeDetail = null;
       if (focusStage) $("detailStage").focus();
       if ($("leadDetail").open && state.identityReady) void acknowledgeDrawerEmail(state.detail, actor);
@@ -1166,6 +1236,8 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     if (event.target.closest("[data-toggle-empty-stages]")) { state.showEmptyStages = !state.showEmptyStages; render(); return; }
     const expand = event.target.closest("[data-expand-stage]");
     if (expand) { const key = expand.dataset.expandStage; if (expandedStages.has(key)) expandedStages.delete(key); else expandedStages.add(key); render(); return; }
+    const reachOut = event.target.closest("[data-reach-out]");
+    if (reachOut) { void openOutreach(reachOut.dataset.reachOut); return; }
     const undo = event.target.closest("[data-undo]"); if (undo) { const lead = state.detail, review = lead && undoReview(lead); if (review) openReview(lead.id, review.stage, { undoEventId: review.stage_review.undo_event_id }); return; }
     const link = event.target.closest("[data-link]"); if (link) { const lead = state.detail; if (lead) command({ kind: "link", lead, clientId: link.dataset.clientId }); return; }
     const claim = event.target.closest("[data-claim]"); if (claim) { const lead = $("leadDetail").contains(claim) ? state.detail : leadById(claim.dataset.claim); if (lead) command({ kind: "claim", lead }); return; }
@@ -1284,6 +1356,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   }, { once: true });
   function suspendPrivateView() {
     emailAcknowledgements.clear();
+    outreachKeys.clear(); outreach = null;
     clearQuiet();
     pageDocContext?.clear();
     if (state.reviewTarget && $("stageDialog").open) state.resumeReview = captureReviewDraft();
@@ -1310,6 +1383,6 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   // eslint-disable-next-line no-restricted-syntax -- Hidden-state events only clear lead identity, document context, and drag state; they perform no HTTP reads.
   doc.addEventListener("visibilitychange", resume);
   auto.refresh();
-  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; invalidatePrivateView(); unbindQuickMenu(); reasons?.dispose(); boardResize?.disconnect(); auto.dispose(); win.removeEventListener("doctorcre-session-invalidated", invalidatePrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
+  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; invalidatePrivateView(); unbindQuickMenu(); boardResize?.disconnect(); auto.dispose(); win.removeEventListener("doctorcre-session-invalidated", invalidatePrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
 }
 if (typeof document !== "undefined" && document.getElementById("leadBoard")) mountLeadsWorkspace();

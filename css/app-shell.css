@@ -558,9 +558,7 @@ body.has-app-layout:has(> .app-walkthrough[data-position=bottom]) { padding-bott
 .contact-reason-coverage small { display: block; max-width: 32ch; }
 .home-panel .contact-reason-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
 
-#contactReasons { margin-bottom: var(--space-5); scroll-margin-top: calc(var(--touch) + var(--space-5)); }
 .contact-reasons .home-panel-head { flex-wrap: wrap; gap: var(--space-2); }
-.contact-reasons .home-plain-link { white-space: nowrap; }
 
 .app-layout-sidebar { overflow: hidden; }
 .calendar-panel { min-width: 0; }

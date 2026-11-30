@@ -1,3 +1,7 @@
+import { z } from "zod";
+
+z.config({ jitless: true });
+
 // A vendor's relationship as the engine stores it, and the save one choice on the card makes.
 
 type Ruling = "parked" | "avoid";
@@ -41,4 +45,48 @@ export function relationshipChange(role: VendorRole, choice: RelationshipChoice)
   for (const field of FIELDS)
     if (field in to && to[field] !== role[field]) changes[field] = { from: role[field], to: to[field] };
   return changes;
+}
+
+const outreachContact = z.object({ contact_id: z.guid(), name: z.string(), email: z.string().min(1) });
+const outreachReadiness = z.object({
+  readiness: z.enum(["ready", "blocked", "no_email"]),
+  hold_reason: z.string().nullable(),
+  eligible_contacts: z.array(outreachContact),
+});
+const outreachStatus = z.object({
+  state: z.enum(["idle", "working", "needs_input", "done"]),
+  conversation_id: z.guid().nullable(),
+  completed_at: z.iso.datetime({ offset: true }).nullable(),
+});
+const vendorRef = z.object({ kind: z.literal("vendor"), id: z.guid() });
+export const vendorOutreachSession = outreachReadiness.extend({
+  ...outreachStatus.shape,
+  skill: z.literal("vendor_outreach"),
+  title: z.string(),
+  record: z.object({ ref: vendorRef, label: z.string() }),
+});
+const vendorOutreachRead = z.object({
+  party_id: z.guid().optional(),
+  id: z.guid(),
+  outreach: outreachReadiness.extend(outreachStatus.shape),
+});
+
+export function vendorOutreachAction(record: unknown) {
+  const parsed = vendorOutreachRead.safeParse(record);
+  if (!parsed.success) return;
+  const { id, party_id, outreach } = parsed.data;
+  if (outreach.readiness === "blocked") return { kind: "blocked", reason: outreach.hold_reason } as const;
+  if (outreach.readiness === "no_email") return { kind: "add_email" } as const;
+  if (!outreach.eligible_contacts.length) return;
+  if (outreach.state === "idle" && !outreach.conversation_id) {
+    return { kind: "launch", vendorId: party_id ?? id } as const;
+  }
+  if (outreach.conversation_id) {
+    return {
+      kind: "reopen",
+      state: outreach.state,
+      completedAt: outreach.completed_at,
+      chatId: outreach.conversation_id,
+    } as const;
+  }
 }

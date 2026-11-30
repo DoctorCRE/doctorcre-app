@@ -127,7 +127,7 @@ export function parseViewState(pathname, search) {
   query.all = params.get("all") === "true" ? "true" : "";
   query.owner = ["joe", "dell"].includes(params.get("owner")) ? params.get("owner") : "all";
   query.territory = dataset === "vendors" ? (params.get("territory") || "").slice(0,80) : "";
-  const record = params.get("record");
+  const record = params.get("record") ?? (dataset === "vendors" ? params.get("id") : null);
   return { dataset, query, recordId: record && UUID.test(record) ? record.toLowerCase() : null };
 }
 
@@ -590,7 +590,7 @@ export function validRecordPayload(payload, dataset, id = null, { people = false
   if (payload.partial && payload.partial.count > 1) return false;
   const record = payload.record;
   const withPeople = dataset === 'vendors' && people;
-  if (!extendedKeys(record, [...RECORD_KEYS[dataset], ...(withPeople ? ['people'] : [])], ["party_id", ...(dataset === "vendors" ? ["relationship", "loan_programs", "loan_program_details", "revision"] : ["deal_type", "last_deal_at", "active_deals", "record_links", "practice_type", "practice_stage"])]) || typeof record.id !== "string" || !UUID.test(record.id)) return false;
+  if (!extendedKeys(record, [...RECORD_KEYS[dataset], ...(withPeople ? ['people'] : [])], ["party_id", ...(dataset === "vendors" ? ["relationship", "loan_programs", "loan_program_details", "revision", "outreach"] : ["deal_type", "last_deal_at", "active_deals", "record_links", "practice_type", "practice_stage"])]) || typeof record.id !== "string" || !UUID.test(record.id)) return false;
   if (record.party_id !== undefined && (typeof record.party_id !== "string" || !UUID.test(record.party_id))) return false;
   if ([record.practice_type, record.practice_stage].some(value => value != null && typeof value !== "string")) return false;
   const programs = record.loan_program_details;

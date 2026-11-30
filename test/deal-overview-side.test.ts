@@ -88,6 +88,28 @@ test("a person with no party id on the read stays plain text", () => {
   ]);
 });
 
+test("the deal tour renders its exact sources and keeps stop text as plain text", async () => {
+  const { dealTourHtml } = await import("../src/ui/deal-overview-side.ts");
+  const deal = "00000000-0000-4000-8000-00000000d150";
+  const turn = "00000000-0000-4000-8000-00000000d151";
+  const stop = {
+    kind: "status" as const,
+    text: "Offer <first> & second",
+    sources: [
+      { ref: { kind: "deal" as const, id: deal }, label: "Exact deal", href: `/deals?deal=${deal}` },
+      { ref: { kind: "deal" as const, id: deal }, label: "Invalid source", href: "//example.com" },
+    ],
+    ask_about_this: { kind: "deal" as const, id: deal, tour_turn_id: turn, tour_stop: "status" as const },
+  };
+  const html = dealTourHtml({ stops: [stop], rewrite_suggested: true }, "ready");
+  assert.match(html, /Current status/);
+  assert.match(html, /Offer &lt;first&gt; &amp; second/);
+  assert.ok(html.includes(`href="/deals?deal=${deal}"`));
+  assert.doesNotMatch(html, /href="\/\/example\.com"/);
+  assert.match(html, /Rewrite/);
+  assert.match(html, /Ask about this/);
+});
+
 test("People keeps both links for distinct parties with the same name and role", () => {
   const parties = ["sample-one", "sample-two"].map((party_id) => ({
     party_id,

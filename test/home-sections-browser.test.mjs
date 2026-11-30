@@ -1190,6 +1190,7 @@ test('Home uses reported lateness', async t => {
   const reminders = page.getByRole('region', { name: 'Your Moves', exact: true });
   const inbox = page.getByRole('region', { name: 'Action Queue', exact: true });
   await inbox.getByRole('link', { name: 'Review where to file the email' }).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'All reasons', exact: true }).count(), 0);
   assert.deepEqual(await inbox.locator('article h3').allTextContents(), [
     'Review the completed site visit', 'Review where to file the email',
   ]);

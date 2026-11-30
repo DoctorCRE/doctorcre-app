@@ -1,36 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir} from 'node:fs/promises';
 import {chromium} from './browser-harness.mjs';
 import {routeLeads} from './leads-browser-fixture.mjs';
-import {practiceOriginationFixture} from '../data/fixtures/practice-origination.mjs';
 
-for (const width of [1280,390]) for (const theme of ['light','dark']) test(`contact reasons on Leads at ${width}px ${theme}`,async t=>{
+test('Leads removed the reasons strip and its report request', async t => {
   const browser = await chromium.launch();
-  t.after(()=>browser.close());
-  const page = await browser.newPage({viewport:{width,height:1000},reducedMotion:'reduce'});
-  await page.addInitScript(theme=>localStorage.setItem('doctorcre.visual-preferences',JSON.stringify({theme,walkthroughSeen:{joe:true,dell:true,'example-partner':true}})),theme);
-  const writes = [], errors = [], reads = [];
-  page.on('pageerror',error=>errors.push(error.message));
-  await routeLeads(page,{getReasons:args=>{ reads.push(args); return practiceOriginationFixture(); },onWrite:p=>writes.push(p)});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const reads = [];
+  await routeLeads(page, {getReasons: args => { reads.push(args); return {}; }});
   await page.goto('http://localhost/leads');
-  await page.locator('#reasonsStrip summary',{hasText:'(6)'}).waitFor();
-  await page.locator('#reasonsStrip summary').click();
-  const reasons = page.locator('#contactReasons');
-  await reasons.locator('.work-card').first().waitFor();
-  assert.equal(await reasons.locator('.work-card').count(),width === 390 ? 1 : 2);
-  await mkdir('out/test-artifacts/contact-reasons',{recursive:true});
-  await reasons.evaluate(node=>node.scrollIntoView({block:'start'}));
-  await page.screenshot({path:`out/test-artifacts/contact-reasons/leads-${width}-${theme}.png`});
-  await reasons.getByRole('button',{name:`Show ${width === 390 ? 5 : 4} more`}).click();
-  assert.equal(await reasons.locator('.work-card').count(),6);
-  assert.equal(await reasons.getByRole('link',{name:'Follow up with DEMO-CLIENT',exact:true}).getAttribute('href'),'/clients?record=demo-client');
-  assert.equal(await reasons.getByRole('button',{name:'Apply evidence window',exact:true}).count(),1);
-  assert.equal(await reasons.locator('button').count(),1);
-  assert.match(await reasons.innerText(),/Needs review/);
-  assert.doesNotMatch(await reasons.innerText(),/Florida formations · Not yet covered/);
-  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.equal(reads.length,1);
-  assert.deepEqual(writes,[]);
-  assert.deepEqual(errors,[]);
+  await page.locator('.lead-card').first().waitFor();
+  assert.equal(await page.getByText('Reasons to reach out', {exact:true}).count(), 0);
+  assert.deepEqual(reads, []);
 });

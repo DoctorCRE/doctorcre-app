@@ -783,6 +783,11 @@ html[data-vendor-territory-tiles] .business-shell:has(.vendor-territories:not([h
   display: none;
 }
 
+.vendor-outreach { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block-end: var(--space-3); overflow-wrap: anywhere; }
+.vendor-outreach p, .vendor-outreach .action { margin: 0; }
+.record-panel-body .vendor-outreach :is(.action, summary) { min-height: max(44px, var(--touch)); }
+.vendor-email-contacts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
 .party-step-fields { display: grid; min-width: 0; gap: var(--space-2); padding: 0; margin: var(--space-2) 0; border: 0; }
 .party-step-fields > label { display: grid; gap: var(--space-1); }
 [data-party-step] summary { min-height: var(--touch); line-height: var(--touch); cursor: pointer; }
