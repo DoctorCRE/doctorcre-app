@@ -466,3 +466,38 @@ test("Doc question uploads preserve the multipart body and partner write proofs"
   assert.equal((await handleDoctorcreRequest(upload(path, "POST", proofs, new Uint8Array(5_065_537)), env)).status, 413);
   assert.equal((await handleDoctorcreRequest(upload(), env)).status, 202);
 });
+
+test('Doc skill action links only redirect to valid Doc chat destinations', async () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const ref = `al1_${Buffer.from(`ds:${id}`).toString('base64url')}`;
+  const base = `/doc-chats?chat=${id}&turn=${id}`;
+  let answer;
+  const calls = [];
+  const env = {
+    ...environment(), PARTNER_SIGN_IN: 'engine',
+    PARTNER_APP: { fetch: async value => {
+      calls.push(new URL(value.url).pathname);
+      return new URL(value.url).pathname === '/auth/session' ? Response.json({ actor: { slug: 'partner' } }) : answer();
+    } },
+  };
+  const send = suffix => handleDoctorcreRequest(request(`/a/${ref}${suffix}`, { headers: { cookie: '__Host-doctorcre_session=synthetic' } }), env);
+  for (const suffix of ['', `&child_job=${id}`, `&question=${id}`, `&child_job=${id}&question=${id}`]) {
+    answer = () => Response.json({ kind: 'doc_skill', path: base + suffix });
+    const response = await send('?mode=live');
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), `https://${HOST}${base}${suffix}&mode=live`);
+  }
+  assert.ok(calls.includes(`/api/engine/action-links/${ref}`));
+  for (const path of [base + '&extra=1', base + '#fragment', base.replace('/doc-chats', '/other'), base.replace(id, id.toUpperCase()).replace('11111111', 'AAAAAAAA'), base.replace(id, 'bad'), `https://evil.example${base}`, `//evil.example${base}`]) {
+    answer = () => Response.json({ kind: 'doc_skill', path });
+    const response = await send('');
+    assert.equal(response.status, 503, path);
+    assert.equal(response.headers.get('location'), null);
+  }
+  answer = () => Response.json({ kind: 'foreign', path: base });
+  assert.equal((await send('')).status, 503);
+  answer = () => new Response(null, { status: 404 });
+  const missing = await send('');
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.get('location'), null);
+});

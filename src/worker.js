@@ -1070,6 +1070,8 @@ function actionLinkDestination(result) {
     const card = result.path.slice(draftPath.length);
     return card.startsWith('reply_draft:') && isHomeReviewId(card) ? `/inbox/card/${card}` : null;
   }
+  const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+  if (result.kind === 'doc_skill' && new RegExp(`^/doc-chats\\?chat=${uuid}&turn=${uuid}(&child_job=${uuid})?(&question=${uuid})?$`).test(result.path)) return result.path;
   if (result.kind === 'lead' && /^\/leads\?lead=[^&#]+$/.test(result.path)) return result.path;
   return null;
 }
