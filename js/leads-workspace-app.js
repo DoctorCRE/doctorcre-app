@@ -50,7 +50,9 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   const board = $("leadBoard");
   const selectionOn = resolveDealroomBoot(win.location).mode === "live" && doc.documentElement.hasAttribute("data-directory-selection");
   const selectionHost = doc.createElement("section");
+  const selectionPanel = doc.createElement("div");
   if (selectionOn) {
+    selectionHost.append(selectionPanel);
     selectionHost.hidden = true;
     board.before(selectionHost);
   }
@@ -104,9 +106,10 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     const basis = lastContact ? `Last contact ${shortDate(lastContact, true)}.` : `No contact recorded. Added ${shortDate(row.anchor_on, true)}.`;
     target.textContent = `${basis} Follow-up due ${shortDate(row.due_on, true)}.`;
   }
+  const canSelectLead = lead => eligibleLead(lead) && !lead.owner && BOARD_STAGES.some(([stage]) => stage === normalizedStage(lead))
+    && typeof lead.revision === "string" && Boolean(lead.revision) && UUID.test(lead.id);
   function selectionControl(lead) {
-    return selectionOn && state.identityReady && !lead.owner && normalizedStage(lead) !== "archived"
-      && typeof lead.revision === "string" && lead.revision && UUID.test(lead.id)
+    return selectionOn && state.identityReady && canSelectLead(lead)
       ? `<label class="directory-select"><input type="checkbox" id="select-${esc(lead.id)}" data-select-lead="${esc(lead.id)}" aria-label="Select ${esc(leadTitle(lead))}"></label>` : "";
   }
   function card(lead) {
@@ -218,12 +221,15 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     }
 
     if (selectionOn && state.identityReady && state.board) {
-      selection ??= mountEngineDirectorySelection(selectionHost, { dataset: "leads", request: sessionFetch, refresh: () => void refresh() });
+      selection ??= mountEngineDirectorySelection(selectionPanel, { dataset: "leads", request: sessionFetch, refresh: () => void refresh() });
       selection.bind(shown.flatMap(lead => {
         const control = $(`select-${lead.id}`);
         return control ? [{ control, record: { id: lead.id, revision: lead.revision, label: leadTitle(lead) } }] : [];
-      }));
+      }), leads.filter(lead => !canSelectLead(lead)).map(lead => lead.id));
+      selectionHost.hidden = false;
     } else {
+      selectionHost.hidden = true;
+      selectionHost.querySelector("dialog[open]")?.close();
       selection?.bind([]);
     }
 
@@ -1080,7 +1086,6 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     }
   }, { once: true });
   function suspendPrivateView() {
-    clearSelection();
     emailAcknowledgements.clear();
     clearQuiet();
     pageDocContext?.clear();
@@ -1098,12 +1103,16 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     for (const id of ["detailTitle", "detailBody", "stageTitle", "stageContext", "stageQuestions", "stageError", "moveAnnouncement"]) $(id).replaceChildren();
     render();
   }
-  win.addEventListener("doctorcre-session-invalidated", suspendPrivateView);
+  function invalidatePrivateView() {
+    clearSelection();
+    suspendPrivateView();
+  }
+  win.addEventListener("doctorcre-session-invalidated", invalidatePrivateView);
   const auto = mountAutoRefresh({ document: doc, window: win, refresh: async () => { if (await refresh() === false) throw new Error("Lead board read failed"); }, onResume: suspendPrivateView, shouldRefresh: () => !state.writing && !touch && !state.drag });
   const resume = () => { if (doc.visibilityState === "hidden") { clearQuiet(); clearResearch(); pageDocContext?.clear(); stopTouch(); state.identityReady = false; ++state.epoch; ++state.detailEpoch; ++state.reviewEpoch; render(); } };
   // eslint-disable-next-line no-restricted-syntax -- Hidden-state events only clear lead identity, document context, and drag state; they perform no HTTP reads.
   doc.addEventListener("visibilitychange", resume);
   auto.refresh();
-  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; suspendPrivateView(); unbindQuickMenu(); reasons?.dispose(); boardResize?.disconnect(); auto.dispose(); win.removeEventListener("doctorcre-session-invalidated", suspendPrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
+  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; invalidatePrivateView(); unbindQuickMenu(); reasons?.dispose(); boardResize?.disconnect(); auto.dispose(); win.removeEventListener("doctorcre-session-invalidated", invalidatePrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
 }
 if (typeof document !== "undefined" && document.getElementById("leadBoard")) mountLeadsWorkspace();

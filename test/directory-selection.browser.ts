@@ -67,7 +67,7 @@ for (const width of [390, 1440]) {
     assert.ok(script);
     const browser = await chromium.launch();
     t.after(() => browser.close());
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
     await componentDocument(page, "http://localhost", {
       dispose: async (page) => page.locator("#selection").dispatchEvent("dispose"),
       html: `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -212,6 +212,15 @@ async function directoryPage(page: Page, theme: "light" | "dark") {
   }, theme);
 }
 
+async function returnToTab(page: Page) {
+  await page.evaluate(() => {
+    for (const value of ["hidden", "visible"]) {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+  });
+}
+
 async function selectRecord(page: Page, name: string, width: number) {
   const checkbox = page.getByRole("checkbox", { name: `Select ${name}`, exact: true });
   if (width === 390) await checkbox.tap({ timeout: 5_000 });
@@ -228,10 +237,52 @@ for (const [width, theme] of [
   [390, "light"],
   [1440, "dark"],
 ] as const) {
+  test(`Mounted Leads keeps Check outcome through same-partner resume and clears it on invalidation at ${width}px in ${theme}`, async (t) => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
+    await directoryPage(page, theme);
+    const row: ReturnType<typeof lead> & { revision: string; owner: string | null } = {
+      ...lead(1),
+      revision: "11",
+      owner: null,
+    };
+    await routeLeads(page, { actor: "joe", getBoard: () => ({ ...workspace(), leads: [row] }) });
+    let actor = "joe";
+    await page.route("**/auth/session", (route) =>
+      actor ? route.fulfill({ json: { actor: { slug: actor }, csrf_token: token } }) : route.fulfill({ status: 401 }),
+    );
+    await page.route("**/api/engine/leads/selection", async (route) => {
+      row.owner = "joe";
+      row.revision = "12";
+      await route.abort("failed");
+    });
+    await page.goto("http://localhost/leads?mode=live");
+    await selectRecord(page, "Dr. Example 1", width);
+    await page.getByRole("button", { name: "Claim selected leads" }).click();
+    await page.getByRole("dialog", { name: "Review Claim" }).getByRole("button", { name: "Claim" }).click();
+    const check = page.getByRole("button", { name: "Check outcome", exact: true });
+    await check.waitFor({ timeout: 3_000 });
+
+    await returnToTab(page);
+    await page
+      .locator(`[data-lead-id="${id(1)}"]`)
+      .getByText("Joe", { exact: true })
+      .waitFor();
+    await check.waitFor({ timeout: 3_000 });
+    assert.equal(await page.getByRole("button", { name: "Claim selected leads" }).count(), 0);
+
+    actor = theme === "dark" ? "dell" : "";
+    await returnToTab(page);
+    await page.getByRole("heading", { name: "Session ended" }).waitFor({ timeout: 5_000 });
+    assert.equal(await check.count(), 0);
+    assert.equal(await page.getByRole("list", { name: "Selection results" }).count(), 0);
+  });
+
   test(`Mounted Leads replays a dropped Claim and keeps card Claim at ${width}px in ${theme}`, async (t) => {
     const browser = await chromium.launch();
     t.after(() => browser.close());
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
     await directoryPage(page, theme);
     type Lead = ReturnType<typeof lead> & { revision: string; owner: string | null; new_from_email: boolean };
     const claimed: Lead = { ...lead(1), revision: "10000000000000001", owner: null, new_from_email: false };
@@ -335,6 +386,14 @@ for (const [width, theme] of [
     assert.equal(claimed.owner, null);
     assert.equal(commits, 2);
 
+    await page.getByRole("button", { name: "Claim selected leads" }).click();
+    await review.getByRole("button", { name: "Remove Dr. Example 3" }).click({ timeout: 3_000 });
+    await review.getByText("1 selected", { exact: true }).waitFor();
+    await review.getByText("1 selected record is hidden", { exact: true }).waitFor();
+    assert.equal(await review.getByRole("listitem").count(), 1);
+    await review.getByRole("button", { name: "Cancel" }).click();
+    await result(3).getByText("Changed", { exact: true }).waitFor();
+
     await page.locator("#leadSearch").fill("");
     const pending = page.locator(`[data-lead-id="${id(2)}"]`);
     await pending.getByText("New from email").waitFor();
@@ -343,6 +402,18 @@ for (const [width, theme] of [
     await pending.getByText("Joe", { exact: true }).waitFor();
     assert.deepEqual(ordinary, [id(2)]);
     assert.equal(await pending.getByText("New from email").count(), 0);
+    assert.equal(await pending.getByRole("checkbox").count(), 0);
+    await result(2).getByText("Refused", { exact: true }).waitFor();
+    await selectRecord(page, "Dr. Example 3", width);
+    await page.getByRole("button", { name: "Claim selected leads" }).click();
+    const subsequent = writes.length;
+    await review.getByRole("button", { name: "Claim", exact: true }).click();
+    await result(3).getByRole("button", { name: "Check outcome" }).waitFor({ timeout: 3_000 });
+    assert.deepEqual(
+      writes.slice(subsequent).map(({ body }) => JSON.parse(body).id),
+      [id(3)],
+    );
+    await result(2).getByText("Refused", { exact: true }).waitFor();
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   });
@@ -350,7 +421,7 @@ for (const [width, theme] of [
   test(`Mounted Vendors reviews paged selections and undoes a ruling at ${width}px in ${theme}`, async (t) => {
     const browser = await chromium.launch();
     t.after(() => browser.close());
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
     await directoryPage(page, theme);
     await routeLeads(page, { actor: "joe" });
     const roster = vendorRoster();

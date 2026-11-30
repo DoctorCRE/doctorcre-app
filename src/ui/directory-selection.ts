@@ -181,7 +181,7 @@ export function mountDirectorySelection(host: HTMLElement, options: Host) {
   async function confirm(selectedRows: readonly DirectoryRecord[], action: DirectoryAction) {
     const saves = [];
     for (const record of selectedRows) {
-      if (locked(record.id)) continue;
+      if (!selected.has(record.id) || locked(record.id)) continue;
       const row: Result = {
         record,
         element: make("li"),
@@ -203,8 +203,11 @@ export function mountDirectorySelection(host: HTMLElement, options: Host) {
   }
 
   return {
-    bind(rows: readonly Binding[]) {
+    bind(rows: readonly Binding[], ineligible: readonly string[] = []) {
       if (disposed) return;
+      for (const id of ineligible) {
+        if (selected.delete(id) && reviewDialog?.open) reviewDialog.close();
+      }
       bindings.abort();
       bindings = new Controller();
       visible = new Map(rows.map((binding) => [binding.record.id, binding]));
@@ -227,36 +230,51 @@ export function mountDirectorySelection(host: HTMLElement, options: Host) {
       if (!queued.length) return;
       const rows = queued.map((record) => ({ ...(visible.get(record.id)?.record ?? record) }));
       const pinned = Object.freeze({ ...action });
-      const hidden = rows.filter(({ id }) => !visible.has(id)).length;
       const verb = pinned.kind === "claim" ? "Claim" : "Set relationship";
       const name = `Review ${verb}`;
       const dialog = make("dialog");
       dialog.className = "directory-selection-review";
       dialog.setAttribute("aria-label", name);
       const rowList = make("ul");
+      const selectionCount = make("p");
+      const hiddenCount = make("p");
+      const cancel = makeButton("Cancel", () => dialog.close());
+      const save = makeButton(verb, () => dialog.close("confirm"));
+      function updateReview() {
+        const remaining = rows.filter(({ id }) => selected.has(id));
+        const hidden = remaining.filter(({ id }) => !visible.has(id)).length;
+        selectionCount.textContent = `${remaining.length} selected`;
+        hiddenCount.hidden = !hidden;
+        hiddenCount.textContent =
+          hidden === 1 ? "1 selected record is hidden" : `${hidden} selected records are hidden`;
+        save.disabled = !remaining.length;
+      }
       for (const { label, id, revision } of rows) {
         const row = make("li", label);
         const details = make("details");
         details.append(make("summary", "Record ID and version"), make("small", `${id} · Version ${revision}`));
-        row.append(details);
+        const remove = makeButton("Remove", () => {
+          const next = row.nextElementSibling ?? row.previousElementSibling;
+          selected.delete(id);
+          row.remove();
+          updateSelection();
+          updateReview();
+          (next?.querySelector("button") ?? cancel).focus();
+        });
+        remove.setAttribute("aria-label", `Remove ${label}`);
+        row.append(" ", remove, details);
         row.dataset.recordId = id;
         row.dataset.revision = revision;
         rowList.append(row);
       }
-      const details = make("p", `${rows.length} selected`);
-      dialog.append(make("h2", name), details);
+      updateReview();
+      dialog.append(make("h2", name), selectionCount);
       if (pinned.kind === "set-relationship") {
         const word = pinned.relationship.replaceAll("_", " ");
         dialog.append(make("p", word.charAt(0).toUpperCase() + word.slice(1)));
         if (pinned.reason) dialog.append(make("p", pinned.reason));
       }
-      if (hidden)
-        dialog.append(
-          make("p", hidden === 1 ? "1 selected record is hidden" : `${hidden} selected records are hidden`),
-        );
-      const cancel = makeButton("Cancel", () => dialog.close());
-      const save = makeButton(verb, () => dialog.close("confirm"));
-      dialog.append(rowList, cancel, save);
+      dialog.append(hiddenCount, rowList, cancel, save);
       dialog.addEventListener(
         "close",
         () => {
