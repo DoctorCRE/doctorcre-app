@@ -102,7 +102,7 @@ export function TodayMeetings({ data, today }: { data: MeetingRead; today: strin
   const line = nowLine(rows, now);
   const timed = rows.some(({ meeting }) => meeting.all_day !== true);
   return (
-    <section className="home-slice home-today" aria-label="Today's Schedule">
+    <section className="home-slice home-today" aria-label="Today's Schedule" aria-busy={tours.isPending}>
       <header>
         <h2 tabIndex={-1}>
           <a href={calendar}>Today's Schedule</a> <span>{count}</span>
