@@ -216,3 +216,83 @@ for (const [width, height] of [
       );
     }
   });
+
+const clientAttributed = {
+  ...relationships,
+  client_brought_in: [
+    {
+      introduction_id: "c-intro-1",
+      client: client(6),
+      deal: { id: "d6", name: "Example client lease", open: true },
+      introduced_on: "2026-11-12",
+      chosen: true,
+    },
+    {
+      introduction_id: "c-intro-2",
+      client: client(7),
+      deal: { id: "d7", name: "Example second lease", open: true },
+      introduced_on: null,
+      chosen: false,
+    },
+    { introduction_id: "c-intro-3", client: client(8), deal: null, introduced_on: null, chosen: false },
+  ],
+  worked_with: [
+    ...relationships.worked_with,
+    { id: "d9", name: "Example unconfirmed introduction", open: true, client: client(9) },
+  ],
+};
+
+for (const width of [390, 1440]) {
+  for (const scheme of ["dark", "light"]) {
+    test(`client attribution shows exact deals and preserves the existing counts at ${width}px in ${scheme}`, async (t) => {
+      const { page, panel, section } = await openCard(t, answer(clientAttributed), { width, scheme });
+      await page.evaluate(() => (document.documentElement.dataset.colorAssist = "on"));
+      await section.locator(".vendor-diagram").waitFor();
+      const assertBranch = async (view: ReturnType<Page["locator"]>, large: boolean) => {
+        const branch = view.locator(".deal-diagram-junction").filter({ hasText: "Client brought in" });
+        assert.equal(await branch.count(), 1, "Client brought in branch");
+        assert.deepEqual(await branch.locator("b").allTextContents(), [
+          "Example Client 6",
+          "Example Client 7",
+          "Example Client 8",
+        ]);
+        const chosen = branch.locator('[data-tone="chosen"]');
+        assert.equal(await chosen.locator("svg path").count(), 1);
+        assert.match((await chosen.textContent()) ?? "", /Chosen/);
+        assert.equal(
+          await chosen.getByRole("link", { name: "Example client lease" }).getAttribute("href"),
+          "/deals?deal=d6",
+        );
+        const introduced = branch.locator('[data-tone="introduced"]');
+        assert.equal(await introduced.locator("svg circle:not([class])").count(), 2);
+        assert.deepEqual(await introduced.locator(".deal-diagram-word").allTextContents(), [
+          "Introduced",
+          "Introduced",
+        ]);
+        assert.equal(await introduced.getByRole("link").getAttribute("href"), "/deals?deal=d7");
+        assert.deepEqual(
+          await branch.locator(".deal-diagram-date").allTextContents(),
+          large ? ["Introduced Nov 12, 2026"] : [],
+        );
+        const unattributed = view
+          .locator(".deal-diagram-junction")
+          .filter({ hasText: "On deals, source not recorded" });
+        assert.equal(await unattributed.getAttribute("data-line"), "dashed");
+        assert.deepEqual(await unattributed.locator("b").allTextContents(), ["Example Client 5", "Example Client 9"]);
+      };
+
+      assert.equal(
+        await section.locator(".vendor-diagram-counts").textContent(),
+        "Sent us 2We sent them 2Chosen 1Knows 1",
+      );
+      await assertBranch(section, false);
+      assert.equal(await panel.evaluate((node) => node.scrollWidth > node.clientWidth), false);
+      if (width === 1440) {
+        await section.getByRole("button", { name: `Open ${vendorName}'s relationships large` }).click();
+        const opened = page.locator(".client-deal-opened .vendor-diagram");
+        await opened.waitFor();
+        await assertBranch(opened, true);
+      }
+    });
+  }
+}

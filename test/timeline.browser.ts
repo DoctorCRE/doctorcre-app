@@ -4,6 +4,7 @@ import test, { type TestContext } from "node:test";
 import type { Locator, Page } from "playwright";
 import { type Descriptor, startFixture } from "../scripts/fixture-http.mjs";
 import { uiAssets } from "../scripts/ui-bundle.mjs";
+import type { Plan } from "../src/ui/deal-plan-model.ts";
 import type {
   RowBox,
   TimelineDate,
@@ -268,7 +269,7 @@ const CHART: TimelineProps = {
 const MS_PER_DAY = 86_400_000;
 const dayIndex = (iso: string) => (Date.parse(`${iso}T00:00:00Z`) - Date.parse(`${CHART.from}T00:00:00Z`)) / MS_PER_DAY;
 
-async function open(t: TestContext, { width = 1440, height = 900 } = {}) {
+async function open(t: TestContext, { width = 1440, height = 900, mountChart = true } = {}) {
   const read = (path: string) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
   const routes = new Map<string, Descriptor>(
     [...(await uiAssets(read))].map(([path, body]) => [`/${path}`, { body, contentType: "text/javascript" }]),
@@ -277,7 +278,7 @@ async function open(t: TestContext, { width = 1440, height = 900 } = {}) {
     routes.set(`/${css}`, { body: await read(css), contentType: "text/css" });
   routes.set("/", {
     contentType: "text/html",
-    body: '<!doctype html><html data-theme="dark"><head><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/timeline.css"><style>body{margin:0;background:var(--ground)}#host{height:100dvh;padding:8px;box-sizing:border-box}</style></head><body><main id="host"></main></body></html>',
+    body: '<!doctype html><html data-theme="dark"><head><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/timeline.css"><style>body{margin:0;background:var(--ground)}#host{height:100dvh;padding:8px;box-sizing:border-box}</style></head><body class="app-layout-main"><main id="host"></main></body></html>',
   });
   const server = await startFixture({ routes });
   t.after(() => server.close());
@@ -292,7 +293,7 @@ async function open(t: TestContext, { width = 1440, height = 900 } = {}) {
       mountTimeline(host, chart);
     }, chart);
   await page.goto(server.origin);
-  await mount(CHART);
+  if (mountChart) await mount(CHART);
   return { page, mount, scroller: page.locator(".timeline-scroll") };
 }
 
@@ -1027,3 +1028,171 @@ test("row metadata is computed once per visible row during layout and RowBox pai
   assert.equal(result.barBox?.kind, "bar");
   assert.equal(result.barBox?.mark, "todo-current");
 });
+
+const recordedExpiry = {
+  kind: "critical_date",
+  id: "critical-date:expiry",
+  phase: "negotiation",
+  label: "LOI expiry",
+  on: "2026-11-30",
+  status: "open",
+  at_risk: false,
+} satisfies Plan["rows"][number];
+
+const savedTarget = {
+  kind: "todo",
+  id: "move_in",
+  phase: "closing",
+  label: "Move-in",
+  state: "expected",
+  typical_days: null,
+  expected_from_on: null,
+  expected_to_on: null,
+} satisfies Plan["rows"][number];
+
+const coveredTodo = {
+  kind: "todo",
+  id: "loi_grid",
+  phase: "negotiation",
+  label: "LOI terms comparison",
+  state: "expected",
+  typical_days: 21,
+  expected_from_on: "2026-11-20",
+  expected_to_on: "2026-12-11",
+} satisfies Plan["rows"][number];
+
+const planFixture = {
+  rows: [recordedExpiry, savedTarget],
+  phases: [
+    {
+      phase: "negotiation",
+      from_on: "2026-11-12",
+      to_on: null,
+      expected_from_on: null,
+      expected_to_on: null,
+    },
+    { phase: "closing", from_on: null, to_on: null, expected_from_on: null, expected_to_on: null },
+  ],
+  arrows: [],
+  stale: null,
+  expected_signing_on: null,
+  own_dates: { move_in: "2027-06-15" },
+  base_version: 17,
+} satisfies Plan;
+
+const forecastFixtures = [
+  {
+    kind: null,
+    gap: { reason: "kind_not_recorded" },
+    notice: "Deal kind isn't recorded. Expected dates need a deal kind.",
+  },
+  { kind: "purchase", gap: { reason: "no_typical_lengths" }, notice: "No typical lengths for this deal kind." },
+  {
+    kind: "lease",
+    gap: { reason: "missing_todo_length", todo_key: "ti_scope", label: "TI scope and bids" },
+    notice: "Expected dates stop at TI scope and bids. No typical length is recorded.",
+    partial: true,
+  },
+  { kind: "lease", gap: null, notice: "", stale: { phase: "negotiation", days: 43 } },
+  { kind: "lease", gap: null, notice: "", covered: true },
+  { kind: "lease", gap: null, notice: "", closed: true },
+] as const;
+
+for (const width of [390, 1440]) {
+  for (const theme of ["dark", "light"]) {
+    test(`Plan timing notices show with recorded and supported dates at ${width}px in ${theme}`, async (t) => {
+      const { page } = await open(t, { width, height: width === 390 ? 844 : 900, mountChart: false });
+      const host = page.locator("#host");
+      for (const fixture of forecastFixtures) {
+        const isCovered = "covered" in fixture;
+        const partial = "partial" in fixture;
+        const plan = {
+          ...planFixture,
+          stale: "stale" in fixture ? fixture.stale : null,
+          forecast_gap: fixture.gap,
+          expected_signing_on: isCovered ? "2027-03-10" : null,
+          arrows: isCovered ? [{ from: coveredTodo.id, to: recordedExpiry.id, at_risk: true }] : [],
+          rows: [
+            { ...recordedExpiry, at_risk: isCovered },
+            ...(isCovered || partial ? [coveredTodo] : []),
+            { ...savedTarget, expected_to_on: isCovered ? planFixture.own_dates.move_in : null },
+          ],
+        } satisfies Plan;
+        await page.evaluate(
+          async ({ plan, kind, closed, today, theme }) => {
+            document.documentElement.dataset.theme = theme;
+            const modulePath = "/js/ui-deal-plan.generated.js";
+            const { mountDealPlan }: typeof import("../src/ui/deal-plan.tsx") = await import(modulePath);
+            const host = document.querySelector<HTMLElement>("#host");
+            if (!host) throw Error("The page has no Plan host");
+            const statusHost = document.createElement("div");
+            host.after(statusHost);
+            mountDealPlan(host).update({
+              mode: "plan",
+              today,
+              viewer: "joe",
+              deal: "example-lease",
+              phase: closed ? "closed" : "negotiation",
+              kind,
+              plan,
+              steps: [],
+              canSave: false,
+              statusHost,
+              request: () => {
+                throw Error("Plan rendering should never write");
+              },
+              reload: async () => {},
+            });
+          },
+          {
+            plan,
+            kind: fixture.kind,
+            closed: "closed" in fixture,
+            today: plan.stale ? "2027-01-02" : "2026-11-29",
+            theme,
+          },
+        );
+        if (fixture.notice) {
+          const notice = host.getByText(fixture.notice, { exact: true });
+          assert.equal(await notice.count(), 1, fixture.notice);
+          assert.ok(await notice.isVisible(), fixture.notice);
+          const noticeBox = await box(notice);
+          const neighbor =
+            width === 390 ? host.getByRole("list", { name: "Plan items" }) : host.locator(".deal-plan-footer");
+          assert.ok(noticeBox.y < (await box(neighbor)).y);
+          assert.ok(noticeBox.x >= 0 && noticeBox.x + noticeBox.width <= width);
+        } else {
+          assert.equal(await host.getByText(/Expected dates need|No typical lengths|Expected dates stop/).count(), 0);
+        }
+        const text = await host.textContent();
+        assert.match(text ?? "", /LOI expiry/);
+        assert.match(text ?? "", /Nov 30/);
+        if (isCovered) assert.match(text ?? "", /Jun 15/);
+        else assert.doesNotMatch(text ?? "", /Jun 15/);
+        if (isCovered || partial) assert.match(text ?? "", /Dec 11/);
+        if (isCovered && width === 390)
+          assert.deepEqual(await host.getByRole("list", { name: "Plan items" }).getByRole("button").allTextContents(), [
+            "LOI expiry",
+            "LOI terms comparison",
+            "Move-in",
+          ]);
+        if (isCovered && width === 1440) {
+          const milestones = host.locator(".deal-plan-list");
+          assert.match((await milestones.textContent()) ?? "", /Lease signing.*Mar 10/);
+          assert.equal(await host.locator(".timeline-link[data-at-risk]").count(), 1);
+        }
+        if (isCovered || partial) {
+          await host.getByRole("button", { name: "Recorded only" }).click();
+          assert.doesNotMatch((await host.textContent()) ?? "", /Dec 11|Jun 15/);
+          assert.ok(
+            await host
+              .getByRole("button", { name: /LOI expiry/ })
+              .first()
+              .isVisible(),
+          );
+        }
+        await page.reload();
+      }
+    });
+  }
+}
