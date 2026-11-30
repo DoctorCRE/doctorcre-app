@@ -229,31 +229,69 @@ for (const dealFields of [{outcome:'lost'},{closed_on:'2026-10-03'},{invoiced_on
  });
 }
 
-test('the workspace keeps plan dates read-only on a parked lease with no timing gap',async t=>{
+test('a workspace refresh that parks the lease clears Move-in Undo',async t=>{
  const {page}=await open(t,{width:390,height:844});
  const writes=[];
- await page.route('**/api/engine/deals/d14/plan-dates',async route=>{
-  writes.push(route.request().postDataJSON());
-  await route.fulfill({json:{base_version:2}});
+ const path='**/api/engine/deals/d14/plan-dates';
+ await page.route(path,async route=>{
+  const {todo,target_on,base_version}=route.request().postDataJSON();
+  writes.push({todo,target_on,base_version});
+  await page.evaluate(target=>window.timelineProbe.moveInTarget=target,target_on);
+  await route.fulfill({json:{base_version:writes.length+1}});
  });
- const target='2026-11-01';
  await providePlan(page,{
-  ...plan,rows:[{id:'move_in',kind:'todo',phase:'closing',label:'Move-in',state:'expected',typical_days:null,expected_to_on:target}],
+  ...plan,rows:[{id:'move_in',kind:'todo',phase:'closing',label:'Move-in',state:'undated',typical_days:null}],
   phases:[{phase:'closing',from_on:null,to_on:null,expected_from_on:null,expected_to_on:null}],
-  arrows:[],expected_signing_on:null,forecast_gap:null,own_dates:{move_in:target},base_version:1,
- },{canSave:true,dealFields:{kind:'lease',operating_state:'parked',parking_reason:'other'}});
+  arrows:[],expected_signing_on:null,forecast_gap:null,base_version:1,
+ },{canSave:true,dealFields:{kind:'lease',operating_state:'active'}});
+ await page.evaluate(async ()=>{
+  const {state}=await import('/js/pipeline.js');
+  const get=state.client.getDeal;
+  state.client.getDeal=async (...args)=>{
+   const detail=await get(...args);
+   const {moveInTarget,parked}=window.timelineProbe;
+   if (parked) detail.deal={...detail.deal,operating_state:'parked',parking_reason:'other'};
+   if (moveInTarget) detail.plan={
+    ...detail.plan,
+    rows:detail.plan.rows.map(row=>({...row,state:'expected',expected_to_on:moveInTarget})),
+    own_dates:{move_in:moveInTarget},
+    base_version:2,
+   };
+   return detail;
+  };
+ });
  await page.getByRole('tab',{name:'Plan',exact:true}).click();
  const tab=page.getByRole('tabpanel',{name:'Plan'});
  await tab.getByRole('button',{name:'Move-in',exact:true}).click();
  const detail=tab.getByRole('region',{name:'Move-in'});
- await detail.waitFor();
- await t.test('Move-in has no date editor',async ()=>{
-  assert.equal(await detail.getByRole('button',{name:'Set your own date',exact:true}).count(),0);
- });
- await t.test('the saved date cannot be reset',async ()=>{
-  assert.equal(await page.getByRole('button',{name:'Reset to typical',exact:true}).count(),0);
- });
- assert.deepEqual(writes,[]);
+ const edit=detail.getByRole('button',{name:'Set your own date',exact:true});
+ const target='2026-11-01';
+ await edit.click();
+ await detail.getByLabel('New date',{exact:true}).fill(target);
+ await detail.getByRole('button',{name:'Save date',exact:true}).click();
+ const status=page.locator('#workspacePlanStatus');
+ const undo=status.getByRole('button',{name:'Undo',exact:true});
+ const reset=status.getByRole('button',{name:'Reset to typical',exact:true});
+ await undo.waitFor();
+ await reset.waitFor();
+
+ const refresh=page.locator('[data-refresh-detail][aria-label="Refresh deal"]');
+ await page.evaluate(()=>window.timelineProbe.parked=true);
+ await refresh.dispatchEvent('click');
+ await edit.waitFor({state:'hidden'});
+ assert.equal(await reset.count(),0);
+ if (await undo.isVisible()) {
+  const response=page.waitForResponse(path);
+  await undo.click();
+  await response;
+ }
+ assert.deepEqual(writes,[{todo:'move_in',target_on:target,base_version:1}],'a parked deal cannot send an Undo write');
+ assert.equal(await undo.count(),0);
+
+ await page.evaluate(()=>window.timelineProbe.parked=false);
+ await refresh.dispatchEvent('click');
+ await reset.waitFor();
+ assert.equal(await undo.count(),0,'reactivating the lease does not restore the old Undo');
 });
 
 for(const [width,height] of [[1280,599],[1280,640],[1440,779],[1440,900]]) {

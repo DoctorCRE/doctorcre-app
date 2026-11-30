@@ -413,6 +413,9 @@ function PlanScreen(props: Inputs) {
       ? Math.max(props.plan.base_version, savedPlanVersion.current)
       : undefined;
   const activeForecast = props.mode === "plan" && props.active && !props.plan.forecast_gap && !props.plan.stale;
+  if (undo && "todo" in undo.args && undo.args.todo === "move_in" && !activeForecast) {
+    setUndo(undefined);
+  }
   const own = props.mode === "plan" ? (props.plan.own_dates ?? {}) : {};
   const factsFor = (id: string) => {
     const [deal, item] = props.mode === "board" ? id.split("/") : ["", id];
