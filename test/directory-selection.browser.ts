@@ -237,41 +237,122 @@ for (const [width, theme] of [
   [390, "light"],
   [1440, "dark"],
 ] as const) {
+  test(`Mounted Leads keeps the board usable after 20 Claims at ${width}px in ${theme}`, async (t) => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
+    await directoryPage(page, theme);
+    const rows: (ReturnType<typeof lead> & { revision: string; owner: string | null })[] = Array.from(
+      { length: 20 },
+      (_, i) => ({ ...lead(i + 1), revision: "11", owner: null }),
+    );
+    await routeLeads(page, { actor: "joe", getBoard: () => ({ ...workspace(), leads: rows }) });
+    await page.route("**/api/engine/leads/selection", async (route) => {
+      const intent: Request = route.request().postDataJSON();
+      const row = rows.find(({ id }) => id === intent.id);
+      assert.ok(row);
+      row.owner = intent.kind === "save" ? "joe" : null;
+      row.revision = intent.kind === "save" ? "12" : "13";
+      await route.fulfill({ json: { status: "saved", id: row.id, revision: row.revision, undoable: true } });
+    });
+    await page.goto("http://localhost/leads?mode=live");
+    const expand = page.getByRole("button", { name: /^Show all 20 .* leads$/ });
+    await expand.waitFor();
+    const board = page.locator("#leadBoard");
+    const boardTop = () => board.evaluate((element) => element.getBoundingClientRect().top);
+    const initialTop = await boardTop();
+    await expand.click();
+    for (let n = 1; n <= 20; n++) await selectRecord(page, `Dr. Example ${n}`, width);
+    await page.getByRole("button", { name: "Claim selected leads" }).click();
+    const review = page.getByRole("dialog", { name: "Review Claim" });
+    assert.equal(await review.getByRole("listitem").count(), 20);
+    await review.getByRole("button", { name: "Claim", exact: true }).click();
+
+    const results = page.getByRole("list", { name: "Selection results" });
+    const undo = results.getByRole("button", { name: "Undo", exact: true });
+    await undo.nth(19).waitFor();
+    await page
+      .locator(`[data-lead-id="${id(20)}"]`)
+      .getByText("Joe", { exact: true })
+      .waitFor();
+    assert.equal(await undo.count(), 20);
+    if (width === 1440) {
+      const finalTop = await boardTop();
+      assert.ok(finalTop - initialTop <= 225, `board moved from ${initialTop}px to ${finalTop}px`);
+      const mainOverflow = await page
+        .locator(".app-layout-main")
+        .evaluate((element) => element.scrollHeight - element.clientHeight);
+      assert.ok(mainOverflow <= 0, `main overflowed by ${mainOverflow}px`);
+      assert.equal(
+        await page.evaluate(() => {
+          const root = document.documentElement;
+          return root.scrollHeight <= root.clientHeight;
+        }),
+        true,
+      );
+    } else {
+      const button = await undo.last().boundingBox();
+      assert.ok(button && button.height >= 44);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    }
+    if (width === 390) await undo.last().tap();
+    else await undo.last().click();
+    await results.getByText("Undone", { exact: true }).waitFor();
+    assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+  });
+
   test(`Mounted Leads keeps Check outcome through same-partner resume and clears it on invalidation at ${width}px in ${theme}`, async (t) => {
     const browser = await chromium.launch();
     t.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
     await directoryPage(page, theme);
-    const row: ReturnType<typeof lead> & { revision: string; owner: string | null } = {
-      ...lead(1),
+    const rows: (ReturnType<typeof lead> & { revision: string; owner: string | null })[] = [1, 2].map((n) => ({
+      ...lead(n),
       revision: "11",
       owner: null,
-    };
-    await routeLeads(page, { actor: "joe", getBoard: () => ({ ...workspace(), leads: [row] }) });
+    }));
+    await routeLeads(page, { actor: "joe", getBoard: () => ({ ...workspace(), leads: rows }) });
     let actor = "joe";
     await page.route("**/auth/session", (route) =>
       actor ? route.fulfill({ json: { actor: { slug: actor }, csrf_token: token } }) : route.fulfill({ status: 401 }),
     );
     await page.route("**/api/engine/leads/selection", async (route) => {
+      const intent: Request = route.request().postDataJSON();
+      const row = rows.find(({ id }) => id === intent.id);
+      assert.ok(row);
+      if (row.owner)
+        return route.fulfill({ json: { status: "saved", id: row.id, revision: row.revision, undoable: true } });
       row.owner = "joe";
       row.revision = "12";
       await route.abort("failed");
     });
     await page.goto("http://localhost/leads?mode=live");
+    const claim = page.getByRole("button", { name: "Claim selected leads" });
+    const apply = page.getByRole("dialog", { name: "Review Claim" }).getByRole("button", { name: "Claim" });
     await selectRecord(page, "Dr. Example 1", width);
-    await page.getByRole("button", { name: "Claim selected leads" }).click();
-    await page.getByRole("dialog", { name: "Review Claim" }).getByRole("button", { name: "Claim" }).click();
+    await claim.click();
+    await apply.click();
     const check = page.getByRole("button", { name: "Check outcome", exact: true });
     await check.waitFor({ timeout: 3_000 });
 
     await returnToTab(page);
-    await page
-      .locator(`[data-lead-id="${id(1)}"]`)
-      .getByText("Joe", { exact: true })
-      .waitFor();
+    const claimed = page.locator(`[data-lead-id="${id(1)}"]`);
+    await claimed.getByText("Joe", { exact: true }).waitFor();
+    assert.equal(await claimed.getByRole("checkbox").count(), 0);
     await check.waitFor({ timeout: 3_000 });
-    assert.equal(await page.getByRole("button", { name: "Claim selected leads" }).count(), 0);
+    assert.equal(await page.getByText("1 selected", { exact: true }).isVisible(), true, "the save is unconfirmed");
+    assert.equal(await claim.isVisible(), true);
+    assert.equal(await claim.isDisabled(), true);
 
+    await check.click();
+    await page.getByText("Saved", { exact: true }).waitFor();
+    assert.equal(await page.getByText("0 selected", { exact: true }).isVisible(), true);
+    assert.equal(await claim.isVisible(), false);
+
+    await selectRecord(page, "Dr. Example 2", width);
+    await claim.click();
+    await apply.click();
+    await check.waitFor({ timeout: 3_000 });
     actor = theme === "dark" ? "dell" : "";
     await returnToTab(page);
     await page.getByRole("heading", { name: "Session ended" }).waitFor({ timeout: 5_000 });
@@ -404,6 +485,7 @@ for (const [width, theme] of [
     assert.equal(await pending.getByText("New from email").count(), 0);
     assert.equal(await pending.getByRole("checkbox").count(), 0);
     await result(2).getByText("Refused", { exact: true }).waitFor();
+    assert.equal(await page.getByText("0 selected", { exact: true }).isVisible(), true);
     await selectRecord(page, "Dr. Example 3", width);
     await page.getByRole("button", { name: "Claim selected leads" }).click();
     const subsequent = writes.length;
@@ -416,6 +498,56 @@ for (const [width, theme] of [
     await result(2).getByText("Refused", { exact: true }).waitFor();
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  });
+
+  test(`Mounted Vendors keeps the table usable after 20 results at ${width}px in ${theme}`, async (t) => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
+    await directoryPage(page, theme);
+    await routeLeads(page, { actor: "joe" });
+    const roster = vendorRoster();
+    await page.route("**/api/v1/business/vendors**", (route) => {
+      const payload = directoryFixture(route.request().url(), { roster });
+      if (Array.isArray(payload.rows)) {
+        for (const row of payload.rows) row.revision = "11";
+      }
+      return route.fulfill({ json: payload });
+    });
+    await page.route("**/api/engine/vendors/selection", (route) => {
+      const intent: Request = route.request().postDataJSON();
+      return route.fulfill({ json: { status: "saved", id: intent.id, revision: "12", undoable: true } });
+    });
+
+    await page.goto("http://localhost/vendors?all=true&sort=name&mode=live");
+    const table = page.locator(".list-region");
+    const tableTop = () => table.evaluate((element) => element.getBoundingClientRect().top);
+    await page.getByText("Demo Partner 01", { exact: true }).waitFor();
+    const initialTop = await tableTop();
+    for (let n = 1; n <= 20; n++) await selectRecord(page, `Demo Partner ${String(n).padStart(2, "0")}`, width);
+    await page.getByLabel("Relationship for selected vendors").selectOption("core");
+    await page.getByRole("button", { name: "Set relationship for selected vendors" }).click();
+    await page
+      .getByRole("dialog", { name: "Review Set relationship" })
+      .getByRole("button", { name: "Set relationship", exact: true })
+      .click();
+
+    const results = page.getByRole("list", { name: "Selection results" });
+    const undo = results.getByRole("button", { name: "Undo", exact: true });
+    await undo.nth(19).waitFor();
+    await page.getByText("0 selected", { exact: true }).waitFor();
+    assert.equal(await undo.count(), 20);
+    if (width === 1440) {
+      const finalTop = await tableTop();
+      assert.ok(finalTop - initialTop <= 225, `table moved from ${initialTop}px to ${finalTop}px`);
+    } else {
+      const button = await undo.last().boundingBox();
+      assert.ok(button && button.height >= 44);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    }
+    if (width === 390) await undo.last().tap();
+    else await undo.last().click();
+    await results.getByText("Undone", { exact: true }).waitFor();
   });
 
   test(`Mounted Vendors reviews paged selections and undoes a ruling at ${width}px in ${theme}`, async (t) => {

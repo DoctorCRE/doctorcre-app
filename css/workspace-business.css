@@ -786,6 +786,7 @@ html[data-vendor-territory-tiles] .business-shell:has(.vendor-territories:not([h
 .record-item > [data-quick-menu]:is(:hover, :focus-visible) { background: var(--surface-2); color: var(--fg); }
 
 .directory-selection { margin-block: var(--space-2); overflow-wrap: anywhere; }
+.directory-selection-results { max-height: min(8rem, 16dvh); overflow-y: auto; }
 .directory-selection form:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 :is(.directory-selection, .directory-selection-review) :is(button, select, textarea) { max-width: 100%; min-height: var(--touch); padding: var(--space-1) var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; }
 :is(.directory-selection, .directory-selection-review) :focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }

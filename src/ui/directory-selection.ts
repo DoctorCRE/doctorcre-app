@@ -63,6 +63,8 @@ export function mountDirectorySelection(host: HTMLElement, options: Host) {
   const count = make("p", "0 selected");
   count.setAttribute("role", "status");
   const list = make("ul");
+  list.className = "directory-selection-results";
+  list.tabIndex = 0;
   list.setAttribute("aria-label", "Selection results");
   list.setAttribute("aria-live", "polite");
   list.hidden = true;
@@ -206,6 +208,7 @@ export function mountDirectorySelection(host: HTMLElement, options: Host) {
     bind(rows: readonly Binding[], ineligible: readonly string[] = []) {
       if (disposed) return;
       for (const id of ineligible) {
+        if (busy(results.get(id)?.save)) continue;
         if (selected.delete(id) && reviewDialog?.open) reviewDialog.close();
       }
       bindings.abort();
