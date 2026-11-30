@@ -586,8 +586,11 @@ function vendorContactsHtml(record) {
 }
 
 function vendorEmailThreadHtml(thread) {
-  const messages = thread?.filter(message => message.paragraphs.length).map(message =>
-    `<article><p>From ${escapeHtml(message.sender)} · <time datetime="${escapeHtml(message.occurredAt)}">${escapeHtml(message.sent)}</time></p>${message.paragraphs.map(text => `<p class="entry-detail">${escapeHtml(text)}</p>`).join('')}</article>`).join('');
+  const messages = thread?.filter(message => message.paragraphs.length || message.earlier.length).map(message => `
+    <article><p>From ${escapeHtml(message.sender)} · <time datetime="${escapeHtml(message.occurredAt)}">${escapeHtml(message.sent)}</time></p>
+      ${message.paragraphs.map(text => `<p class="entry-detail">${escapeHtml(text)}</p>`).join('')}
+      ${message.earlier.length ? `<details class="record-details"><summary>Earlier text</summary><p class="entry-detail">${escapeHtml(message.earlier.join('\n\n'))}</p></details>` : ''}
+    </article>`).join('');
   const fallback = thread === undefined ? "Loading the conversation…" : thread === null
     ? "This email couldn't be loaded." : "This email's text isn't in your mailbox.";
   return messages || `<p role="status">${escapeHtml(fallback)}</p>`;

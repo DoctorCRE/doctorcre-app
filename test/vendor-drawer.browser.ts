@@ -148,6 +148,71 @@ const filedBody = "Synthetic vendor email with the requested equipment quote.";
 const filedWhen = "2026-09-30T16:30:00Z";
 const earlierBody = "Synthetic vendor email requesting the equipment quote.";
 
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    test(`a filed vendor email reveals earlier text at ${width}×${height} in ${theme}`, async (t) => {
+      const server = await startFixtureServer();
+      t.after(() => server.stop());
+      const browser = await chromium.launch();
+      t.after(() => browser.close());
+      const page = await browser.newPage({ viewport: { width, height } });
+      const quoted = `Quoted <strong>equipment list</strong>: ${"demo-equipment-".repeat(32)}`;
+      const quoteOnly = "Synthetic follow-up with only quoted text.";
+      await page.addInitScript((value) => {
+        localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme: value }));
+      }, theme);
+      await page.route("**/api/v1/business/**", (route) =>
+        route.fulfill({ json: personVendor(route.request().url(), vendorId) }),
+      );
+      await page.route(`**/api/engine/vendors/${vendorId}/emails/${filedEmail}`, (route) =>
+        route.fulfill({
+          json: {
+            thread: [
+              {
+                activity_id: "00000000-0000-4000-8000-000000000098",
+                happened_at: "2026-09-29T16:30:00Z",
+                body: earlierBody,
+                folded: " \n ",
+              },
+              { activity_id: filedEmail, happened_at: filedWhen, body: filedBody, folded: ` \n${quoted}\n ` },
+              {
+                activity_id: "00000000-0000-4000-8000-000000000100",
+                happened_at: "2026-10-01T16:30:00Z",
+                body: "",
+                folded: quoteOnly,
+              },
+            ],
+          },
+        }),
+      );
+      await page.goto(`${server.url}/vendors?record=${vendorId}&email=${filedEmail}`);
+      const panel = page.locator("#recordPanel");
+      await panel.getByText(filedBody, { exact: true }).waitFor({ timeout: 5000 });
+      assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+
+      const message = panel.getByRole("article").filter({ hasText: filedBody });
+      const toggle = message.getByText("Earlier text", { exact: true });
+      const quote = message.getByText(quoted, { exact: true });
+      assert.equal(await panel.getByText("Earlier text", { exact: true }).count(), 2);
+      assert.equal(await toggle.count(), 1, "the message with quoted text offers a disclosure");
+      assert.equal(await quote.isVisible(), false);
+      if (width === 390) assert.ok(await toggle.evaluate((node) => node.getBoundingClientRect().height >= 44));
+      await toggle.click();
+      assert.equal(await quote.isVisible(), true);
+      assert.equal(await quote.textContent(), quoted);
+      assert.ok(await quote.evaluate((node) => node.scrollWidth <= node.clientWidth));
+      assert.ok(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const quotedOnlyMessage = panel.getByRole("article").filter({ hasText: quoteOnly });
+      await quotedOnlyMessage.getByText("Earlier text", { exact: true }).click();
+      assert.equal(await quotedOnlyMessage.getByText(quoteOnly, { exact: true }).isVisible(), true);
+    });
+  }
+}
+
 for (const scenario of ["recent", "older", "other partner", "missing", "expired session"]) {
   const name =
     scenario === "expired session"
