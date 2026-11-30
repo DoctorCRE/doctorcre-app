@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { mountDateInput } from "./date-input.ts";
 import { refreshWhileVisible } from "./visible-refresh.ts";
 
 // Zod probes dynamic code support when it creates object schemas.
@@ -79,7 +80,8 @@ export function dealPeople(deal: PeopleDeal, parties: readonly Party[]): Person[
       role: roleLabel(party.role),
       href: partyHref(place, party.party_id),
     };
-    const key = `${person.name}|${person.role}`.toLowerCase();
+    const identity = party.party_id ? `id:${party.party_id}` : `name:${person.name.toLowerCase()}`;
+    const key = `${identity}|${party.role}`;
     if (seen.has(key)) continue;
     seen.add(key);
     people.push(person);
@@ -331,6 +333,62 @@ export function mountDealCatchUp(
     dispose() {
       stop();
       lifetime.abort();
+    },
+  };
+}
+
+export function mountDealDate(input: HTMLInputElement, label: string, changed?: (raw: string) => void) {
+  const doc = input.ownerDocument;
+  const host = doc.createElement("fieldset");
+  host.className = "deal-date-input field";
+  host.disabled = input.disabled;
+  let day: string | null | undefined = input.value || null;
+  let syncing = false;
+  let notify = () => {};
+  mountDateInput(host, {
+    label,
+    value: day,
+    required: input.required,
+    onChange(value) {
+      day = value;
+      if (!syncing) notify();
+    },
+  });
+  host.querySelector('[role="group"]')?.classList.add("field-row");
+  for (const chip of host.querySelectorAll("button")) chip.classList.add("secondary");
+  const field = host.querySelector('input[type="text"]');
+  if (!(field instanceof HTMLInputElement)) throw new Error("Date input unavailable");
+  if (changed) notify = () => changed(field.value);
+  field.id = input.id;
+  field.name = input.name;
+  field.disabled = input.disabled;
+  if (input.min) {
+    field.min = input.min;
+    const calendar = host.querySelector('input[type="date"]');
+    if (calendar instanceof HTMLInputElement) calendar.min = input.min;
+  }
+  field.defaultValue = input.defaultValue;
+  field.value = input.value;
+  if (input.dataset.detailFocus) field.dataset.detailFocus = input.dataset.detailFocus;
+  const labels = Array.from(input.labels ?? []);
+  (labels.find((node) => node.contains(input)) ?? input).replaceWith(host);
+  for (const node of labels) node.remove();
+  return {
+    field,
+    get day() {
+      return day;
+    },
+    setValue(raw: string) {
+      syncing = true;
+      try {
+        field.value = raw;
+        field.dispatchEvent(new Event("input"));
+      } finally {
+        syncing = false;
+      }
+    },
+    setDisabled(disabled: boolean) {
+      host.disabled = disabled;
     },
   };
 }

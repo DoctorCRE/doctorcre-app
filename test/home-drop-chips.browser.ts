@@ -310,7 +310,7 @@ async function openDropHome(
   });
 
   await page.goto(`${server.origin}/?mode=live`);
-  await page.getByRole("region", { name: "Reminders", exact: true }).waitFor();
+  await page.getByRole("region", { name: "Your Moves", exact: true }).waitFor();
   await page.waitForFunction(() => !document.querySelector(".home-placeholder"));
   return {
     page,
@@ -322,8 +322,8 @@ async function openDropHome(
 
 test("Drop renders up to five chips from the stubbed read, saves on one tap, and fetches once per category", async (t) => {
   const { page, reasonReads, writes } = await openDropHome(t);
-  const reminders = page.getByRole("region", { name: "Reminders", exact: true });
-  const inbox = page.getByRole("region", { name: "Inbox", exact: true });
+  const reminders = page.getByRole("region", { name: "Your Moves", exact: true });
+  const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
   const dialog = page.getByRole("dialog", { name: "Drop with a reason" });
 
   // Reminders row 1: chips appear (capped at 5), fine-pointer height is 28-32px, one tap saves.
@@ -391,7 +391,7 @@ test("Drop renders up to five chips from the stubbed read, saves on one tap, and
 
 test("When the drop-reasons read fails, Drop shows only the text box with no error text", async (t) => {
   const { page, writes } = await openDropHome(t, { reasonsByCategory: { next_step: "fail" } });
-  const reminders = page.getByRole("region", { name: "Reminders", exact: true });
+  const reminders = page.getByRole("region", { name: "Your Moves", exact: true });
   const row = reminders.locator("[data-inbox-row]").filter({ hasText: "Call the sample landlord" });
   const failedRead = page.waitForResponse((response) => response.url().includes("/api/engine/home/drop-reasons"));
   await row.hover();
@@ -414,8 +414,8 @@ test("Drop leaves next_step_done suggestion rows without a category or chips", a
   const { page, reasonReads, writes } = await openDropHome(t, {
     extraInbox: [filingCard(14, "Confirm the sample site visit finished", "next_step_done")],
   });
-  const reminders = page.getByRole("region", { name: "Reminders", exact: true });
-  const inbox = page.getByRole("region", { name: "Inbox", exact: true });
+  const reminders = page.getByRole("region", { name: "Your Moves", exact: true });
+  const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
   const dialog = page.getByRole("dialog", { name: "Drop with a reason" });
 
   // Prime the next_step cache first so a wrong next_step_done -> next_step mapping would render chips immediately.
@@ -447,8 +447,8 @@ test("Drop reserves the chip row height while reading and keeps no space on an e
     },
     holdCategories: ["next_step", "filing"],
   });
-  const reminders = page.getByRole("region", { name: "Reminders", exact: true });
-  const inbox = page.getByRole("region", { name: "Inbox", exact: true });
+  const reminders = page.getByRole("region", { name: "Your Moves", exact: true });
+  const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
   const dialog = page.getByRole("dialog", { name: "Drop with a reason" });
 
   // While next_step is pending, the chip row height is reserved so the textarea does not jump when chips arrive.

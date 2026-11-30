@@ -105,16 +105,16 @@ const firstLineCharacterCount = (root: Element) => {
 
 async function openHome(
   browser: Awaited<ReturnType<typeof chromium.launch>>,
-  { reminders = 1, hasTouch = false }: { reminders?: number; hasTouch?: boolean } = {},
+  { reminders = 1, hasTouch = false, width = 1024, timezoneId = "America/Chicago", time = "2026-11-25T16:00:00Z" } = {},
 ) {
   const items = Array.from({ length: reminders }, (_, n) => reminderAt(n + 1));
   const context = await browser.newContext({
-    viewport: { width: 1024, height: 768 },
-    timezoneId: "America/Chicago",
+    viewport: { width, height: 768 },
+    timezoneId,
     hasTouch,
   });
   const page = await context.newPage();
-  await page.clock.setFixedTime(new Date("2026-11-25T16:00:00Z"));
+  await page.clock.setFixedTime(new Date(time));
   await page.addInitScript(() =>
     localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ walkthroughSeen: { joe: true } })),
   );
@@ -175,13 +175,13 @@ async function openHome(
     });
   });
   await page.goto(`${server.origin}/?mode=live`);
-  const region = page.getByRole("region", { name: "Reminders", exact: true });
+  const region = page.getByRole("region", { name: "Your Moves", exact: true });
   await region.waitFor();
   await page.waitForFunction(() => !document.querySelector(".home-placeholder"));
   return { page, region };
 }
 
-test("a long Reminders title shows at least 40 characters on its first line at 1024x768 in three columns, and hovering the row does not change its height", {
+test("a long Reminders title shows at least 40 characters on its first line at 1024x768 in the workspace, and hovering the row does not change its height", {
   timeout: 180_000,
 }, async (t: TestContext) => {
   assert.ok(title.length >= 60, "the seeded title is long enough to wrap");
@@ -189,12 +189,13 @@ test("a long Reminders title shows at least 40 characters on its first line at 1
   t.after(() => browser.close());
   const { page, region: reminders } = await openHome(browser);
 
-  const inbox = page.getByRole("region", { name: "Inbox", exact: true });
-  const side = page.getByRole("region", { name: "Today's meetings", exact: true });
+  const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
+  const side = page.getByRole("region", { name: "Today's Schedule", exact: true });
   const left = (await reminders.boundingBox()) ?? assert.fail("Reminders is not drawn");
   const middle = (await inbox.boundingBox()) ?? assert.fail("Inbox is not drawn");
   const right = (await side.boundingBox()) ?? assert.fail("the day column is not drawn");
-  assert.ok(left.x + left.width <= middle.x && middle.x + middle.width <= right.x, "three columns, left to right");
+  assert.ok(middle.x + middle.width <= left.x, "the queue sits beside Your Moves");
+  assert.ok(right.y + right.height <= middle.y, "the overview sits above the queue");
 
   const row = reminders.locator("article.inbox-row").filter({ hasText: title });
   await row.getByRole("button", { name: "Snooze", exact: true }).waitFor();
@@ -317,3 +318,95 @@ test("by touch, Snooze and Drop stay reachable without hovering", { timeout: 180
     );
   }
 });
+
+async function verifyTypedSnooze(t: TestContext, width: number) {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const { page, region } = await openHome(browser, {
+    width,
+    timezoneId: "Asia/Tokyo",
+    time: "2027-03-14T05:59:59Z",
+  });
+  const writes: unknown[] = [];
+  const until = "2027-03-14T13:00:00.000Z";
+  const item = {
+    ...reminder,
+    snoozed_until: until,
+    disposition: "snoozed",
+    section: "snoozed",
+    tile: "waiting",
+    base_version: "1:1:snoozed",
+  };
+  await page.route("**/api/engine/home/inbox?view=dashboard&contract=home-inbox.v6", (route) =>
+    writes.length
+      ? route.fulfill({ json: { ...dashboardWith([]), waiting: { count: 1, items: [item] } } })
+      : route.fallback(),
+  );
+  await page.route("**/mcp", (route) => {
+    const call = route.request().postDataJSON();
+    let payload: unknown;
+    if (call.params.name === "save-engine-home-mark") {
+      writes.push(call.params.arguments);
+      payload = {
+        ok: true,
+        item_id: item.item_id,
+        base_version: item.base_version,
+        previous: { disposition: null, snoozed_until: null },
+      };
+    } else if (call.params.name === "read-home-inbox-v5" && writes.length) {
+      payload = {
+        ok: true,
+        schema_version: "home-inbox.v5",
+        truncated: false,
+        limit: 1000,
+        working_collapsed: true,
+        engine_marks: true,
+        items: [item],
+      };
+    } else return route.fallback();
+    return route.fulfill({
+      json: {
+        jsonrpc: "2.0",
+        id: call.id,
+        result: { content: [{ type: "text", text: JSON.stringify(payload) }] },
+      },
+    });
+  });
+  await region.locator("article").first().hover();
+  await region.getByRole("button", { name: "Snooze", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Snooze cards" });
+  await dialog.getByText("Pick a time", { exact: true }).click({ timeout: 10_000 });
+  const input = dialog.getByRole("textbox", { name: "Type a date" });
+  const save = dialog.getByRole("button", { name: "Snooze until this day" });
+
+  await dialog.getByRole("group", { name: "Quick dates" }).getByRole("button", { name: "Tomorrow" }).click();
+  assert.equal(await dialog.getByRole("status").textContent(), "Sunday, March 14, 2027");
+  await input.fill("fri");
+  assert.equal(await dialog.getByRole("status").textContent(), "Choose or type a specific date.");
+  assert.equal(await save.isDisabled(), true);
+  await input.fill("mar 14");
+  assert.equal(await dialog.getByRole("status").textContent(), "Sunday, March 14, 2027");
+  assert.equal(writes.length, 0);
+
+  await save.click();
+  await page
+    .getByRole("button", { name: "Undo", exact: true })
+    .waitFor({ timeout: 10_000 })
+    .catch(async () => {
+      assert.fail(
+        `Snooze did not complete. Writes: ${writes.length}. ${await page.getByRole("alert").allTextContents()}`,
+      );
+    });
+  assert.equal(writes.length, 1);
+  const [write] = writes;
+  assert.ok(write && typeof write === "object" && "until" in write && "action" in write && "item_id" in write);
+  assert.equal(write.until, until);
+  assert.equal(write.action, "snooze");
+  assert.equal(write.item_id, reminder.item_id);
+}
+
+for (const width of [390, 1440]) {
+  test(`Home previews a typed Snooze day and saves its 8 AM return at ${width}px`, { timeout: 90_000 }, (t) =>
+    verifyTypedSnooze(t, width),
+  );
+}

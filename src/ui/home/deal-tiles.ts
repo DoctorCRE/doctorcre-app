@@ -8,7 +8,7 @@ const addDays = (day: string, days: number) => new Date(Date.parse(day) + days *
 
 export type CriticalDate = Readonly<{ id: string; dealId: string; dealName: string; kind: string; day: string }>;
 
-/** Open dates from the Calendar's critical-dates read; anything malformed refuses the whole read. */
+/** Confirmed dates from Calendar, including legacy rows that omit status. */
 export function parseCriticalDates(answer: unknown): CriticalDate[] {
   if (
     !record(answer) ||
@@ -27,7 +27,7 @@ export function parseCriticalDates(answer: unknown): CriticalDate[] {
       typeof row.done !== "boolean"
     )
       throw Error("Coming up unavailable");
-    return row.done
+    return row.done || (row.status !== undefined && row.status !== "confirmed")
       ? []
       : [{ id: row.id, dealId: row.deal_id, dealName: row.deal_name, kind: row.kind, day: row.due_on }];
   });
@@ -38,7 +38,7 @@ export function comingUp(dates: readonly CriticalDate[], today: string): Critica
   const last = addDays(today, 14);
   return dates
     .filter(({ day }) => day >= today && day <= last)
-    .sort((a, b) => a.day.localeCompare(b.day) || a.dealName.localeCompare(b.dealName));
+    .sort((a, b) => a.day.localeCompare(b.day) || a.kind.localeCompare(b.kind) || a.dealName.localeCompare(b.dealName));
 }
 
 /** The Monday that starts the review week holding `today`. */
@@ -46,8 +46,8 @@ export function reviewWeek(today: string) {
   return addDays(today, -((new Date(Date.parse(today)).getUTCDay() + 6) % 7));
 }
 
-type ReviewGroup = "open" | "parked" | "national" | "prospects" | "closed" | "dropped";
-const reviewGroup = (item: Record<string, unknown>): ReviewGroup =>
+type ReviewGroup = "parked" | "national" | "prospects" | "closed" | "dropped";
+const reviewGroup = (item: Record<string, unknown>): ReviewGroup | null =>
   "party_id" in item
     ? item.state === "open"
       ? "prospects"
@@ -58,16 +58,21 @@ const reviewGroup = (item: Record<string, unknown>): ReviewGroup =>
         ? "national"
         : item.operating_state === "parked"
           ? "parked"
-          : "open";
+          : null;
 
 /** The Monday review's items by what the Deals heading calls them, and how many carry this week's mark. */
 export function reviewCounts(answer: unknown) {
   if (!record(answer) || !Array.isArray(answer.items) || !answer.items.every(record))
     throw Error("Monday review unavailable");
-  const counts: Record<ReviewGroup, number> = { open: 0, parked: 0, national: 0, prospects: 0, closed: 0, dropped: 0 };
-  for (const item of answer.items) counts[reviewGroup(item)]++;
+  const counts: Record<ReviewGroup, number> = { parked: 0, national: 0, prospects: 0, closed: 0, dropped: 0 };
+  for (const item of answer.items) {
+    const group = reviewGroup(item);
+    if (group) counts[group]++;
+  }
+  const count = record(answer.open_deals) ? answer.open_deals.count : null;
   return {
     ...counts,
+    open: typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null,
     reviewed: answer.items.filter((item) => record(item.reviewed)).length,
     total: answer.items.length,
   };
@@ -93,7 +98,7 @@ export function dealsAtAGlance(board: unknown, rules: BoardRules) {
   return {
     phases: columns.map(({ slug, label, deals }) => ({ slug, label, count: deals.length })),
     attention: open.flatMap((deal) => {
-      const reason = rules.attentionReason(deal);
+      const reason = rules.attentionReason(deal) ?? (rules.missingNextStep(deal) ? "No next step set." : null);
       return reason ? [{ id: deal.id, name: rules.dealName(deal.name), reason }] : [];
     }),
     missingNextStep: open.filter(rules.missingNextStep).length,

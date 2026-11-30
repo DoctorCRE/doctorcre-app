@@ -75,9 +75,9 @@ body{margin:0;min-height:100vh;background:var(--ground);color:var(--fg);font-fam
 /* Reminders titles use the full row width. Snooze and Drop overlay the right end without moving the title. */
 @media (hover: hover) {
   .home-slice[aria-label="Inbox"] .inbox-row:not(:hover, :focus-within) > .inbox-actions { opacity: 0; }
-  .home-slice[aria-label="Reminders"] .inbox-row { position: relative; }
-  .home-slice[aria-label="Reminders"] .inbox-row:focus-within { background: var(--surface-2); }
-  .home-slice[aria-label="Reminders"] .inbox-row > .inbox-actions {
+  .home-slice:is([aria-label="Reminders"], [aria-label="Your Moves"]) .inbox-row { position: relative; }
+  .home-slice:is([aria-label="Reminders"], [aria-label="Your Moves"]) .inbox-row:focus-within { background: var(--surface-2); }
+  .home-slice:is([aria-label="Reminders"], [aria-label="Your Moves"]) .inbox-row > .inbox-actions {
     position: absolute;
     inset-block: 0;
     inset-inline-end: 0;
@@ -87,14 +87,14 @@ body{margin:0;min-height:100vh;background:var(--ground);color:var(--fg);font-fam
     background: var(--surface-2);
     box-shadow: calc(-1 * var(--space-3)) 0 var(--space-2) calc(-1 * var(--space-1)) var(--surface-2);
   }
-  .home-slice[aria-label="Reminders"] .inbox-row:not(:hover, :focus-within) > .inbox-actions { opacity: 0; pointer-events: none; }
+  .home-slice:is([aria-label="Reminders"], [aria-label="Your Moves"]) .inbox-row:not(:hover, :focus-within) > .inbox-actions { opacity: 0; pointer-events: none; }
 }
 /* By touch, Snooze and Drop sit under the row's text. */
 @media (max-width: 999px), (hover: none) {
   .home-slice .inbox-row > .inbox-copy h3 a { min-height: var(--touch); }
 }
 @media (hover: none) {
-  .home-slice:is([aria-label="Reminders"], [aria-label="Inbox"]) .inbox-row > .inbox-actions { flex-basis: 100%; padding-left: calc(var(--touch) - var(--space-4) + var(--space-3)); }
+  .home-slice:is([aria-label="Reminders"], [aria-label="Your Moves"], [aria-label="Inbox"], [aria-label="Action Queue"]) .inbox-row > .inbox-actions { flex-basis: 100%; padding-left: calc(var(--touch) - var(--space-4) + var(--space-3)); }
 }
 .home-late { color: var(--status-danger-ink); }
 .home-tile-status { color: var(--fg-muted); font-size: 12px; }
@@ -138,6 +138,7 @@ body{margin:0;min-height:100vh;background:var(--ground);color:var(--fg);font-fam
   .home-sections .home-inline-review { position: fixed; inset: 0 0 var(--layout-bottom) var(--layout-rail); z-index: 1150; overflow-y: auto; overscroll-behavior: contain; padding: calc(var(--space-4) + env(safe-area-inset-top)) var(--space-4) var(--space-4); border-top: 0; background: var(--surface-1); }
 }
 .home-inline-review{flex-basis:100%;min-width:0;padding:18px;border-top:1px solid var(--hairline);overflow-wrap:anywhere}.home-inline-review header{display:flex;justify-content:space-between;align-items:center;gap:12px}.home-inline-review h4{margin:0;min-width:0;font-size:16px}.home-inline-review header h4{flex:1}.home-inline-review header>button{flex:none;white-space:nowrap}.home-review-position{color:var(--fg-muted);font-size:12px;white-space:nowrap}.home-inline-review fieldset{border:0;padding:0;min-width:0}.home-inline-review legend{padding:14px 0;font-weight:600}.home-inline-review label{display:grid;gap:6px;margin:12px 0;font-size:13px}.home-inline-review input,.home-inline-review textarea,.home-inline-review select{box-sizing:border-box;width:100%;height:auto;min-height:var(--touch);padding:var(--space-1) 10px;color:var(--fg);background:var(--surface-1);border:1px solid var(--hairline);border-radius:6px;font:inherit}.home-inline-review textarea{padding-block:10px;resize:vertical}.home-inline-review .inbox-actions{margin:14px 0;width:auto}.home-inline-review p,.home-inline-review blockquote{font-size:13px;line-height:1.6;white-space:pre-wrap}.home-inline-review blockquote{margin:12px 0;padding-left:14px;border-left:2px solid var(--hairline)}.home-inline-review button{min-height:var(--touch)}.home-inline-review :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.home-inline-review .home-source-jump { display: inline-flex; align-items: center; min-height: var(--touch); }
 .home-inline-review .home-suggestion-instruction { field-sizing: content; resize: none; }
 .home-watch-slot{min-height:var(--touch)}
 .home-email-thread{margin-block:16px}
@@ -180,3 +181,44 @@ body{margin:0;min-height:100vh;background:var(--ground);color:var(--fg);font-fam
 .inbox-snooze.drop-reason .drop-chip:hover { background: var(--surface-3); border-color: var(--hairline-strong); }
 .drop-reason-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
 .inbox-snooze.drop-reason .drop-reason-actions button { margin: 0; min-height: var(--touch); padding: 0 var(--space-3); font-size: var(--font-size-1); }
+
+.home-cover-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block-end: var(--space-2);
+}
+.home-cover-toolbar h2 { margin: 0; font-size: var(--font-size-3); }
+.home-cover-notice { margin-block-end: var(--space-2); }
+.home-cover-notice p { margin-block: var(--space-2); }
+.home-covered-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  margin-block-start: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.home-covered > a { align-self: start; margin-block-end: var(--space-2); }
+.inbox-shell .home-slice > header > .home-cover-entry {
+  margin-inline-start: auto;
+  white-space: normal;
+  border: 1px solid var(--hairline);
+  color: inherit;
+}
+
+.home-partner-ask fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.home-partner-ask label { display: grid; gap: var(--space-1); margin-block: var(--space-2); }
+.home-partner-ask :is(textarea, input) {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--touch);
+  padding: var(--space-2);
+  font: inherit;
+  color: var(--fg);
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+}

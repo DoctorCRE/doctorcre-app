@@ -1,4 +1,6 @@
 import { mountDealRoomForm } from './ui-deal-room-forms.generated.js';
+import { mountDealDate } from './ui-deal-overview-side.generated.js';
+import { bindNoteBullets } from './ui-note-bullets.generated.js';
 import { nameMatchDetails } from './ui-name-match.generated.js';
 import { mountDealRoomBoard } from './ui-board.generated.js';
 import { mountDealRoomAgenda } from './ui-agenda.generated.js';
@@ -1089,13 +1091,21 @@ function openForm({ context='Deal Room', title, submit='Save', form, national, o
       : form;
     formView = null;
   } else formView = mountDealRoomForm($('#dialogBody'), form, national);
+  if (form?.kind === 'park') bindNoteBullets($('#parkingNote'));
   $('#formError').hidden = true;
   let draft = null;
+  const stepDate = form?.kind === 'next-step' ? mountDealDate($('#stepDate'), 'When?', raw => {
+    if (draft) draft.values.next_date = raw;
+  }) : null;
   if (draftKey) {
     state.formDrafts ||= new Map();
     draft = state.formDrafts.get(draftKey) || { values: {}, reviewed };
     state.formDrafts.set(draftKey, draft);
     for (const control of $$('#dialogBody [name]')) {
+      if (control === stepDate?.field) {
+        if (!form.pending && Object.hasOwn(draft.values, control.name)) stepDate.setValue(draft.values[control.name]);
+        continue;
+      }
       if (Object.hasOwn(draft.values, control.name)) control.value = draft.values[control.name];
       control.addEventListener('input', () => { draft.values[control.name] = control.value; });
     }
@@ -1135,11 +1145,16 @@ function openForm({ context='Deal Room', title, submit='Save', form, national, o
     event.preventDefault();
     if (draft?.conflict) { renderReview(); return; }
     if (draft) draft.values = Object.fromEntries(new FormData(event.currentTarget).entries());
+    const data = new FormData(event.currentTarget, event.submitter);
+    if (stepDate && data.has('next_date')) {
+      if (stepDate.day === undefined) { stepDate.field.reportValidity(); return; }
+      data.set('next_date', stepDate.day ?? '');
+    }
     const button = $('#dialogSubmit');
     button.disabled = true;
     $('#formError').hidden = true;
     try {
-      if (await onSubmit(new FormData(event.currentTarget, event.submitter)) !== false) {
+      if (await onSubmit(data) !== false) {
         if (draftKey) state.formDrafts.delete(draftKey);
         dialog.close();
       }
@@ -1150,6 +1165,10 @@ function openForm({ context='Deal Room', title, submit='Save', form, national, o
       $('#formError').hidden = false;
       if (draft && error.replacementConflict) { draft.conflict = error.replacementConflict; renderReview(); }
       renderPending();
+      if (stepDate) {
+        stepDate.setValue(stepDate.field.value);
+        stepDate.setDisabled(stepDate.field.disabled);
+      }
     } finally { button.disabled = false; }
   };
   // One dialog element serves every form, so a form raised FROM a form — the

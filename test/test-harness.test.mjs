@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { startFixture } from '../scripts/fixture-http.mjs';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { componentDocument, chromium, pausedClock, settles, webkitSkipReason } from './browser-harness.mjs';
@@ -49,6 +50,156 @@ test('the after-hook closes successful browsers even when a cached launch reject
     });
   `;
   await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', script], { timeout: 30_000 });
+});
+
+test('a stalled lease close fails and the pool can launch another browser', async t => {
+  const lease = await chromium.launch();
+  const context = await lease.newContext();
+  const underlying = context.browser();
+  const closeContext = context.close.bind(context);
+  let release;
+  const stalled = new Promise(resolve => { release = resolve; });
+  context.close = async () => { await stalled; await closeContext(); };
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const closing = lease.close();
+    t.mock.timers.tick(30_000);
+    t.mock.timers.reset();
+    await assert.rejects(Promise.race([
+      closing,
+      delay(5_000, undefined, { ref: false }).then(() => { throw Error('lease close remained pending'); }),
+    ]), /Playwright context close timed out/);
+    assert.equal(underlying.isConnected(), false);
+    const nextLease = await chromium.launch();
+    await nextLease.newContext();
+    await nextLease.close();
+  } finally {
+    release();
+    await lease.close().catch(() => {});
+  }
+});
+
+test('the file after-hook fails the worker when browser shutdown stalls', async () => {
+  const harness = new URL('./browser-harness.mjs', import.meta.url).href;
+  const script = `
+    import { mock, test } from 'node:test';
+    import { chromium } from ${JSON.stringify(harness)};
+    test('browser is live', async () => {
+      const lease = await chromium.launch();
+      const browser = (await lease.newContext()).browser();
+      const close = browser.close.bind(browser);
+      await lease.close();
+      mock.timers.enable({ apis: ['setTimeout'] });
+      browser.close = () => new Promise(resolve => {
+        setImmediate(() => {
+          mock.timers.tick(60_000);
+          mock.timers.reset();
+          setImmediate(() => resolve(close()));
+        });
+      });
+    });
+  `;
+  await assert.rejects(
+    promisify(execFile)(process.execPath, ['--test-timeout=180000', '--input-type=module', '--eval', script], { timeout: 15_000 }),
+    error => error.code === 1 && /Playwright browser close timed out/.test(error.stderr),
+  );
+});
+
+test('routed page close waits for an active fixture response', async t => {
+  const server = await startFixture({ routes: new Map([['/fixture', { body: 'fixture' }]]) });
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  try {
+    const routed = await browser.newRoutedPage();
+    const context = routed.page.context();
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    let started;
+    const routeStarted = new Promise(resolve => { started = resolve; });
+    let routeResult;
+    const routeDone = new Promise(resolve => { routeResult = resolve; });
+    await routed.page.route('**/fixture', async route => {
+      try {
+        const response = await route.fetch();
+        started();
+        await gate;
+        await route.fulfill({ response, body: await response.body() });
+        routeResult(null);
+      } catch (error) { routeResult(error); }
+    });
+    const navigation = routed.page.goto(`${server.origin}/fixture`).catch(() => {});
+    await Promise.race([routeStarted, routeDone.then(error => { if (error) throw error; })]);
+    const closeContext = context.close.bind(context);
+    let closingContext = false;
+    context.close = async () => {
+      closingContext = true;
+      try { await closeContext(); } finally { release(); }
+    };
+    const closing = routed.close();
+    queueMicrotask(() => { if (!closingContext) release(); });
+    await closing;
+    assert.equal(await routeDone, null);
+    await navigation;
+  } finally {
+    await browser.close();
+  }
+});
+
+for (const stall of ['route handler', 'context close']) {
+  test(`routed page close retires the browser when the ${stall} stalls`, async t => {
+    const lease = await chromium.launch();
+    const { page, close } = await lease.newRoutedPage();
+    const context = page.context();
+    const underlying = context.browser();
+    const { promise: stalled, resolve: release } = Promise.withResolvers();
+    try {
+      if (stall === 'route handler') {
+        const started = Promise.withResolvers();
+        await page.route('http://127.0.0.1:9/stalled', async route => {
+          started.resolve();
+          await stalled;
+          await route.fulfill({ body: 'fixture' }).catch(() => {});
+        });
+        void page.goto('http://127.0.0.1:9/stalled').catch(() => {});
+        await started.promise;
+      } else {
+        const closeContext = context.close.bind(context);
+        context.close = async () => { await stalled; await closeContext(); };
+      }
+
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const closing = close();
+      t.mock.timers.tick(10_000);
+      t.mock.timers.reset();
+      release();
+
+      await assert.rejects(closing, /Playwright routed page close timed out/);
+      assert.equal(underlying.isConnected(), false);
+    } finally {
+      release();
+      await lease.close();
+    }
+  });
+}
+
+test('a context-close error fails the routed page test hook', async () => {
+  const harness = new URL('./browser-harness.mjs', import.meta.url).href;
+  const script = `
+    import { test } from 'node:test';
+    import { chromium } from ${JSON.stringify(harness)};
+    test('injected close failure', async t => {
+      const browser = await chromium.launch();
+      const routed = await browser.newRoutedPage();
+      const context = routed.page.context();
+      const close = context.close.bind(context);
+      context.close = async () => { await close(); throw new Error('injected context-close failure'); };
+      t.after(() => routed.close());
+    });
+  `;
+  await assert.rejects(
+    promisify(execFile)(process.execPath, ['--experimental-strip-types', '--input-type=module', '--eval', script], { timeout: 30_000 }),
+    error => error.code !== 0 && /injected context-close failure/.test(error.stdout),
+  );
 });
 
 test('a page loaded after pausedClock runs no timer until the test moves the clock', async () => {

@@ -28,6 +28,7 @@ import {
 } from "./doc-link";
 import { ApprovalDetails, type ApprovalScope, approvalScope } from "./doc-link-settings";
 import { DocModelPicker, SecondOpinionPicker, secondOpinionProviders } from "./doc-model-picker";
+import { DocVisuals, docVisuals } from "./doc-visuals";
 import { isTextEntry, submitOnEnter } from "./keyboard-input";
 import { vendorOutreachSession } from "./vendor-relationship.ts";
 import { refreshWhileVisible } from "./visible-refresh";
@@ -286,6 +287,7 @@ const answer = z.object({
     proposal.nullable(),
     z.object({ kind: z.enum(["new_email", "new_email_revision"]) }).transform(() => null),
   ]),
+  visuals: docVisuals,
 });
 const confirmation = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("save_plan"), lines: z.array(savedPlanLine).min(1).max(40) }),
@@ -3626,13 +3628,20 @@ function DocChat() {
           !chatId && (initialInvoice || initialEmail)
             ? new URLSearchParams(location.hash.slice(1)).get("question")
             : null;
+        const homeEntry = !chatId && !initialContext ? new URLSearchParams(location.hash.slice(1)).get("home") : null;
+        const homeQuestion =
+          homeEntry === "catch-up" ? "Catch me up." : homeEntry === "next-step" ? "Help me add a next step." : "";
         const question =
           initialEmail && savedQuestion
             ? savedQuestion
             : (prefill ??
               (savedQuestion ||
-                (!chatId ? (initialDealFollowUp ? "What needs attention on this deal?" : tourQuestion) : "")));
-        if (prefill) {
+                (!chatId
+                  ? initialDealFollowUp
+                    ? "What needs attention on this deal?"
+                    : tourQuestion || homeQuestion
+                  : "")));
+        if (prefill || homeQuestion) {
           if (question !== savedQuestion) draft.write(question);
           history.replaceState(history.state, "", location.pathname + location.search);
         }
@@ -4297,6 +4306,9 @@ function DocChat() {
                     {turn.answer ? (
                       <>
                         <DocReply text={turn.answer.text} />
+                        {turn.state === "answered" && turn.answer.kind === "answer" && (
+                          <DocVisuals blocks={turn.answer.visuals} />
+                        )}
                         <Sources
                           sources={turn.answer.sources}
                           matches={turn.answer.kind === "clarification"}

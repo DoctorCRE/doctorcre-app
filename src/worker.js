@@ -280,7 +280,9 @@ ${await response.text()}`;
     && (clientsVendorsFromEngine || partnerSignIn) && await switchedOn(env, 'vendor-territory-tiles');
   const workPage = (path === '/pipeline.html' && pathname === '/deals')
     || (path === '/business.html' && pathname === '/clients');
-  if (!workPage && !partnerSignIn && !homeToday && !dealsFromEngine && !dealSavesFromEngine && !clientsVendorsFromEngine && !tourPlanner) return asset;
+  const directorySelection = (pathname === '/leads' || pathname === '/vendors')
+    && await directorySelectionOn(env, pathname.slice(1));
+  if (!directorySelection && !workPage && !partnerSignIn && !homeToday && !dealsFromEngine && !dealSavesFromEngine && !clientsVendorsFromEngine && !tourPlanner) return asset;
   const date = dealSavesFromEngine && ['/pipeline.html', '/lease-anniversaries.html', '/workspace.html', '/inbox.html'].includes(path)
     ? await env.ENGINE_ROUTING.get('deal-cutover-date', { cacheTtl: 30 }).catch(() => null)
     : null;
@@ -292,6 +294,7 @@ ${await response.text()}`;
         node.setAttribute('data-updates-from-engine', '');
         node.setAttribute('data-partner-sign-in', 'engine');
       }
+      if (directorySelection) node.setAttribute('data-directory-selection', '');
       if (clientsVendorsFromEngine) node.setAttribute('data-clients-vendors-from-engine', '');
       if (vendorTerritoryTiles) node.setAttribute('data-vendor-territory-tiles', '');
       if (tourPlanner) node.setAttribute('data-deal-tours-from-engine', '');
@@ -339,6 +342,7 @@ const HOME_WRITES = new Map([
   ['edit-engine-home-draft', ['reply-drafts', 'edit']],
   ['dismiss-engine-home-draft', ['reply-drafts', 'dismissal']],
   ['submit-engine-home-draft', ['reply-drafts', 'submission']],
+  ['retry-engine-home-draft', ['reply-drafts', 'retry']],
 ]);
 const homeDetail = (path, query = {}) => ({ key: HOME, path: '/api/engine/' + path, segment: 'id', engineOnly: true,
   args: { id: value => isUuid(value), ...query }, accepts: ({ id }) => isUuid(id) });
@@ -451,6 +455,11 @@ function routeToEngine(env, key, usedOnDeals = false) {
   if (key === HOME) return homeOnEngine(env);
   if (engineSignIn(env) && (usedOnDeals || ENGINE_SIGN_IN_KEYS.has(key))) return true;
   return switchedOn(env, key);
+}
+
+async function directorySelectionOn(env, directory) {
+  if (directory === 'vendors') return routeToEngine(env, CLIENTS_VENDORS);
+  return await routeToEngine(env, LEADS) && await routeToEngine(env, NEXT_DEAL_SAVES);
 }
 
 const FALLBACK_DEADLINE_MS = 2_000;
@@ -1267,12 +1276,15 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
     const documentRecord = /^\/api\/engine\/(deals|leads)\/[^/]+\/documents$/.exec(pathname)?.[1];
     const leadUpload = fileUpload && url.searchParams.get('record') === 'lead';
     const documentWriteMethod = fileUpload ? 'PUT' : documentRecord ? 'POST' : null;
-    const allowed = documentWriteMethod ? [documentWriteMethod] : ['GET', 'HEAD', 'POST'];
+    const selection = /^\/api\/engine\/(leads|vendors)\/selection$/.exec(pathname);
+    const writeMethod = selection ? 'POST' : documentWriteMethod;
+    const allowed = writeMethod ? [writeMethod] : ['GET', 'HEAD', 'POST'];
     if (!allowed.includes(request.method)) {
       const response = json({ error: 'method_not_allowed' }, 405);
       response.headers.set('allow', allowed.join(', '));
       return response;
     }
+    if (selection && !await directorySelectionOn(env, selection[1])) return json({ error: 'not_found' }, 404);
     const meetingAnswer = request.method === 'POST' &&
       (/^\/api\/engine\/calendar\/reviews\/[a-f0-9]{16}\/dismissal$/.test(pathname)
       || (pathname === '/api/engine/activities' && (await request.clone().json().catch(() => null))?.calendar_review_key !== undefined));
@@ -1283,6 +1295,11 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
       const command = await request.clone().json().catch(() => null);
       if (!isUuid(command?.idempotency_key) || !Number.isSafeInteger(command?.base_version) || command.base_version < 0)
         return json({ error: 'invalid_arguments' }, 400);
+    }
+    if (request.method === 'POST' && /^\/api\/engine\/next-steps\/[^/]+\/changes$/.test(pathname)) {
+      const command = await request.clone().json().catch(() => null);
+      if (command?.require_open === true && (!await routeToEngine(env, DEALS) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
+        return json({ error: 'reload_deals' }, 409);
     }
     const documentBoard = leadUpload || documentRecord === 'leads' ? LEADS : DEALS;
     if (documentWriteMethod && (!await routeToEngine(env, documentBoard) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
@@ -1349,11 +1366,12 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
 
   if (engineSignIn(env) && pathname.startsWith('/auth/')) {
     const session = pathname === '/auth/session';
+    const documentRequest = request.method === 'GET' && !session && pathname !== '/auth/sessions';
     const referer = session && URL.parse(request.headers.get('referer') ?? '');
     // Older cached day pages must stop before seeing a new identity or issuing a CARR read.
     const retiredDay = referer?.origin === url.origin && referer.pathname === '/tours/day.html';
     const response = retiredDay ? json({ error: 'tour_day_moved' }, 503)
-      : await authResponse(request, env, request.method === 'GET' && !session);
+      : await authResponse(request, env, documentRequest);
     if (session) response.headers.set('x-doctorcre-partner-sign-in', 'engine');
     return response;
   }

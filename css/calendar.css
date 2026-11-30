@@ -13,7 +13,7 @@
  * ringed dot for this week, a dot for this month and a hollow ring for later.
  *
  * On a wide screen the month fills the screen below one toolbar row: the
- * period, counts and controls on one line (the top bar already names the page).
+ * period, counts and controls share a line when they fit.
  * Only the weeks holding a day of the month show and share the height left, and
  * a day shows as many chips as fit (counted in js/calendar.js); "+N more" sits
  * beside the day's number. A week fills the same height and each day scrolls
@@ -51,7 +51,7 @@
 @media (hover: hover) { :is(.cal-icon, .cal-today, .cal-segments button):hover { background: var(--surface-3); color: var(--fg); } }
 :is(.cal-icon, .cal-today, .cal-segments button):active { background: var(--hairline); }
 :is(.cal-icon, .cal-today, .cal-segments button):focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
-.cal-count { min-width: 0; margin: 0; overflow: hidden; color: var(--fg-muted); font-size: var(--font-size-1); text-overflow: ellipsis; white-space: nowrap; }
+.cal-count { margin: 0; color: var(--fg-muted); font-size: var(--font-size-1); }
 .cal-count:empty { display: none; }
 .cal-notices:empty { display: none; }
 .cal-notices { display: grid; gap: var(--space-2); margin-bottom: var(--gap); }
@@ -120,7 +120,7 @@
 .cal-pulse[data-pulse="still"] { border: 1.5px solid var(--fg-quiet); background: transparent; }
 
 /* ------------------------------------------------------------- day sheet */
-.cal-day-sheet[open] { position: fixed; z-index: 85; inset: var(--tabbar-height) 0 0 auto; display: flex; flex-direction: column; width: min(400px, 100vw); max-width: none; height: auto; max-height: none; margin: 0; overflow: hidden; overflow-wrap: anywhere; border-width: 0 0 0 var(--hairline-width); border-radius: 0; }
+.cal-day-sheet[open] { position: fixed; z-index: 85; inset: var(--mobile-topbar-height, var(--topbar-height, var(--tabbar-height))) 0 var(--layout-bottom, 0px) auto; display: flex; flex-direction: column; width: min(400px, 100vw); max-width: none; height: auto; max-height: none; margin: 0; overflow: hidden; overflow-wrap: anywhere; border-width: 0 0 0 var(--hairline-width); border-radius: 0; }
 /* Beside the grid the sheet is not modal, so it stacks over the tab bar (80) by z-index and the page gives up its width so no day sits under it. */
 @media (width > 640px) { .app-layout-main:has(> .shell > .cal-day-sheet[open]) { padding-inline-end: min(400px, 100vw); } }
 .cal-day-sheet::backdrop { background: color-mix(in srgb, var(--scrim) 40%, transparent); }
@@ -168,7 +168,6 @@
 }
 /* The month and the week fill the screen: each box from the page column down to the grid takes the height left, and the weeks share it. Coming up repeats days the grid already shows. */
 @media (width > 640px) {
-  .cal-toolbar { flex-wrap: nowrap; }
   .app-layout-center:has(.cal-grid:is([data-view="month"], [data-view="week"])) { display: flex; flex-direction: column; height: calc(100dvh - var(--layout-bottom)); }
   .app-layout-center:has(.cal-grid:is([data-view="month"], [data-view="week"])) > .app-layout-main { padding-block-end: var(--space-3); }
   .app-layout-center:has(.cal-grid:is([data-view="month"], [data-view="week"])) > .app-layout-main,
@@ -232,11 +231,11 @@
 .shell:has(> .cal-board > .cal-grid[data-view="day"]) > .cal-extras { display: none; }
 .cal-grid[data-view="day"] { display: flex; flex: 1 1 0; flex-direction: column; min-height: 240px; }
 .cal-grid[data-view="day"] .cal-week { display: flex; flex: 1 1 0; min-height: 0; }
-.cal-grid[data-view="day"] .cal-day { --cal-hour: 48px; display: flex; flex: 1 1 0; flex-direction: column; align-items: stretch; gap: 0; min-height: 0; padding: 0; overflow: hidden; border: 0; }
+.cal-grid[data-view="day"] .cal-day { --cal-hour: calc(48px * 30 / var(--cal-slot, 30)); display: flex; flex: 1 1 0; flex-direction: column; align-items: stretch; gap: 0; min-height: 0; padding: 0; overflow: hidden; border: 0; }
 @media (hover: hover) { .cal-grid[data-view="day"] .cal-day:hover { background: transparent; } }
-/* Where every button is a 44px tap target, a taller hour keeps a 30-minute meeting 44px inside its 1px gaps. */
+/* Scale the hour so the shortest block holds a 44px target inside its 1px gaps. */
 @media (max-width: 760px), (hover: none) and (pointer: coarse) and (max-width: 1023px) {
-  .cal-grid[data-view="day"] .cal-day { --cal-hour: 92px; }
+  .cal-grid[data-view="day"] .cal-day { --cal-hour: calc(92px * 30 / var(--cal-slot, 30)); }
 }
 .cal-grid[data-view="day"] .cal-day-open { flex: none; flex-direction: row; align-self: start; margin: var(--space-1) 6px; }
 .cal-grid[data-view="day"] .cal-day-weekday { display: inline; }
@@ -257,3 +256,55 @@
 @media (max-width: 640px) {
   .cal-grid[data-view="day"] .cal-day > .cal-chips { padding-inline-start: 6px; }
 }
+
+.cal-chip[draggable="true"] { cursor: grab; }
+.cal-chip[draggable="true"]:active { cursor: grabbing; }
+.cal-day[data-drop-step] { box-shadow: inset 0 0 0 var(--focus-width) var(--focus-ring); }
+.cal-day-entry .cal-move-step { margin-top: var(--space-2); }
+.cal-step-actions:not(:has(> :not([hidden], :empty))) { display: none; }
+.cal-step-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
+#calStepStatus { flex-basis: 100%; margin: 0; }
+#calStepStatus:empty, .cal-step-editor p:empty { display: none; }
+.cal-step-editor { width: min(460px, calc(100vw - 24px)); }
+.cal-step-editor h2 { margin: 0; font-size: var(--font-size-3); }
+.cal-step-form, .cal-step-form fieldset { display: grid; justify-items: start; gap: var(--space-3); }
+.cal-step-form { padding: var(--space-4); }
+.cal-step-form fieldset { width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; }
+.cal-step-form label { display: grid; width: 100%; gap: var(--space-1); }
+.cal-step-form :is(input, select, textarea) { min-width: 0; min-height: var(--touch); padding: var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; }
+.cal-step-form p { margin: 0; }
+#calStepMatches:not(:empty) { display: grid; gap: var(--space-2); }
+#calStepMatches button { display: grid; text-align: start; }
+#calStepMatches small { color: var(--fg-muted); }
+.cal-step-cancel { padding: 0 var(--space-4) var(--space-4); }
+
+/* --------------------------------------------------------------------- list */
+#calGrid[hidden], .cal-icon[hidden], .cal-notices[hidden] { display: none; }
+.cal-list-layout:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--space-3); }
+.cal-list-layout:has(> dialog[open]:not(:modal)) { grid-template-columns: minmax(0, 1fr) auto; }
+#calListPane { min-width: 0; }
+.cal-list-filters, .cal-list-footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.cal-list-filters { margin-block-end: var(--space-2); }
+.cal-list-filters .cal-segments { border: var(--hairline-width) solid var(--hairline); border-radius: var(--radius-2); }
+.cal-list-filters .cal-segments button { width: auto; padding-inline: var(--space-3); }
+.cal-list { max-block-size: min(65dvh, calc(100dvh - 13rem)); overflow: auto; overscroll-behavior: contain; }
+.cal-list h3 { margin: var(--space-3) 0 var(--space-1); font-size: var(--font-size-2); }
+.cal-list section:first-child h3 { margin-block-start: var(--space-1); }
+.cal-list ul { margin: 0; padding: 0; list-style: none; }
+.cal-list li { border-block-end: var(--hairline-width) solid var(--hairline); }
+.cal-list-row { box-sizing: border-box; display: grid; gap: var(--space-1); inline-size: 100%; min-block-size: var(--touch); padding: var(--space-2) var(--space-3); border: 0; background: var(--surface-1); color: var(--fg); text-align: start; text-decoration: none; font: inherit; overflow-wrap: anywhere; }
+.cal-list-row span { color: var(--fg-muted); font-size: var(--font-size-1); }
+:is(button, a).cal-list-row { cursor: pointer; }
+:is(button, a).cal-list-row:hover { background: var(--surface-2); }
+.cal-list-row:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
+.cal-list-footer { margin-block-start: var(--space-2); }
+#calListStatus { margin: 0; color: var(--fg-muted); }
+#calListStatus:empty { display: none; }
+#calListMore[hidden], #calReopenRecord[hidden] { display: none; }
+#calListMore[aria-disabled="true"] { opacity: 0.6; }
+#calListRecord { min-width: 0; background: var(--surface-1); color: var(--fg); border: var(--hairline-width) solid var(--hairline); }
+#calListRecord:not(:modal) { inline-size: clamp(18rem, 28vw, 26rem); max-block-size: 70dvh; }
+#calListRecord > header { border-block-end: var(--hairline-width) solid var(--hairline); }
+#calListRecord h1 { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+#calListRecord .shared-record-panel-body { display: grid; gap: var(--space-3); overflow-wrap: anywhere; }
+#calListRecord .shared-record-panel-body > * { margin: 0; }

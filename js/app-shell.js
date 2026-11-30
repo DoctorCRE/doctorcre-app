@@ -1,3 +1,4 @@
+import { createQuickAddButton, mountQuickAdd, openQuickAddDealForm, quickAddDeals, quickAddParty, stepUnavailable, takeQuickAdd } from './ui-quick-add.generated.js';
 import { isTextEntry } from './ui-keyboard-input.generated.js';
 import { mountKeyboardShortcuts } from './ui-keyboard-shortcuts.generated.js';
 import { createMcpRequests } from './mcp-requests.mjs';
@@ -5,10 +6,99 @@ import { privateSession } from './private-session.js';
 import { mountAppLayout } from "./app-layout.js";
 import { TOUCH_LAYOUT } from "./touch-layout.js";
 import { mountPrefs } from "./shell.js";
-import { resolveDealroomBoot } from "./boot-mode.js";
+import { dealsSaveToEngine, resolveDealroomBoot } from "./boot-mode.js";
 import { mountAutoRefresh } from "./auto-refresh.mjs";
 import { mountNavigation } from "./navigation.js";
 import { mountNewVersionNotice } from "./ui-new-version.generated.js";
+
+function mountShellQuickAdd(root, pathname) {
+  const plus = createQuickAddButton(root);
+  plus.setAttribute('aria-keyshortcuts', 'N');
+  const detailControl = root.getElementById(pathname === '/vendors' ? 'recordClose' : 'copyLeadLink');
+  if (detailControl) detailControl.before(createQuickAddButton(root));
+  let partyClient;
+  const activeParty = () => quickAddParty.forms?.activeRecord();
+  function openPartyEditor(kind, target, opener) {
+    const { id: party_id, actor } = target;
+    if (!actor || kind === 'critical-date') return false;
+    const path = kind === 'step' ? '/api/engine/next-steps' : '/api/engine/activities';
+    const receipt = kind === 'step' ? 'next_step_id' : 'activity_id';
+    let draft;
+    return picker.editParty(kind, target, opener, async text => {
+      const current = activeParty();
+      if (current?.id !== party_id || current.actor !== actor || current.kind !== target.kind || privateSession()?.revoked)
+        return 'refused';
+      if (partyClient?.actor !== actor) {
+        const client = import('./live-client.js').then(({ createLiveClient }) => createLiveClient({ selfActor: actor }));
+        partyClient = { actor, client };
+      }
+      const client = await partyClient.client;
+      let args;
+      if (text !== undefined) {
+        draft = text;
+        args = kind === 'step' ? { party_id, what: text, owner: actor } : { kind: 'note', about: [{ party_id }], summary: text };
+      }
+      const result = await client.savePartnerRecord(path, `quick-add:${kind}:${party_id}`, receipt, args);
+      if (!result.ok) {
+        if (result.pending) return 'pending';
+        return result.problem?.error === 'open_step_exists' ? 'open-step' : 'refused';
+      }
+      if (activeParty()?.id === party_id) quickAddParty.forms.refresh();
+      return (result.sent.what ?? result.sent.summary) === draft ? 'saved' : 'previous';
+    });
+  }
+  const picker = mountQuickAdd(plus, {
+    disabledReason(kind) {
+      const party = activeParty();
+      if (party && (kind === 'step' || kind === 'note')) {
+        return party.disabledReason ?? null;
+      }
+      if (quickAddDeals.forms) return quickAddDeals.forms.disabledReason(kind);
+      const saves = dealsSaveToEngine(root);
+      if (kind === 'step' && !saves) return stepUnavailable;
+      if (kind === 'prospect' && (!saves || !root.documentElement.hasAttribute('data-deals-from-engine')))
+        return 'Prospect creation is unavailable.';
+      if (kind === 'critical-date' && !saves) return 'Critical date saves are unavailable.';
+      return null;
+    },
+    activeRecord() {
+      return activeParty() ?? quickAddDeals.forms?.activeRecord() ?? null;
+    },
+    canTarget(kind, target) {
+      if (target.kind !== 'deal') return kind !== 'critical-date' && Boolean(target.actor);
+      return quickAddDeals.forms?.canAdd(kind, target.id) ?? (kind === 'note' || target.engineSaves === true);
+    },
+    async targets() {
+      if (quickAddDeals.forms) return quickAddDeals.forms.targets();
+      const [{ createClient }, { dealName }] = await Promise.all([import('./client.js'), import('./pipeline-model.js')]);
+      const { mode, options } = resolveDealroomBoot(root.defaultView.location);
+      const client = await createClient(mode, options);
+      const board = await client.getBoard({ workspace: 'team' });
+      if (!Array.isArray(board?.deals)) throw new Error('Deals are unavailable');
+      return board.deals.map(row => ({
+        kind: 'deal', id: row.id, label: dealName(row.name),
+        engineSaves: board.next_deal_saves === true && Number.isSafeInteger(row.seen),
+      }));
+    },
+    openForm(request, opener) {
+      if ('target' in request && request.target.kind !== 'deal') {
+        return openPartyEditor(request.kind, request.target, opener);
+      }
+      return openQuickAddDealForm('target' in request ? { kind: request.kind, deal: request.target.id } : request);
+    },
+  });
+  const win = root.defaultView;
+  win.addEventListener('popstate', picker.dismiss);
+  win.addEventListener('hashchange', picker.dismiss);
+  win.addEventListener('pagehide', picker.dismiss);
+  win.addEventListener('doctorcre-session-invalidated', () => {
+    takeQuickAdd(null);
+    partyClient = undefined;
+    for (const trigger of root.querySelectorAll('[data-quick-add-trigger]')) trigger.disabled = true;
+    picker.dispose();
+  }, { once: true });
+  return { picker, plus };
+}
 
 export function mountAppShell(root = document, pathname = globalThis.location?.pathname || "/") {
   const location = globalThis.location;
@@ -49,6 +139,7 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
   toggle.innerHTML = search.innerHTML;
   if (search.hasAttribute("aria-current")) toggle.setAttribute("aria-current", "page");
   search.replaceWith(toggle);
+  const { picker, plus } = mountShellQuickAdd(root, pathname);
   let opening = false, retired = false;
   const open = async () => {
     if (opening || retired) return;
@@ -62,7 +153,7 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
       const boot = resolveDealroomBoot(location);
       const pages = [...navigationItems, ...switcherUtilityPages].filter(page =>
         !engineSignIn || (!page.carrOnly && page !== toursDestination));
-      openQuickSwitcher({ opener, pages, read: async (publish) => {
+      openQuickSwitcher({ opener, pages, newDeal: () => picker.newDeal(opener), read: async (publish) => {
         const client = await createClient(boot.mode, boot.options);
         return readQuickSwitcherSources(() => client.getBoard(), () => client.getRelationshipNetwork(), switcherInboxReader(createMcpRequests(), boot.mode === "fixture"), publish);
       } });
@@ -78,7 +169,7 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
       if (!event.repeat) void open();
     }
   }, true);
-  const shortcuts = mountKeyboardShortcuts({ root, openSearch: open });
+  const shortcuts = mountKeyboardShortcuts({ root, openSearch: open, openAdd: event => picker.handleShortcut(event, false) });
   root.defaultView.addEventListener('doctorcre-session-invalidated', () => { retired = true; toggle.disabled = true; shortcuts.dispose(); void history().then(({ clearRecents }) => clearRecents()).catch(() => {}); }, { once: true });
   const home = pathname === '/' && root.getElementById('homeRoot');
   const ready = home && !home.dataset.homeReady
@@ -98,13 +189,20 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
   topbar.insertBefore(host.querySelector(".app-shell-search"), topbarEnd);
   topbar.insertBefore(host.querySelector("#askDocLink"), topbarEnd);
   const phone = root.defaultView.matchMedia(TOUCH_LAYOUT);
+  // The open deal's title needs the phone top bar at its full width.
+  const mobileDealTabs = pathname === '/deals' ? root.querySelector('.app-layout-tabbar') : null;
   const arrangeControls = () => {
     for (const control of displayControls) {
       if (phone.matches) workspace.append(control);
       else topbar.insertBefore(control, topbarEnd);
     }
-    if (phone.matches) workspace.append(callButton);
-    else controls.prepend(callButton);
+    if (phone.matches) {
+      workspace.append(callButton);
+      if (mobileDealTabs) mobileDealTabs.append(plus);
+      else topbar.insertBefore(plus, topbarEnd);
+    } else {
+      controls.prepend(plus, callButton);
+    }
   };
   phone.addEventListener("change", arrangeControls);
   arrangeControls();

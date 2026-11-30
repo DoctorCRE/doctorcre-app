@@ -256,8 +256,9 @@ for (const [enabled, width] of [[false, 1440], [true, 1440], [true, 390]]) test(
     assert.equal(await link.count(), 1);
     const card = inbox.locator('[data-inbox-row]').filter({ has: page.getByRole('link', { name: title, exact: true }) });
     assert.deepEqual(await card.getByRole('button').allTextContents(), enabled
-      ? ['Mark done', 'Snooze', 'Drop']
+      ? ['Snooze', 'Drop']
       : ['Mark done', 'Snooze']);
+    if (enabled) assert.ok(await card.getByRole('checkbox', { name: 'Mark done' }).isEnabled());
     assert.equal(await card.getByText('Today', { exact: true }).count(), 1);
     await link.click();
     const details = card.getByRole('region', { name: `Details for ${title}` });
@@ -269,7 +270,7 @@ for (const [enabled, width] of [[false, 1440], [true, 1440], [true, 390]]) test(
     await details.getByRole('button', { name: closeItem }).click();
   }
   assert.deepEqual(reads, [enabled ? 'dashboard' : 'read-home-inbox-v5']);
-  const today = inbox.getByRole('region', { name: 'Reminders', exact: true });
+  const today = inbox.getByRole('region', { name: enabled ? 'Your Moves' : 'Reminders', exact: true });
   const card = today.locator('[data-inbox-row]').filter({ has: page.getByRole('link', { name: /^Read the sample lease/ }) });
   const undo = page.getByRole('button', { name: 'Undo', exact: true });
   const clickSnooze = async () => {
@@ -302,7 +303,7 @@ for (const [enabled, width] of [[false, 1440], [true, 1440], [true, 390]]) test(
     return;
   }
   assert.deepEqual(writes[1][1], { item_id: id, base_version: snoozedVersion, action: 'unsnooze', idempotency_key: writes[1][1].idempotency_key });
-  assert.equal(await inbox.getByRole('checkbox').count(), 0);
+  assert.equal(await inbox.getByRole('region', { name: 'Action Queue' }).getByRole('checkbox').count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Snooze selected', exact: true }).count(), 0);
   conflict = true;
   await clickSnooze();
@@ -310,7 +311,7 @@ for (const [enabled, width] of [[false, 1440], [true, 1440], [true, 390]]) test(
   await today.getByRole('link', { name: /Read the revised sample lease/ }).waitFor();
   assert.equal(writes.length, 3);
   const notice = { ...state.items[3] };
-  const update = inbox.getByRole('region', { name: 'Inbox', exact: true }).locator('[data-inbox-row]')
+  const update = inbox.getByRole('region', { name: enabled ? 'Action Queue' : 'Inbox', exact: true }).locator('[data-inbox-row]')
     .filter({ has: page.getByRole('link', { name: /The sample deal moved ahead/ }) });
   await update.getByRole('button', { name: 'Drop', exact: true }).click();
   await confirmDrop('Already reviewed.');
@@ -321,7 +322,7 @@ for (const [enabled, width] of [[false, 1440], [true, 1440], [true, 390]]) test(
   assert.equal(await undo.count(), 0);
 
   const revised = today.locator('[data-inbox-row]').filter({ has: page.getByRole('link', { name: /Read the revised sample lease/ }) });
-  await revised.getByRole('button', { name: 'Mark done', exact: true }).click();
+  await revised.getByRole('checkbox', { name: 'Mark done', exact: true }).click();
   await revised.waitFor({ state: 'detached' });
   const completed = writes.at(-1);
   assert.match(completed[0], /\/next-steps\/.+\/end$/);
@@ -332,7 +333,7 @@ for (const [enabled, width] of [[false, 1440], [true, 1440], [true, 390]]) test(
   assert.equal(writes.at(-1)[1].base_version, 2147483649);
 
   const prospect = today.locator('[data-inbox-row]').filter({ has: page.getByRole('link', { name: /Check in about the sample site/ }) });
-  await prospect.getByRole('button', { name: 'Mark done', exact: true }).click();
+  await prospect.getByRole('checkbox', { name: 'Mark done', exact: true }).click();
   await prospect.waitFor({ state: 'detached' });
   assert.equal(writes.at(-1)[0], '/api/engine/next-steps/00000000-0000-0000-0000-000000000012/end');
   await undo.click();
@@ -389,7 +390,7 @@ for (const [enabled, width] of [[false, 1440], [true, 1440], [true, 390]]) test(
     source_activity: { kind: 'email', id: null, sender: 'new@example.test', sender_name: 'New Example',
       happened_at: '2026-01-08T12:00:00Z', subject: null, body: null, summary: null } });
   await page.clock.fastForward(60_000);
-  if (width < 1000) await inbox.getByRole('region', { name: 'Inbox', exact: true }).getByRole('button', { name: /^See all/ }).click();
+  if (width < 1000) await inbox.getByRole('region', { name: enabled ? 'Action Queue' : 'Inbox', exact: true }).getByRole('button', { name: /^See all/ }).click();
   const cardFor = name => inbox.locator('[data-inbox-row]').filter({ has: page.getByRole('link', { name }) });
   const leadCard = inbox.locator(`[data-inbox-row="suggestion:${lead}"]`);
   await toggle(leadCard);
@@ -1186,14 +1187,14 @@ test('Home uses reported lateness', async t => {
     step(2, 'Ask the surveyor for pricing', { card_id: 'pricing', due_on: '2026-11-02' }),
   ];
   await open('/?mode=live');
-  const reminders = page.getByRole('region', { name: 'Reminders', exact: true });
-  const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+  const reminders = page.getByRole('region', { name: 'Your Moves', exact: true });
+  const inbox = page.getByRole('region', { name: 'Action Queue', exact: true });
   await inbox.getByRole('link', { name: 'Review where to file the email' }).waitFor();
   assert.equal(await page.getByRole('link', { name: 'All reasons', exact: true }).count(), 0);
   assert.deepEqual(await inbox.locator('article h3').allTextContents(), [
     'Review the completed site visit', 'Review where to file the email',
   ]);
-  const late = reminders.getByRole('region', { name: 'Late', exact: true });
+  const late = reminders.getByRole('region', { name: 'Overdue', exact: true });
   assert.deepEqual(await late.locator('article h3').allTextContents(), ['Send the signed lease', 'Check in with the surveyor']);
   for (const label of ['3 days late', '2 days late']) {
     assert.ok(await late.getByText(new RegExp(`${label}$`)).isVisible(), await reminders.innerText());
@@ -1699,8 +1700,8 @@ for (const width of [1440]) test(`Home keeps other cards usable while a review i
   const review = page.getByRole('region', { name: `Details for ${draft.title}` });
   await review.getByRole('button', { name: 'Send reply', exact: true }).waitFor();
   const card = title => page.locator('[data-inbox-row]').filter({ has: page.getByRole('link', { name: title }) });
-  const button = (title, name) => card(title).locator(':scope > .inbox-actions > button, :scope > button.home-done')
-    .and(page.getByRole('button', { name, exact: true }));
+  const button = (title, name) => card(title).locator(':scope > .inbox-actions > button, :scope > .home-done > input')
+    .and(page.getByRole(name === 'Mark done' ? 'checkbox' : 'button', { name, exact: true }));
   for (const name of ['Snooze', 'Drop']) assert.equal(await button(draft.title, name).count(), 0, `the card under review shows no ${name} of its own`);
   if (process.env.HOME_THREAD_SCREENSHOTS) {
     await mkdir(process.env.HOME_THREAD_SCREENSHOTS, { recursive: true });
@@ -1741,8 +1742,8 @@ for (const [width, height] of [[1280, 800], [1440, 900]]) test(`Home keeps other
   const review = page.getByRole('region', { name: `Details for ${draft.title}` });
   await review.getByRole('button', { name: 'Send reply', exact: true }).waitFor();
   const card = title => page.locator('[data-inbox-row]').filter({ has: page.getByRole('link', { name: title }) });
-  const button = (title, name) => card(title).locator(':scope > .inbox-actions > button, :scope > button.home-done')
-    .and(page.getByRole('button', { name, exact: true }));
+  const button = (title, name) => card(title).locator(':scope > .inbox-actions > button, :scope > .home-done > input')
+    .and(page.getByRole(name === 'Mark done' ? 'checkbox' : 'button', { name, exact: true }));
   for (const name of ['Snooze', 'Drop', 'Mark done'])
     assert.equal(await button(draft.title, name).count(), 0, `the card under review shows no ${name} of its own`);
   assert.equal(await card(draft.title).locator(':scope > .inbox-actions .inbox-guidance').count(), 0, 'no explainer under the card');
@@ -1845,7 +1846,7 @@ test('Home moves a snoozed card while the open review saves', async t => {
   await page.getByRole('link', { name: draft.title }).click();
   const review = page.getByRole('region', { name: `Details for ${draft.title}` });
   await review.getByRole('button', { name: 'Send reply', exact: true }).waitFor();
-  const reminders = page.getByRole('region', { name: 'Reminders', exact: true });
+  const reminders = page.getByRole('region', { name: 'Your Moves', exact: true });
   const snoozedRow = reminders.locator('[data-inbox-row]').filter({ has: page.getByRole('link', { name: snoozed.title }) });
 
   hold = new Promise(resolve => { release = resolve; });
@@ -1965,7 +1966,7 @@ for (const width of [390, 1440]) {
     const title = 'Send the revised floor plan to the practice manager before the lease review next Thursday.';
     state.items[0] = step(1, title);
     await open('/?mode=live');
-    const heading = page.getByRole('region', { name: 'Reminders', exact: true })
+    const heading = page.getByRole('region', { name: 'Your Moves', exact: true })
       .getByRole('heading', { level: 3, name: title, exact: true });
     await heading.waitFor();
     const link = heading.getByRole('link', { name: title, exact: true });
@@ -2049,17 +2050,16 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) test(`Ho
   await page.clock.install({ time: now });
   await open('/?mode=live');
   const heading = page.getByRole('heading', { name: 'Home', level: 1, exact: true });
+  await heading.waitFor();
   assert.equal(await heading.count(), 1);
-  assert.deepEqual(await heading.evaluate(node => {
-    const style = getComputedStyle(node);
-    return [style.position, style.width, style.height, style.overflow];
-  }), ['absolute', '1px', '1px', 'hidden']);
+  assert.ok(await heading.isVisible(), 'the Home title is visible in the utility row');
   const tile = name => page.getByRole('region', { name, exact: true });
-  const reminders = tile('Reminders'), waiting = tile('In motion and waiting');
-  const meetings = tile("Today's meetings");
-  await reminders.getByRole('heading', { name: 'Reminders 6' }).waitFor();
+  const reminders = tile('Your Moves'), waiting = tile('In motion and waiting');
+  const queue = tile('Action Queue');
+  const meetings = tile("Today's Schedule");
+  await reminders.getByRole('heading', { name: 'Your Moves 6' }).waitFor();
   await waiting.getByRole('heading', { name: 'In motion and waiting 1' }).waitFor();
-  await meetings.getByRole('heading', { name: "Today's meetings 1" }).waitFor();
+  await meetings.getByRole('heading', { name: "Today's Schedule 1" }).waitFor();
   if (process.env.HOME_GRID_SCREENSHOTS) {
     await mkdir(process.env.HOME_GRID_SCREENSHOTS, { recursive: true });
     const viewport = page.viewportSize();
@@ -2079,20 +2079,20 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) test(`Ho
   assert.equal(await page.locator('.app-shell-search').count(), 1);
   assert.equal(await page.getByRole('button', { name: 'Search and quick switcher' }).isVisible(), true);
   assert.equal(await page.locator('.app-layout-status').count(), 0);
-  const [first, second, third] = await Promise.all([reminders, waiting, meetings].map(tile => tile.boundingBox()));
+  const [moves, action, schedule] = await Promise.all([reminders, queue, meetings].map(tile => tile.boundingBox()));
   if (width === 390) {
-    assert.equal(first.x, second.x);
-    assert.ok(second.y >= first.y + first.height);
-    assert.equal(third.x, second.x);
-    assert.ok(first.y >= third.y + third.height, "Today's meetings leads on a phone");
+    assert.equal(moves.x, action.x);
+    assert.equal(action.x, schedule.x);
+    assert.ok(action.y >= schedule.y + schedule.height, "Today's Schedule leads on a phone");
+    assert.ok(moves.y >= action.y + action.height, "Your Moves follows the queue");
   } else {
-    assert.ok(second.x >= first.x + first.width, 'In motion and waiting sits right of Reminders');
-    assert.ok(third.x >= second.x + second.width, "Today's meetings takes the right column");
+    assert.ok(moves.x >= action.x + action.width, 'Your Moves sits right of Action Queue');
+    assert.ok(action.y >= schedule.y + schedule.height, 'the overview sits above the queue');
     const bar = await page.locator('.app-layout-topbar').boundingBox();
-    assert.ok(second.y >= bar.y + bar.height, 'the top bar never covers the In motion and waiting title');
+    assert.ok(schedule.y >= bar.y + bar.height, 'the top bar never covers the schedule title');
     assert.equal(await page.evaluate(() => [document.scrollingElement, document.getElementById('appMainSlot')].every(node => node.scrollHeight <= node.clientHeight)), true, 'the page itself does not scroll');
   }
-  await reminders.getByRole('heading', { name: 'Late', exact: true }).waitFor();
+  await reminders.getByRole('heading', { name: 'Overdue', exact: true }).waitFor();
   await reminders.getByText(/3 days late/).waitFor();
   assert.equal(await page.getByText('Send the earlier note').count(), 0);
   const wake = waiting.getByRole('button', { name: 'Wake', exact: true });
@@ -2106,22 +2106,22 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) test(`Ho
   }
   assert.equal(await reminders.locator('[data-inbox-row]').count(), 6);
   assert.equal(await reminders.getByRole('button', { name: /^See all/ }).count(), 0);
-  await reminders.locator('[data-inbox-row]').filter({ has: page.getByRole('link', { name: 'Send the signed lease' }) }).getByRole('button', { name: 'Mark done' }).click();
+  await reminders.locator('[data-inbox-row]').filter({ has: page.getByRole('link', { name: 'Send the signed lease' }) }).getByRole('checkbox', { name: 'Mark done' }).click();
   await lease.waitFor({ state: 'detached' });
-  await reminders.getByRole('heading', { name: 'Late', exact: true }).waitFor({ state: 'detached' });
-  await reminders.getByRole('heading', { name: 'Reminders 5' }).waitFor();
+  await reminders.getByRole('heading', { name: 'Overdue', exact: true }).waitFor({ state: 'detached' });
+  await reminders.getByRole('heading', { name: 'Your Moves 5' }).waitFor();
   assert.equal(await reminders.getByRole('button', { name: /^See all/ }).count(), 0);
   state.unavailable = true;
   await page.clock.fastForward(60_000);
   await page.getByText('Reminders and Inbox unavailable.', { exact: true }).waitFor();
-  assert.equal(await reminders.getByRole('heading', { name: 'Reminders 5' }).count(), 1);
+  assert.equal(await reminders.getByRole('heading', { name: 'Your Moves 5' }).count(), 1);
   state.unavailable = false;
   state.items = [];
   meetingItems = [];
   await page.clock.fastForward(60_000);
-  await reminders.waitFor({ state: 'detached' });
+  await reminders.getByText('No steps due.').waitFor();
   await waiting.waitFor({ state: 'detached' });
-  await meetings.waitFor({ state: 'detached' });
+  await meetings.locator('summary').first().waitFor({ state: 'detached' });
 });
 
 test('Home stacked layout has no nested scrollers at 900x599', async t => {
@@ -2130,7 +2130,7 @@ test('Home stacked layout has no nested scrollers at 900x599', async t => {
   state.items = [...state.items, ...Array.from({ length: 30 }, (_, index) => step(200 + index, `Check sample ${index + 1}`))];
   await page.clock.install({ time: now });
   await open('/?mode=live');
-  const reminders = page.getByRole('region', { name: 'Reminders', exact: true });
+  const reminders = page.getByRole('region', { name: 'Your Moves', exact: true });
   await reminders.getByRole('button', { name: /^See all/ }).waitFor();
   assert.equal(await reminders.locator('article.inbox-row').count(), 4);
   assert.equal(await page.evaluate(() => {
@@ -2152,8 +2152,8 @@ for (const [width, height] of [[1280, 800], [1440, 900]]) for (const theme of ['
   } }));
   await page.clock.install({ time: now });
   await open('/?mode=live');
-  const reminders = page.getByRole('region', { name: 'Reminders', exact: true });
-  await reminders.getByRole('heading', { name: /^Reminders/ }).waitFor();
+  const reminders = page.getByRole('region', { name: 'Your Moves', exact: true });
+  await reminders.getByRole('heading', { name: /^Your Moves/ }).waitFor();
   assert.equal(await page.getByText(/Last synced/).count(), 0);
   if (process.env.HOME_GRID_SCREENSHOTS) {
     await mkdir(process.env.HOME_GRID_SCREENSHOTS, { recursive: true });
@@ -2161,12 +2161,12 @@ for (const [width, height] of [[1280, 800], [1440, 900]]) for (const theme of ['
   }
   const [tile, grid, band] = await Promise.all([reminders, page.locator('.home-sections'), page.locator('.app-layout-topbar')]
     .map(node => node.boundingBox()));
-  assert.equal(tile.x, grid.x, 'Reminders keeps the left column');
+  assert.ok(tile.x > grid.x, 'Your Moves takes the right column');
   assert.ok(band.y + band.height <= 60, 'the page controls take one compact band');
   assert.ok(tile.y >= band.y + band.height, 'the top bar never covers the tile title');
   assert.deepEqual(await page.evaluate(() => [document.scrollingElement, document.getElementById('appMainSlot')].every(node => node.scrollHeight <= node.clientHeight)), true, 'the page itself does not scroll');
   assert.ok(await reminders.evaluate(node => node.scrollHeight > node.clientHeight), 'the long list scrolls inside its tile');
-  await reminders.getByRole('heading', { name: /^Reminders/ }).waitFor();
+  await reminders.getByRole('heading', { name: /^Your Moves/ }).waitFor();
 });
 
 for (const [width, height, withMeeting] of [[1280, 800, false], [1440, 900, false], ...[[1024, 768], [1280, 640], [1280, 800], [1440, 900]].map(size => [...size, true])]) test(`Home tiles fill one screen with long lists side by side${withMeeting ? ' and a meeting' : ''} at ${width}x${height}`, async t => {
@@ -2182,21 +2182,21 @@ for (const [width, height, withMeeting] of [[1280, 800, false], [1440, 900, fals
   } }));
   await page.clock.install({ time: now });
   await open('/?mode=live');
-  const reminders = page.getByRole('region', { name: 'Reminders', exact: true });
+  const reminders = page.getByRole('region', { name: 'Your Moves', exact: true });
   const waiting = page.getByRole('region', { name: 'In motion and waiting', exact: true });
-  const meeting = page.getByRole('region', { name: "Today's meetings", exact: true });
-  if (meetings.length) await meeting.getByRole('heading', { name: "Today's meetings 1" }).waitFor();
+  const meeting = page.getByRole('region', { name: "Today's Schedule", exact: true });
+  if (meetings.length) await meeting.getByRole('heading', { name: "Today's Schedule 1" }).waitFor();
   const [first, second, grid] = await Promise.all([reminders.locator('..'), waiting.locator('..'), page.locator('.home-sections')].map(node => node.boundingBox()));
   assert.deepEqual(await page.evaluate(() => [document.scrollingElement, document.getElementById('appMainSlot')].every(node => node.scrollHeight <= node.clientHeight)), true, 'the page itself does not scroll');
   assert.equal(grid.y + grid.height, height - 12, 'the grid ends at the bottom of the screen');
   for (const box of [first, second]) assert.equal(box.y + box.height, grid.y + grid.height, 'each column reaches the bottom');
   if (meetings.length) {
     const last = await meeting.boundingBox();
-    const [heading, row] = await Promise.all([meeting.getByRole('heading', { name: /^Today's meetings/ }), meeting.locator('.home-today-row')].map(node => node.boundingBox()));
+    const [heading, row] = await Promise.all([meeting.getByRole('heading', { name: /^Today's Schedule/ }), meeting.locator('.home-today-row')].map(node => node.boundingBox()));
     assert.ok(row.y + row.height <= last.y + last.height, 'the meetings tile shows its heading and its meeting');
     assert.ok(heading.y >= last.y, 'the meetings heading is not cut off');
   }
-  for (const tile of [reminders, waiting]) assert.ok(await tile.evaluate(node => node.scrollHeight > node.clientHeight), 'each long list scrolls inside its tile');
+  for (const tile of [reminders, waiting.locator('..')]) assert.ok(await tile.evaluate(node => node.scrollHeight > node.clientHeight), 'each long list scrolls inside its tile');
 });
 
 for (const [width, height] of [[1280, 800], [1440, 779]]) test(`Home shows a grouped reminder once and saves each step it covers at ${width}x${height}`, async t => {
@@ -2218,8 +2218,8 @@ for (const [width, height] of [[1280, 800], [1440, 779]]) test(`Home shows a gro
   ];
   await page.clock.install({ time: now });
   await open('/?mode=live');
-  const reminders = page.getByRole('region', { name: 'Reminders', exact: true });
-  await reminders.getByRole('heading', { name: 'Reminders 11 · 1 late', exact: true }).waitFor();
+  const reminders = page.getByRole('region', { name: 'Your Moves', exact: true });
+  await reminders.getByRole('heading', { name: 'Your Moves 11 · 1 late', exact: true }).waitFor();
   const row = title => reminders.locator('[data-inbox-row]').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
   await row(meeting).getByText(/Maya Example, Sam Example and 2 more/).waitFor();
   await row(meeting).getByText(/Covers 4 reminders/).waitFor();
@@ -2236,7 +2236,14 @@ for (const [width, height] of [[1280, 800], [1440, 779]]) test(`Home shows a gro
     const box = row.getBoundingClientRect();
     return box.height > 0 && box.bottom <= Math.min(bottom, innerHeight);
   }).length, tile.y + tile.height);
-  assert.ok(shown >= 8, `${shown} cards fit on the first screen`);
+  assert.ok(shown >= 3, `${shown} grouped rows fit below the overview`);
+  const last = reminders.locator('[data-inbox-row]').last();
+  await last.scrollIntoViewIfNeeded();
+  assert.ok(await last.evaluate(node => {
+    const row = node.getBoundingClientRect();
+    const tile = node.closest('.home-slice').getBoundingClientRect();
+    return row.bottom <= tile.bottom + 0.5;
+  }), 'the last row can scroll into view');
 
   const writes = [];
   let refused = id(82);
@@ -2249,7 +2256,7 @@ for (const [width, height] of [[1280, 800], [1440, 779]]) test(`Home shows a gro
     const text = JSON.stringify({ error: 'version_conflict', http_status: 409 });
     return route.fulfill({ json: { jsonrpc: '2.0', id: request.id, result: { content: [{ type: 'text', text }] } } });
   });
-  await row(meeting).getByRole('button', { name: 'Mark done', exact: true }).click();
+  await row(meeting).getByRole('checkbox', { name: 'Mark done', exact: true }).click();
   const notice = page.locator('.inbox-notice');
   await notice.getByText('Saved 3 of 4. Not saved: Lee Example.', { exact: true }).waitFor();
   assert.deepEqual(writes.map(args => [args.id, args.base_version]), names.map((_, index) => [id(80 + index), 1]));
@@ -2270,7 +2277,7 @@ for (const [width, height] of [[1024, 768], [1280, 720], [1440, 779], [1440, 900
   await open('/?mode=live');
   const guide = page.getByRole('dialog', { name: 'How DoctorCRE works', exact: true });
   await guide.waitFor();
-  await page.getByRole('region', { name: 'Reminders', exact: true }).locator('[data-inbox-row] button').first().waitFor();
+  await page.getByRole('region', { name: 'Your Moves', exact: true }).getByRole('checkbox', { name: 'Mark done' }).first().waitFor();
   const placement = () => page.evaluate(() => {
     const box = document.querySelector('[data-walkthrough]').getBoundingClientRect();
     const target = document.querySelector('.app-walkthrough-target').getBoundingClientRect();
@@ -2301,7 +2308,7 @@ for (const [width, height] of [[390, 844], [390, 600]]) test(`on a phone the fir
   await open('/?mode=live');
   const guide = page.getByRole('dialog', { name: 'How DoctorCRE works', exact: true });
   await guide.waitFor();
-  await page.getByRole('region', { name: 'Reminders', exact: true }).locator('[data-inbox-row]').first().waitFor();
+  await page.getByRole('region', { name: 'Your Moves', exact: true }).locator('[data-inbox-row]').first().waitFor();
   const placement = () => page.evaluate(() => {
     scrollTo(0, 0);
     const box = document.querySelector('[data-walkthrough]').getBoundingClientRect();
@@ -2710,7 +2717,7 @@ for (const width of [390, 1440]) test(`Home links open exact mailbox reviews wit
   await message.fill('Ready to send.');
   assert.equal(await sessionHasReplyEdit(page, 'Ready to send.'), true);
   await page.getByRole('button', { name: 'Send reply', exact: true }).click();
-  await page.getByText('Sending', { exact: true }).waitFor();
+  await page.getByText('Pending', { exact: true }).waitFor();
   assert.equal(await sessionHasReplyEdit(page, 'Ready to send.'), false);
   assert.deepEqual(writes, [
     ['decision', id(41), 'accept'],
@@ -2868,19 +2875,19 @@ for (const save of ['single', 'review']) test(`Home keeps grouped cards after a 
   state.items = [untouched, draft, done, next];
   await page.clock.install({ time: now });
   await open('/?mode=live');
-  const reminders = page.getByRole('region', { name: 'Reminders', exact: true });
+  const reminders = page.getByRole('region', { name: 'Your Moves', exact: true });
   const unchanged = reminders.getByRole('link', { name: untouched.title });
   await unchanged.waitFor();
   const original = await unchanged.elementHandle();
   const reads = state.dashboardReads;
 
   if (save === 'single') {
-    await reminders.locator('[data-inbox-row]').filter({ hasText: done.title }).getByRole('button', { name: 'Mark done' }).click();
+    await reminders.locator('[data-inbox-row]').filter({ hasText: done.title }).getByRole('checkbox', { name: 'Mark done' }).click();
     await page.getByText(/Marked done: Send the signed lease/).waitFor();
     assert.equal(await reminders.getByRole('link', { name: done.title }).count(), 0);
   }
   if (save === 'review') {
-    const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+    const inbox = page.getByRole('region', { name: 'Action Queue', exact: true });
     await inbox.getByRole('link', { name: draft.title }).click();
     const review = inbox.getByRole('region', { name: `Details for ${draft.title}` });
     await review.getByRole('button', { name: 'Edit', exact: true }).click();
@@ -2907,8 +2914,8 @@ for (const width of [390, 900, 1440]) for (const theme of ['light', 'dark']) tes
   state.items = [...tasks.slice(0, 5), draft, ...tasks.slice(5)];
   await page.clock.install({ time: now });
   await open('/?mode=live');
-  const reminders = page.getByRole('region', { name: 'Reminders', exact: true });
-  const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+  const reminders = page.getByRole('region', { name: 'Your Moves', exact: true });
+  const inbox = page.getByRole('region', { name: 'Action Queue', exact: true });
   if (width < 1000) await reminders.getByRole('button', { name: 'See all 10' }).click();
   const draftTitle = inbox.getByRole('link', { name: draft.title });
   await draftTitle.click();
@@ -2990,10 +2997,10 @@ async function meetingDashboard(t, calendar, time = NOW, items = []) {
       meetings: { state: 'ready', observed_at: '2026-11-03T14:00:00Z', items: [], follow_up_reviews: [], ...calendar },
     } }));
   await open('/?mode=live');
-  return { page, meetings: page.getByRole('region', { name: "Today's meetings", exact: true }) };
+  return { page, meetings: page.getByRole('region', { name: "Today's Schedule", exact: true }) };
 }
 
-const inboxReview = (page, key) => page.getByRole('region', { name: 'Inbox', exact: true }).locator(`[data-review="${key}"]`);
+const inboxReview = (page, key) => page.getByRole('region', { name: 'Action Queue', exact: true }).locator(`[data-review="${key}"]`);
 
 async function logMeeting(review) {
   await review.getByRole('button', { name: /^Confirm / }).press('Enter');
@@ -3007,7 +3014,7 @@ test('Home meetings rolls over at Central midnight even when the refresh fails, 
   await meetings.locator('summary').filter({ hasText: scheduledMeeting.title }).waitFor();
   calendar.unavailable = true;
   await page.clock.fastForward(20_000);
-  await meetings.waitFor({ state: 'detached' });
+  await meetings.locator('summary').first().waitFor({ state: 'detached' });
   await page.clock.fastForward(60_000);
   await page.getByText('Meetings unavailable.', { exact: true }).waitFor();
   assert.equal(await page.getByText(/Last synced/).count(), 0);
@@ -3089,7 +3096,7 @@ test('Home keeps same-time Outlook invites separate when attendees and outcomes 
   const lee = { ...scheduledMeeting, attendees: [{ name: 'Lee Example' }] };
   const calendar = { items: [pat, lee] };
   const { page, meetings } = await meetingDashboard(t, calendar);
-  await meetings.getByRole('heading', { name: "Today's meetings 2" }).waitFor();
+  await meetings.getByRole('heading', { name: "Today's Schedule 2" }).waitFor();
   for (const summary of await meetings.locator('summary').all()) await summary.press('Enter');
   await meetings.getByText('Lee Example', { exact: true }).waitFor();
 
@@ -3126,7 +3133,7 @@ test('Home keeps the open meeting outcome and its focus when earlier meetings ar
   }));
   calendar.items = [...earlier, scheduledMeeting];
   await page.clock.fastForward(60_000);
-  await meetings.getByRole('heading', { name: "Today's meetings 4" }).waitFor();
+  await meetings.getByRole('heading', { name: "Today's Schedule 4" }).waitFor();
   assert.equal(await choice.inputValue(), meetingDeal.id);
   assert.equal(await choice.evaluate(node => node === document.activeElement), true);
 });
@@ -3186,7 +3193,7 @@ test('Home keeps an earlier outcome in Inbox and a later one off Home', async t 
     start: '2026-11-04T19:00:00Z', end: '2026-11-04T20:00:00Z', state: 'needs_review' };
   const { page, meetings } = await meetingDashboard(t, { items: [scheduledMeeting], follow_up_reviews: [earlier, later] });
   const writes = await meetingWrites(page);
-  const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+  const inbox = page.getByRole('region', { name: 'Action Queue', exact: true });
   const earlierReview = inboxReview(page, earlier.key);
   await earlierReview.waitFor();
   await meetings.locator('summary').filter({ hasText: scheduledMeeting.title }).waitFor();
@@ -3212,7 +3219,7 @@ test('Home keeps an unanswered moved meeting in Inbox through Central midnight',
   calendar.items = [];
   await page.clock.fastForward(20_000);
   await page.clock.fastForward(60_000);
-  await meetings.waitFor({ state: 'detached' });
+  await meetings.locator('summary').first().waitFor({ state: 'detached' });
   assert.equal(await page.locator(`[data-review="${key}"]`).count(), 1);
   assert.equal(await review.locator('time').getAttribute('datetime'), movedReview.start);
 });
@@ -3221,13 +3228,13 @@ test('Home with meetings and a late reminder keeps the Today rail hidden and nev
   const earlier = { ...movedReview, key: 'bbbbbbbbbbbbbbbb', title: 'Visit Elm Suite' };
   const { page, meetings } = await meetingDashboard(t, { items: [movedMeeting], follow_up_reviews: [movedReview, earlier] },
     NOW, [step(1, 'Send the signed lease', { due_on: '2026-10-31', days_late: 3 })]);
-  const reminders = page.getByRole('region', { name: 'Reminders', exact: true });
+  const reminders = page.getByRole('region', { name: 'Your Moves', exact: true });
   await reminders.getByText(/3 days late/).waitFor();
   await inboxReview(page, earlier.key).waitFor();
   await meetings.locator('summary').filter({ hasText: movedMeeting.title }).waitFor();
   assert.equal(await page.locator('#appToday').isVisible(), false);
   assert.equal(await page.getByRole('heading', { name: 'Meetings', exact: true }).count(), 0);
-  assert.doesNotMatch(await page.locator('body').innerText(), /overdue/i);
+  assert.equal(await reminders.getByRole('heading', { name: 'Overdue', exact: true }).count(), 1);
 });
 
 for (const width of [390, 1440]) for (const theme of ['light', 'dark']) test(`Home meeting tile at ${width}px in ${theme}`, async t => {
@@ -3270,11 +3277,12 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) test(`Ho
 
   await page.clock.install({ time: NOW });
   await open('/?mode=live');
-  const meetings = page.getByRole('region', { name: "Today's meetings", exact: true });
-  const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+  const meetings = page.getByRole('region', { name: "Today's Schedule", exact: true });
+  const inbox = page.getByRole('region', { name: 'Action Queue', exact: true });
   const rows = meetings.locator('summary');
-  await meetings.getByRole('heading', { name: "Today's meetings 6" }).waitFor();
-  await inbox.getByRole('heading', { name: 'Inbox 2', exact: true }).waitFor();
+  await meetings.getByRole('heading', { name: "Today's Schedule 6" }).waitFor();
+  await inbox.locator('[data-review]').nth(1).waitFor();
+  assert.equal(await inbox.locator('[data-review]').count(), 2);
   assert.equal(await page.getByText(/Last synced/).count(), 0);
   assert.equal(await rows.count(), 6);
   assert.equal(await rows.filter({ hasText: current.title }).count(), 1);
@@ -3283,14 +3291,14 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) test(`Ho
   assert.equal(await meetings.getByText('7:30 AM', { exact: true }).count(), 1);
   assert.equal(await meetings.getByRole('button', { name: 'It happened', exact: true }).count(), 0);
   const day = `/calendar?view=day&d=2026-11-03`;
-  assert.equal(await meetings.getByRole('link', { name: "Today's meetings", exact: true }).getAttribute('href'), day);
+  assert.equal(await meetings.getByRole('link', { name: "Today's Schedule", exact: true }).getAttribute('href'), day);
   assert.equal(await meetings.getByRole('link', { name: /^Calendar/ }).getAttribute('href'), day);
   assert.equal(await page.locator('#appToday').isVisible(), false);
   assert.equal(await page.locator('.app-shell-search').count(), 1);
   assert.equal(await page.getByRole('button', { name: 'Search and quick switcher' }).isVisible(), true);
   assert.equal(await page.locator('.app-layout-status').count(), 0);
   const homeTitle = page.getByRole('heading', { name: 'Home', exact: true });
-  assert.equal(await homeTitle.evaluate(node => getComputedStyle(node).clip), 'rect(0px, 0px, 0px, 0px)');
+  assert.ok(await homeTitle.isVisible());
   assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
   if (process.env.HOME_MEETING_SCREENSHOTS) {
     await mkdir(process.env.HOME_MEETING_SCREENSHOTS, { recursive: true });
@@ -3327,10 +3335,10 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) test(`Ho
   items = [laterDay];
   await page.clock.fastForward(60_000);
   await page.getByText('Meetings unavailable.', { exact: true }).waitFor({ state: 'detached' });
-  await meetings.getByRole('heading', { name: "Today's meetings 1" }).waitFor();
+  await meetings.getByRole('heading', { name: "Today's Schedule 1" }).waitFor();
   await rows.filter({ hasText: current.title }).waitFor();
   assert.equal(await rows.filter({ hasText: laterDay.title }).count(), 0);
-  assert.equal(await inbox.count(), 0, 'the answered and dismissed reviews leave Inbox empty');
+  assert.equal(await inbox.locator('[data-review]').count(), 0, 'the answered and dismissed reviews leave the queue');
 });
 
 async function homeDropFixture(t, width, { items, invalidDrop = false, theme, path = '/' } = {}) {
@@ -3520,7 +3528,7 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) test(`Ho
 for (const width of [390, 1440]) test(`An Inbox row snoozes and drops without opening, with no Review button, at ${width}px`, async t => {
   const cards = [82, 83].map(n => dropCard(n, { item_id: `notification:${id(n)}`, source_type: 'notification', kind_label: 'Update', title: `Sample update ${n}` }));
   const { page, rows: [first, second], writes, confirm } = await homeDropFixture(t, width, { items: cards });
-  const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+  const inbox = page.getByRole('region', { name: 'Action Queue', exact: true });
   assert.equal(await inbox.getByRole('button', { name: 'Review', exact: true }).count(), 0);
   await first.getByRole('button', { name: 'Drop', exact: true }).click();
   await confirm('Already handled.');

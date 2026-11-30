@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="description" content="Deal deadlines, next steps and meetings by month, week and day">
+  <meta name="description" content="Deal deadlines, next steps and meetings by month, week, day and list">
   <title>Calendar · DoctorCRE</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icons/dealroom-192.png">
@@ -15,6 +15,7 @@
   <link rel="preload" as="style" data-font-stylesheet href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600&display=swap">
   <link rel="stylesheet" href="/css/system.css">
   <link rel="stylesheet" href="/css/calendar.css">
+  <link rel="stylesheet" href="/css/record-panel.css">
   <link rel="stylesheet" href="/css/app-shell.css">
 </head>
 <body>
@@ -37,7 +38,7 @@
         <h1 id="pageTitle" class="sr-only">Calendar</h1>
         <div class="cal-steps" role="group" aria-label="Move through the calendar">
           <button class="cal-icon" type="button" id="calPrev" aria-label="Previous month"><span aria-hidden="true">‹</span></button>
-          <h2 class="cal-period" id="calPeriod" aria-live="polite">Calendar</h2>
+          <h2 class="cal-period" id="calPeriod" tabindex="-1" aria-live="polite">Calendar</h2>
           <button class="cal-icon" type="button" id="calNext" aria-label="Next month"><span aria-hidden="true">›</span></button>
         </div>
         <p class="cal-count" id="calCount" aria-live="polite"></p>
@@ -50,12 +51,35 @@
             <button type="button" data-view="day" aria-label="Day" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="12" rx="2"/><path d="M1.5 6h13M6 9h4v3H6z"/></svg><span>Day</span></button>
             <button type="button" data-view="week" aria-label="Week" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="12" rx="2"/><path d="M1.5 6h13M5.5 6v8.5M10.5 6v8.5"/></svg><span>Week</span></button>
             <button type="button" data-view="month" aria-label="Month" aria-pressed="true"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="12" rx="2"/><path d="M1.5 6h13M1.5 10h13M5.5 6v8.5M10.5 6v8.5"/></svg><span>Month</span></button>
+            <button type="button" data-view="list" aria-label="List" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 4h9M5 8h9M5 12h9M2 4h1M2 8h1M2 12h1"/></svg><span>List</span></button>
           </div>
         </div>
       </header>
       <div class="cal-notices" id="calNotices"></div>
       <div id="calState"><p>Reading Calendar…</p></div>
       <div class="cal-grid" id="calGrid" role="grid" aria-labelledby="calPeriod" data-view="month"></div>
+      <div class="cal-list-layout" id="calListLayout" hidden>
+        <div id="calListPane">
+          <div class="cal-list-filters" id="calListFilters" inert>
+            <div class="cal-segments" role="group" aria-label="Group by">
+              <button type="button" data-group="time" aria-pressed="true">By time</button>
+              <button type="button" data-group="deal" aria-pressed="false">By deal</button>
+            </div>
+            <div class="cal-segments" role="group" aria-label="Owner">
+              <button type="button" data-owner="both" aria-pressed="true">Both</button>
+              <button type="button" data-owner="joe" aria-pressed="false">Joe</button>
+              <button type="button" data-owner="dell" aria-pressed="false">Dell</button>
+            </div>
+          </div>
+          <div class="cal-list" id="calList" role="region" aria-labelledby="calPeriod" tabindex="0"></div>
+          <div class="cal-list-footer">
+            <p id="calListStatus" role="status">Reading Calendar List…</p>
+            <button class="btn" type="button" id="calListMore" hidden>Show more</button>
+            <button class="btn" type="button" id="calReopenRecord" hidden>Reopen record</button>
+          </div>
+        </div>
+        <dialog id="calListRecord"></dialog>
+      </div>
     </section>
 
     <dialog class="dialog cal-day-sheet" id="dayPanel" aria-labelledby="dayPanelTitle">

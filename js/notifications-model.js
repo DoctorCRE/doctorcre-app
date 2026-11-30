@@ -171,6 +171,7 @@ export function unreadCards(cards, unreadOnly = false) {
 function updateCard(row, zone) {
   return {
     id: row.id,
+    kind: row.kind,
     // Every row is an update, so only another kind, such as Tour feedback, is labeled.
     severityLabel: row.label === "Update" ? null : row.label,
     reason: row.title,
@@ -204,19 +205,44 @@ export function parseUpdates(payload) {
   const updates = new Map();
   for (const row of payload.updates) {
     const link = deepLinkView(row?.open_url);
-    if (!UUID.test(row?.source_id) || !link.href?.startsWith("/deals?deal=") ||
-        !isDate(row.activity_at) || (row.read_at !== null && !isDate(row.read_at))) throw new Error("Invalid update");
+    const ask = row?.kind === "partner_ask" ? row.partner_ask : null;
+    const readAt = ask ? ask.first_read_at : row?.read_at;
+    if (!UUID.test(row?.source_id) || !link.href || !isDate(row.activity_at) ||
+        (readAt !== null && !isDate(readAt)) ||
+        (ask ? ask.id !== row.source_id || ask.destination?.open_url !== row.open_url : !link.href.startsWith("/deals?deal="))) {
+      throw new Error("Invalid update");
+    }
     if (!updates.has(row.source_id)) updates.set(row.source_id, {
       id: row.source_id,
+      kind: ask ? "partner_ask" : row.kind_label === "Tour feedback" ? "tour_feedback" : "home_update",
       title: isText(row.title) ? row.title : "Deal update",
-      why: isText(row.why) ? row.why : "",
+      why: isText(row.why) ? row.why : isText(row.context_label) ? row.context_label : "",
       label: isText(row.kind_label) ? row.kind_label : "Update",
       at: row.activity_at,
       link: { ...link, label: isText(row.primary_action) ? row.primary_action : link.label },
-      reading: row.read_at === null ? { kind: "unread" } : { kind: "read", at: row.read_at },
+      reading: readAt === null ? { kind: "unread" } : { kind: "read", at: readAt },
     });
   }
-  return { unread_count: payload.unread_count, updates: [...updates.values()] };
+  const cursor = payload.next_before ?? null;
+  if (cursor !== null && !isText(cursor)) throw new Error("Invalid update cursor");
+  return { unread_count: payload.unread_count, updates: [...updates.values()], ...(cursor && { next_before: cursor }) };
+}
+
+export function parseFilings(payload, day) {
+  if (payload?.day !== day || !Array.isArray(payload.filings) || !isCount(payload.checked_count) ||
+      !isCount(payload.total_count) || payload.filings.length !== payload.total_count ||
+      payload.filings.filter(row => row?.checked_at != null).length !== payload.checked_count) {
+    throw new Error("Invalid filing list");
+  }
+  const filings = payload.filings.map(row => {
+    if (!/^\d+$/.test(row?.change_id) || typeof row.change_id !== "string" || !isDate(row.filed_at) ||
+        (row.checked_at !== null && !isDate(row.checked_at)) || !UUID.test(row.deal_id) || !UUID.test(row.activity_id) ||
+        (row.open_url !== null && row.open_url !== `/deals?deal=${row.deal_id}&email=${row.activity_id}`)) {
+      throw new Error("Invalid filing");
+    }
+    return row;
+  });
+  return { filings, checked_count: payload.checked_count, total_count: payload.total_count };
 }
 
 export function parseMarkedUpdates(payload, ids) {

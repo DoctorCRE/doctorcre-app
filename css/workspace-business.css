@@ -103,6 +103,8 @@ body:has(#placeBack:not([hidden])) .app-layout-topbar .app-layout-title { displa
 /* The panel's id outranks app-shell.css's plain heading color. */
 .row-name[data-relationship], #recordPanel #recordTitle[data-relationship] { color: var(--rel); }
 .row-name[data-relationship], .rel-word { display: inline-flex; align-items: center; gap: var(--space-2); }
+body[data-directory="vendors"] .record-row .row-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body[data-directory="vendors"] .record-row .rel-shape { margin-inline-end: var(--space-2); vertical-align: -1px; }
 .rel-shape { flex: none; width: 12px; height: 12px; color: var(--rel); }
 .rel-word { color: var(--fg-muted); font-size: var(--font-size-1); white-space: nowrap; }
 .want-tag { flex: none; padding: 0 6px; border-radius: 5px; background: var(--surface-3); color: var(--fg-muted); font-size: var(--font-size-1); line-height: 18px; white-space: nowrap; }
@@ -263,13 +265,12 @@ body.record-open { overflow: hidden; }
   /* The chip bar's Clear all already sits under the folded filters. */
   body[data-directory="clients"] .filter-row-actions { display: none; }
   /* A vendor is two lines: the colored name and its relationship word, then the territory and the last contact. Each line splits its own width. */
-  body[data-directory="vendors"] :is(.record-row, .record-row:has(.contact-note)) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--space-3); padding-block: var(--space-2); }
+  body[data-directory="vendors"] .record-list:has([data-quick-menu]) { margin-inline-end: calc(-1 * var(--space-3)); }
+  body[data-directory="vendors"] :is(.record-row, .record-row:has(.contact-note)) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--space-2); padding: var(--space-2) var(--space-1); }
   body[data-directory="vendors"] .record-row .row-facts { display: contents; }
   body[data-directory="vendors"] .record-row .row-facts::after { content: ""; order: 3; flex-basis: 100%; }
   body[data-directory="vendors"] .record-row :is([data-fact="Location"], [data-fact="Category"], .row-foot) { display: none; }
-  body[data-directory="vendors"] .record-row .row-head { order: 1; flex: 1 1 0; flex-wrap: nowrap; }
-  body[data-directory="vendors"] .record-row .row-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  body[data-directory="vendors"] .record-row .rel-shape { margin-inline-end: var(--space-2); vertical-align: -1px; }
+  body[data-directory="vendors"] .record-row .row-head { order: 1; flex: 1 1 0; flex-wrap: nowrap; column-gap: var(--space-1); }
   body[data-directory="vendors"] .record-row [data-fact="Relationship"] { order: 2; }
   body[data-directory="vendors"] .record-row [data-fact="Territory"] { order: 4; flex: 1 1 0; }
   body[data-directory="vendors"] .record-row [data-fact="Territory"] .fact-value { color: var(--fg-muted); }
@@ -392,7 +393,7 @@ body[data-directory="clients"] #applyFilters { display: none; }
   body[data-directory="vendors"] :is(.record-list > *, .record-row) { grid-column: 1 / -1; }
   body[data-directory="vendors"] :is(.record-item, .record-row) { display: grid; grid-template-columns: subgrid; }
   body[data-directory="vendors"] :is(.record-row, .record-row:has(.contact-note), .list-head) { grid-template-areas: "head facts note owner"; }
-  body[data-directory="vendors"] .row-facts { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); --territory: 2; }
+  body[data-directory="vendors"] .row-facts { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); column-gap: var(--space-4); --territory: 2; }
   body[data-directory="vendors"] [data-fact="Relationship"] { grid-column: 1; }
   body[data-directory="vendors"] [data-fact="Territory"] { grid-column: var(--territory); }
   body[data-directory="vendors"] :is([data-fact="Category"], [data-fact="Location"]) { display: none; }
@@ -743,7 +744,10 @@ body[data-card-open] .app-layout-main { padding-inline-end: calc(clamp(340px, 28
   .vendor-territories > button { min-height: var(--touch); }
 }
 
-.vendor-territories + .table-filters { margin-bottom: var(--space-1); }
+.vendor-table-controls { position: relative; }
+.vendor-table-controls:has(.vendor-territories[hidden]) { display: none; }
+.table-toolbar { display: contents; }
+.vendor-territories + .table-toolbar .table-filters { margin-bottom: var(--space-1); }
 .vendor-territories .tile-n { margin-inline-start: auto; font-size: var(--font-size-1); }
 
 @media (min-width: 768px) and (pointer: fine) {
@@ -783,3 +787,34 @@ html[data-vendor-territory-tiles] .business-shell:has(.vendor-territories:not([h
 .vendor-outreach p, .vendor-outreach .action { margin: 0; }
 .record-panel-body .vendor-outreach :is(.action, summary) { min-height: max(44px, var(--touch)); }
 .vendor-email-contacts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+.party-step-fields { display: grid; min-width: 0; gap: var(--space-2); padding: 0; margin: var(--space-2) 0; border: 0; }
+.party-step-fields > label { display: grid; gap: var(--space-1); }
+[data-party-step] summary { min-height: var(--touch); line-height: var(--touch); cursor: pointer; }
+[data-step-summary] { overflow-wrap: anywhere; }
+[data-step-summary] small { color: var(--fg-muted); }
+.party-step-fields :is(input, textarea, select) { min-width: 0; min-height: var(--touch); padding: var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; }
+.record-list:has([data-quick-menu]) { padding-inline-end: calc(var(--touch) + var(--space-1)); }
+.record-item:has(> [data-quick-menu]) { position: relative; min-height: var(--touch); }
+.record-item > [data-quick-menu] { position: absolute; inset-block-start: 0; inset-inline-end: calc(0px - var(--touch) - var(--space-1)); width: var(--touch); height: var(--touch); padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--fg-muted); cursor: pointer; }
+.record-item > [data-quick-menu]:is(:hover, :focus-visible) { background: var(--surface-2); color: var(--fg); }
+
+.table-toolbar:has(> .directory-selection:not([hidden])) { display: flex; align-items: start; gap: var(--space-2); }
+.directory-selection { flex: none; }
+.directory-selection-results { max-height: min(16rem, 40dvh); overflow-y: auto; overflow-wrap: anywhere; }
+.directory-selection-dialog form:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.directory-selection > button, :is(.directory-selection-dialog, .directory-selection-review) :is(button, select, textarea) { max-width: 100%; min-height: var(--touch); padding: var(--space-1) var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; }
+.directory-selection > button:focus-visible, :is(.directory-selection-dialog, .directory-selection-review) :focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
+.directory-selection > button { border-radius: var(--radius-round); }
+@media (min-width: 768px) and (pointer: fine) {
+  .directory-selection > button { min-height: 28px; padding: 0 var(--space-3); font-size: var(--font-size-1); }
+}
+:is(.directory-selection-dialog, .directory-selection-review) { width: min(32rem, calc(100vw - 2 * var(--space-4))); max-height: 80dvh; padding: var(--space-4); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-3); background: var(--surface-1); color: var(--fg); }
+:is(.directory-selection-dialog, .directory-selection-review)::backdrop { background: rgb(0 0 0 / .55); }
+.directory-selection-review button + button { margin-inline-start: var(--space-2); }
+.record-list:has(.directory-select) { padding-inline-end: calc(2 * (var(--touch) + var(--space-1))); }
+.record-item > .directory-select { position: absolute; inset-block-start: 0; inset-inline-end: calc(-2 * var(--touch) - var(--space-1)); display: grid; place-items: center; width: var(--touch); height: var(--touch); cursor: pointer; }
+.directory-select input { width: 1rem; height: 1rem; margin: 0; cursor: inherit; }
+@media (hover: hover) and (pointer: fine) {
+  .record-item:not(:hover, :focus-within) > .directory-select:not(:has(:checked)) { opacity: 0; }
+}

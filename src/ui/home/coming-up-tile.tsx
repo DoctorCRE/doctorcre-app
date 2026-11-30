@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { comingUp, parseCriticalDates } from "./deal-tiles";
-import { counted, useHomeFold } from "./fold";
-import { day, PlaceholderTile } from "./sections";
+import { lateDays } from "./sections";
 
 const weekday = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
 
@@ -15,52 +14,59 @@ async function readDates(signal: AbortSignal) {
 }
 
 /** Open critical dates on open deals in the next 14 days; each row opens Calendar on its day. */
-export function ComingUpTile() {
-  const fold = useHomeFold();
-  const { data, isPending } = useQuery({
+export function ComingUpTile({ today }: { today: string }) {
+  const dates = useQuery({
     queryKey: ["home-coming-up"],
     queryFn: ({ signal }) => readDates(signal),
     // eslint-disable-next-line no-restricted-syntax -- The critical dates read once a minute while visible and online.
     refetchInterval: () => (navigator.onLine && document.visibilityState === "visible" ? 60_000 : false),
   });
-  if (isPending) return <PlaceholderTile />;
-  if (!data)
-    return (
-      <p className="home-tile-status" role="status">
-        Coming up unavailable.
-      </p>
-    );
-  const rows = comingUp(data, day(new Date()));
-  if (!rows.length) return null;
-  const nextDates = counted(rows.length, "date in the next 14 days", "dates in the next 14 days");
+  const rows = dates.data ? comingUp(dates.data, today) : [];
   return (
-    <section className="home-slice home-coming-up" aria-label="Coming up">
+    <section className="home-slice home-coming-up" aria-label="Critical Dates (14d)">
       <header>
         <h2 tabIndex={-1}>
-          Coming up{" "}
-          <span>
-            <a href="/calendar">{rows.length}</a>
-          </span>
+          Critical Dates <span>(14d)</span>
         </h2>
-        <button {...fold.disclosure} aria-label={`Coming up ${nextDates}`}>
-          {nextDates}
-        </button>
+        <a className="home-tile-door" aria-label="Calendar" href="/calendar">
+          Calendar
+        </a>
       </header>
-      <section {...fold.list} aria-label="Coming up dates">
-        <ul>
-          {rows.map((row) => (
-            <li key={row.id}>
-              <a href={`/calendar?day=${row.day}`}>
-                <time className="home-today-time" dateTime={row.day}>
-                  {weekday.format(new Date(`${row.day}T00:00:00Z`))}
-                </time>
-                <span className="home-today-title">{row.kind}</span>
-                <span className="home-today-context"> · {row.dealName}</span>
-              </a>
-            </li>
-          ))}
+      {dates.isError && (
+        <p role="status" className="home-tile-status">
+          Coming up unavailable.
+        </p>
+      )}
+      {dates.isPending && (
+        <p role="status" className="home-tile-status">
+          Loading critical dates…
+        </p>
+      )}
+      {dates.data && !rows.length && <p className="home-tile-status">No critical dates in the next 14 days.</p>}
+      {!!rows.length && (
+        <ul aria-label="Upcoming critical dates">
+          {rows.map((row) => {
+            const days = lateDays(today, row.day);
+            return (
+              <li key={row.id}>
+                <a href={`/calendar?day=${row.day}`}>
+                  <time className="home-today-time" dateTime={row.day}>
+                    {weekday.format(new Date(row.day))}
+                  </time>
+                  <span className="home-today-title">{row.kind}</span>
+                  <span className="home-today-context">{row.dealName}</span>
+                  <span
+                    className="home-date-urgency"
+                    data-urgency={days <= 3 ? "urgent" : days <= 7 ? "soon" : undefined}
+                  >
+                    {days === 0 ? "Today" : `${days}d`}
+                  </span>
+                </a>
+              </li>
+            );
+          })}
         </ul>
-      </section>
+      )}
     </section>
   );
 }

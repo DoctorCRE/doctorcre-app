@@ -56,7 +56,7 @@ test("the Monday review week starts on the Monday holding today", () => {
   assert.equal(reviewWeek("2026-11-30"), "2026-11-30");
 });
 
-test("the Deals heading counts the Monday review's own items, so its parts add up to the review total", () => {
+test("the Deals heading reads the engine count independently of Monday review progress", () => {
   const deal = (state: string, workspace_kind: string, operating_state: string, reviewed: unknown = null) => ({
     deal_id: "d",
     state,
@@ -75,8 +75,8 @@ test("the Deals heading counts the Monday review's own items, so its parts add u
     { party_id: "p", state: "open", reviewed: null },
     { party_id: "p", state: "dropped", reviewed: null },
   ];
-  assert.deepEqual(reviewCounts({ items }), {
-    open: 2,
+  assert.deepEqual(reviewCounts({ items, open_deals: { count: 1 } }), {
+    open: 1,
     parked: 1,
     national: 2,
     prospects: 1,
@@ -85,6 +85,12 @@ test("the Deals heading counts the Monday review's own items, so its parts add u
     reviewed: 1,
     total: 9,
   });
+  assert.equal(reviewCounts({ items, open_deals: { count: 0 } }).open, 0);
+  for (const open_deals of [undefined, { status: "unavailable" }, { count: -1 }, { count: "2" }]) {
+    const counts = reviewCounts({ items, open_deals });
+    assert.equal(counts.open, null);
+    assert.equal(counts.total, items.length);
+  }
   assert.throws(() => reviewCounts({ items: [null] }));
 });
 

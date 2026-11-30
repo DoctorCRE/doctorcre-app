@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { filedSendOutcomeHtml } from "./send-outcome.ts";
+
 export type ActivityPorts = {
   businessDay: (when: Date) => string;
   compareInstants: (left: string, right: string) => number;
@@ -31,6 +34,7 @@ type ActivityItem = {
   text: string;
   /** A filed email, opened as its conversation. */
   email?: string;
+  sendMark?: string;
   /** A finished tour's visited properties. */
   properties?: string[];
   /** An activity whose deal attribution the open item can show. */
@@ -40,7 +44,7 @@ type ActivityItem = {
 };
 
 type ItemFacts = Pick<ActivityItem, "id" | "filter" | "who" | "title"> &
-  Partial<Pick<ActivityItem, "text" | "email" | "properties" | "activity">> & { when: unknown };
+  Partial<Pick<ActivityItem, "text" | "email" | "sendMark" | "properties" | "activity">> & { when: unknown };
 
 const CALLS = new Set(["call", "meeting", "tour"]);
 const ENDED_STEPS = new Map([
@@ -231,7 +235,9 @@ export function activityItems(
           : text(entry.sender_name) || text(entry.sender) || "Unknown sender",
         title,
         ...activityOf(id),
-        ...(meeting ? { text: [title, activitySummaries.get(id)].filter(Boolean).join("\n") } : { email: id }),
+        ...(meeting
+          ? { text: [title, activitySummaries.get(id)].filter(Boolean).join("\n") }
+          : { email: id, sendMark: filedSendOutcomeHtml(entry.send_outcome, id) }),
         ...(visited.length ? { properties: visited } : {}),
       },
       now,
@@ -418,7 +424,7 @@ export function renderDealActivity(
           const meta = who && when ? `${who} · ${when}` : who || when;
           const hidden = selected !== "all" && item.filter !== selected;
           const current = item.key === opened?.key ? ' aria-current="true"' : "";
-          return `<li class="activity-row" data-activity-kind="${item.filter}"${hidden ? " hidden" : ""}><button type="button" class="activity-open" data-activity-open="${esc(item.key)}"${current}><span class="activity-title">${esc(item.title)}</span><span class="activity-meta">${meta}</span></button></li>`;
+          return `<li class="activity-row" data-activity-kind="${item.filter}"${hidden ? " hidden" : ""}><button type="button" class="activity-open" data-activity-open="${esc(item.key)}"${current}><span class="activity-title">${esc(item.title)}</span><span class="activity-meta">${item.sendMark ?? ""}${meta}</span></button></li>`;
         })
         .join("")}</ol></section>`;
     })
@@ -482,5 +488,248 @@ function openItemHtml(
     ? `<button type="button" class="btn btn-quiet" data-attribution-id="${esc(item.activity)}" aria-expanded="false">Show deal attribution</button>`
     : "";
   return `<section class="activity-pane" aria-labelledby="activityPaneTitle"><header class="activity-pane-head"><h3 id="activityPaneTitle" tabindex="-1">${esc(oneLine(heading))}</h3><div class="activity-pane-actions">${actions}<button type="button" class="btn btn-quiet" data-activity-close><span class="activity-close-wide">Close</span><span class="activity-close-narrow">Back</span></button></div></header>
-    <p class="activity-meta">${meta}</p><div class="activity-pane-body">${body}${visited}</div>${attribution}</section>`;
+    <p class="activity-meta">${item.sendMark ?? ""}${meta}</p><div class="activity-pane-body">${body}${visited}</div>${attribution}</section>`;
+}
+
+const findKind = z.enum(["email", "note", "call"]);
+const findField = z.enum(["message", "earlier_text", "summary"]);
+const findItem = z.object({ activity_id: z.guid(), kind: findKind, happened_at: z.iso.datetime() });
+const findMatch = z.object({
+  field: findField,
+  occurrence: z.int().positive(),
+  offset: z.int().nonnegative(),
+  length: z.int().positive(),
+  revision: z.string(),
+});
+const findPage = z.object({
+  matches: z.array(findItem.extend({ excerpt: z.string(), match: findMatch })).max(20),
+  next_cursor: z.string().nullable(),
+});
+const findSource = findItem.extend({
+  fields: z.array(z.object({ field: findField, text: z.string(), revision: z.string() })),
+});
+const findThread = z.object({
+  thread: z.array(
+    findItem.pick({ activity_id: true, happened_at: true }).extend({
+      sender_name: z.string().nullable(),
+      body: z.string(),
+      folded: z.string().nullable(),
+    }),
+  ),
+});
+const findLabel = { email: "Email", note: "Note", call: "Call" } as const;
+
+type ActivityHit = z.infer<typeof findPage>["matches"][number];
+type ExactActivity = z.infer<typeof findSource>;
+type FindRead = (path: string, signal: AbortSignal) => Promise<unknown>;
+type FindPorts = Pick<ActivityPorts, "escapeText" | "sourceTime">;
+
+function exactActivityHtml(
+  source: ExactActivity,
+  hit: ActivityHit,
+  messages: z.infer<typeof findThread>["thread"],
+  { escapeText: esc, sourceTime }: FindPorts,
+) {
+  const field = source.fields.find(({ field }) => field === hit.match.field);
+  let focused = false;
+  const textHtml = (text: string, isTarget: boolean) => {
+    if (!isTarget || field?.revision !== hit.match.revision || field.text !== text) return esc(text);
+    // The engine counts Unicode code points. String.slice counts UTF-16 code units.
+    const chars = Array.from(text);
+    const { offset, length } = hit.match;
+    if (offset + length > chars.length) return esc(text);
+    focused = true;
+    return (
+      esc(chars.slice(0, offset).join("")) +
+      `<mark tabindex="-1">${esc(chars.slice(offset, offset + length).join(""))}</mark>` +
+      esc(chars.slice(offset + length).join(""))
+    );
+  };
+  const changed = () => (focused ? "" : '<p role="status" tabindex="-1">This match changed since you searched.</p>');
+  const heading = `<h3>${findLabel[source.kind]} · ${esc(sourceTime(source.happened_at))}</h3>`;
+  if (source.kind !== "email") {
+    const summary = textHtml(source.fields.find(({ field }) => field === "summary")?.text ?? "", true);
+    return `${heading}${changed()}<p>${summary}</p>`;
+  }
+  const thread = messages
+    .map((message) => {
+      const target = message.activity_id === source.activity_id;
+      const body = textHtml(message.body, target && hit.match.field === "message");
+      const earlier = message.folded
+        ? `<details${target && hit.match.field === "earlier_text" ? " open" : ""}><summary>Show earlier text</summary><p>${textHtml(message.folded, target && hit.match.field === "earlier_text")}</p></details>`
+        : "";
+      return `<article class="activity-message"><h4>
+          From ${esc(message.sender_name || "an unknown sender")} · <time datetime="${esc(message.happened_at)}">${esc(sourceTime(message.happened_at))}</time>
+          </h4>${target ? changed() : ""}<p>${body}</p>${earlier}</article>`;
+    })
+    .join("");
+  return heading + thread;
+}
+
+export function openActivityFind({
+  deal,
+  read,
+  ports,
+  onClose,
+}: {
+  deal: string;
+  read: FindRead;
+  ports: FindPorts;
+  onClose: (restore: boolean) => void;
+}) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "dialog activity-find";
+  dialog.setAttribute("aria-labelledby", "activityFindTitle");
+  dialog.innerHTML = `<header>
+    <div><h2 id="activityFindTitle">Find in Activity</h2><button class="btn btn-quiet" type="button" data-find-back hidden>Back to results</button></div>
+    <button class="btn btn-quiet" type="button" data-find-close>Close Find</button>
+    </header>
+    <div class="dialog-body">
+      <div data-find-search>
+        <form class="activity-find-form">
+          <label for="activityFindQuery">Search emails, notes and calls</label>
+          <input id="activityFindQuery" type="search" name="query" maxlength="120" required autofocus>
+          <button class="btn" type="submit">Find</button>
+        </form>
+        <p role="status" data-find-status></p>
+        <ol class="activity-find-results"></ol>
+        <button class="btn btn-quiet" type="button" data-find-more hidden>More matches</button>
+      </div>
+      <div class="activity-find-source" hidden></div>
+    </div>`;
+  const search = dialog.querySelector<HTMLElement>("[data-find-search]");
+  const form = dialog.querySelector("form");
+  const query = dialog.querySelector("input");
+  const status = dialog.querySelector("[data-find-status]");
+  const results = dialog.querySelector("ol");
+  const more = dialog.querySelector<HTMLButtonElement>("[data-find-more]");
+  const back = dialog.querySelector<HTMLButtonElement>("[data-find-back]");
+  const current = dialog.querySelector<HTMLElement>(".activity-find-source");
+  if (!search || !form || !query || !status || !results || !more || !back || !current) return;
+  const base = `/api/engine/deals/${encodeURIComponent(deal)}`;
+  let pending: AbortController | undefined;
+  let submitted = "";
+  let cursor: string | null = null;
+  let openedFrom: HTMLButtonElement | undefined;
+  let resultsTop = 0;
+
+  const esc = ports.escapeText;
+  async function run<T>(operation: (signal: AbortSignal) => Promise<T>, apply: (value: T) => void, fail: () => void) {
+    pending?.abort();
+    const request = new AbortController();
+    pending = request;
+    try {
+      const value = await operation(request.signal);
+      if (!request.signal.aborted) apply(value);
+    } catch {
+      if (!request.signal.aborted) fail();
+    } finally {
+      if (pending === request) pending = undefined;
+    }
+  }
+
+  const openHit = (hit: ActivityHit, button: HTMLButtonElement) => {
+    openedFrom = button;
+    resultsTop = dialog.scrollTop;
+    search.hidden = true;
+    current.hidden = false;
+    back.hidden = false;
+    if (pending) {
+      status.textContent = "";
+      more.hidden = cursor === null;
+    }
+    back.focus();
+    current.innerHTML = '<p role="status">Opening the Activity item…</p>';
+    const id = encodeURIComponent(hit.activity_id);
+    void run(
+      async (signal) => {
+        const source = findSource.parse(await read(`${base}/activity/${id}`, signal));
+        if (source.activity_id !== hit.activity_id || source.kind !== hit.kind)
+          throw new Error("Unexpected Activity item");
+        const messages =
+          source.kind === "email" ? findThread.parse(await read(`${base}/emails/${id}`, signal)).thread : [];
+        if (source.kind === "email" && !messages.some(({ activity_id }) => activity_id === source.activity_id))
+          throw new Error("Email unavailable");
+        return exactActivityHtml(source, hit, messages, ports);
+      },
+      (html) => {
+        current.innerHTML = html;
+        const target = current.querySelector<HTMLElement>('mark, [role="status"]');
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "center" });
+      },
+      () => {
+        current.innerHTML = '<p role="status">Couldn’t open this Activity item.</p>';
+      },
+    );
+  };
+
+  const loadMatches = (text: string, after: string | null) => {
+    status.textContent = "Searching…";
+    more.hidden = true;
+    const params = new URLSearchParams({ query: text });
+    if (after !== null) params.set("cursor", after);
+    void run(
+      async (signal) => findPage.parse(await read(`${base}/activity/find?${params}`, signal)),
+      (page) => {
+        cursor = page.next_cursor;
+        more.hidden = cursor === null;
+        const firstNew = results.childElementCount;
+        for (const hit of page.matches) {
+          const row = document.createElement("li");
+          row.innerHTML = `<button class="activity-open" type="button"><span class="activity-meta">${findLabel[hit.kind]} · ${esc(ports.sourceTime(hit.happened_at))}${hit.match.occurrence > 1 ? ` · Match ${hit.match.occurrence}` : ""}</span><span>${esc(hit.excerpt)}</span></button>`;
+          const button = row.querySelector("button");
+          button?.addEventListener("click", () => openHit(hit, button));
+          results.append(row);
+        }
+        status.textContent = results.childElementCount ? "" : "No matches in this deal’s Activity.";
+        if (after !== null) (results.children[firstNew]?.querySelector("button") ?? query).focus();
+      },
+      () => {
+        status.textContent = "Couldn’t search this deal’s Activity.";
+        more.hidden = cursor === null;
+      },
+    );
+  };
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = query.value.trim();
+    if (!text) {
+      status.textContent = "Enter a word or phrase to search.";
+      return;
+    }
+    submitted = text;
+    cursor = null;
+    results.replaceChildren();
+    loadMatches(submitted, null);
+  });
+  more.addEventListener("click", () => {
+    if (cursor !== null) loadMatches(submitted, cursor);
+  });
+  back.addEventListener("click", () => {
+    pending?.abort();
+    current.replaceChildren();
+    current.hidden = true;
+    back.hidden = true;
+    search.hidden = false;
+    openedFrom?.focus({ preventScroll: true });
+    dialog.scrollTop = resultsTop;
+  });
+  const active = document.activeElement;
+  function close(restore = true) {
+    pending?.abort();
+    dialog.close();
+    dialog.remove();
+    if (restore && active instanceof HTMLElement) active.focus({ preventScroll: true });
+    onClose(restore);
+  }
+  dialog.querySelector("[data-find-close]")?.addEventListener("click", () => close());
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    close();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  return () => close(false);
 }

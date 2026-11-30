@@ -92,6 +92,25 @@
   overflow-wrap: anywhere;
   border-block-end: 1px solid var(--surface-2);
 }
+.doc-chat__visual { min-inline-size: 0; }
+.doc-chat__visual h3 { margin: 0 0 var(--space-2); font-size: inherit; }
+.doc-chat__visual .doc-chat__table { min-inline-size: max(100%, 18rem); table-layout: auto; }
+.doc-chat__chart { inline-size: 360px; max-inline-size: 100%; color: var(--fg-muted); }
+.doc-chat__chart svg { display: block; inline-size: 100%; }
+.doc-chat__chart-target { cursor: pointer; }
+.doc-chat__chart-target:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
+.doc-chat__chart-selection { margin-block: var(--space-2); padding: var(--space-2); background: var(--surface-1); border-radius: var(--radius-2); }
+.doc-chat__chart-values { margin-block: var(--space-2) 0; padding-inline-start: var(--space-5); }
+.doc-chat__chart-values > li { margin-block-end: var(--space-2); }
+.doc-chat__diagram { display: block; color: var(--fg-muted); }
+.doc-chat__diagram text { fill: var(--fg); font: 14px/20px monospace; }
+.doc-chat__diagram-heading > text { font-weight: var(--font-weight-strong); }
+.doc-chat__diagram-group { fill: var(--surface-1); stroke: var(--surface-2); }
+.doc-chat__diagram-node { fill: var(--surface-1); stroke: currentColor; }
+.doc-chat__diagram-edge > path, .doc-chat__diagram-spine { fill: none; stroke: currentColor; }
+.doc-chat__diagram-arrow { fill: currentColor; }
+.doc-chat__diagram-edge-label > rect { fill: var(--surface-1); }
+.doc-chat__diagram-text { margin-block: var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .doc-chat__question {
   justify-self: end;
   max-inline-size: 80%;

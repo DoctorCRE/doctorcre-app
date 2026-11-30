@@ -37,7 +37,7 @@ async function openClients(
   width: number,
   height: number,
   theme = "dark",
-  tiles: (owner: string | null) => TilesAnswer = tilesFor,
+  tiles: (owner: string | null) => TilesAnswer | Promise<TilesAnswer> = tilesFor,
 ) {
   const server = await startFixtureServer();
   t.after(() => server.stop());
@@ -47,13 +47,13 @@ async function openClients(
   await page.addInitScript((saved) => localStorage.setItem("dealroom-theme", saved), theme);
   const asked: URL[] = [];
   await page.route("https://**", (r) => r.abort());
-  await page.route("**/api/v1/business/**", (r) => {
+  await page.route("**/api/v1/business/**", async (r) => {
     const url = new URL(r.request().url());
     if (url.pathname === "/api/v1/business/clients") asked.push(url);
     // The fixture is declared as a loose record; the tiles ride beside its list answer.
     const payload = directoryFixture(url.href) as Record<string, unknown>;
     if (url.searchParams.get("tiles") === "true") {
-      const answer = tiles(url.searchParams.get("owner"));
+      const answer = await tiles(url.searchParams.get("owner"));
       if (answer === "refused") return r.fulfill({ status: 503, json: { error: { code: "DEPENDENCY_UNAVAILABLE" } } });
       payload.tiles = answer;
     }
@@ -190,6 +190,73 @@ test("Inside a tile its chips count and filter its clients, and Clients goes bac
   ]);
 });
 
+for (const [width, height] of [
+  [390, 844],
+  [1440, 900],
+] as const) {
+  test(`Clients status chips refresh with the list at ${width}px`, async (t) => {
+    let parked = false;
+    const finishCounts = Promise.withResolvers<void>();
+    t.after(() => finishCounts.resolve());
+    const { page, asked } = await openClients(t, width, height, "light", async (owner) => {
+      const tiles = tilesFor(owner);
+      if (!parked) return tiles;
+      await finishCounts.promise;
+      return { ...tiles, all: mix(120, 11, 30) };
+    });
+    await page.route("**/api/v1/business/clients?**", (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.has("tiles")) return route.fallback();
+      const payload = directoryFixture(url.href);
+      assert.ok("rows" in payload && Array.isArray(payload.rows) && payload.rows.length);
+      const [first, ...rest] = payload.rows;
+      return route.fulfill({
+        json: {
+          ...payload,
+          rows: [
+            {
+              ...first,
+              name: "Example Quartz Clinic",
+              recorded_status: parked ? "cold" : "active_deal",
+              recorded_status_label: parked ? "Cold" : "Active deal",
+              active_deals: [],
+            },
+            ...rest,
+          ],
+        },
+      });
+    });
+    await page.locator("a.directory-tile", { hasText: "All clients" }).click();
+    const rowStatus = page.locator(".record-row", { hasText: "Example Quartz Clinic" }).locator('[data-fact="Status"]');
+    const chips = page.locator("#tableFilters");
+    await rowStatus.getByText("Open deal", { exact: true }).waitFor();
+    await chips.getByRole("button", { name: "Open deal 12", exact: true }).waitFor();
+
+    parked = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await rowStatus.getByText("No deal yet", { exact: true }).waitFor();
+    await t.test("keyboard focus stays on the status chip after delayed counts arrive", async () => {
+      await chips.getByRole("button", { name: "Past client 30", exact: true }).focus();
+      await page.keyboard.press("Shift+Tab");
+      const previous = chips.getByRole("button", { name: "Open deal 12", exact: true });
+      assert.equal(await previous.evaluate((chip) => chip === document.activeElement), true);
+
+      finishCounts.resolve();
+      const refreshed = chips.getByRole("button", { name: "Open deal 11", exact: true });
+      await refreshed.waitFor();
+      assert.equal(await refreshed.evaluate((chip) => chip === document.activeElement), true);
+    });
+    assert.equal(await chips.getByRole("button", { name: "No deal yet 79", exact: true }).count(), 1);
+    assert.equal(
+      asked
+        .filter((url) => url.searchParams.get("tiles") === "true")
+        .at(-1)
+        ?.searchParams.get("owner") ?? "all",
+      "all",
+    );
+  });
+}
+
 test("A tile's link counts its chips without opening the tiles first", async (t) => {
   const { page, asked } = await openClients(t, 1280, 640);
   await page.goto(new URL("/clients?practice_type=dental&owner=dell", page.url()).href);
@@ -268,3 +335,90 @@ test("Light theme", async (t) => {
     });
   }
 });
+
+for (const [width, height] of [
+  [390, 844],
+  [1440, 900],
+] as const) {
+  test(`first saved Client view checks the other owner's practice types before navigating at ${width}px`, async (t) => {
+    const { page, asked } = await openClients(t, width, height);
+    const origin = new URL(page.url()).origin;
+    const views = page.getByRole("button", { name: "Views", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Views" });
+    await page.goto(`${origin}/clients?practice_type=Dental&owner=dell&sort=status`);
+    await views.click({ timeout: 5000 });
+    await dialog.getByRole("textbox", { name: "View name" }).fill("Dell dental");
+    await dialog.getByRole("button", { name: "Save current view" }).click();
+    await dialog.getByText("View saved on this device.").waitFor();
+    await page.goto(`${origin}/clients?owner=joe`);
+    await page.locator("a.directory-tile", { hasText: "Dental" }).waitFor();
+    const initialUrl = page.url();
+    const atRestore = asked.length;
+    const gate = Promise.withResolvers<void>();
+    const checking = Promise.withResolvers<void>();
+    await page.route("**/api/v1/business/clients?**", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("owner") !== "dell" || url.searchParams.get("tiles") !== "true") return route.fallback();
+      checking.resolve();
+      await gate.promise;
+      const tiles = tilesFor("dell");
+      return route.fulfill({
+        json: {
+          ...directoryFixture(url.href),
+          tiles: { ...tiles, practice_types: tiles.practice_types.filter((tile) => tile.practice_type !== "Dental") },
+        },
+      });
+    });
+    await views.click();
+    try {
+      await dialog.getByRole("button", { name: "Dell dental", exact: true }).click();
+      const outcome = await Promise.race([
+        checking.promise.then(() => "checked"),
+        page.waitForURL((url) => url.searchParams.get("owner") === "dell", { timeout: 5000 }).then(() => "navigated"),
+      ]);
+      assert.equal(outcome, "checked", "first restore checks the saved owner before navigating");
+      assert.equal(page.url(), initialUrl);
+    } finally {
+      gate.resolve();
+    }
+    await page.getByText("Some saved filters are unavailable.", { exact: true }).waitFor();
+    await page.waitForURL((url) => url.searchParams.get("owner") === "dell");
+    const restored = new URL(page.url()).searchParams;
+    assert.equal(restored.has("practice_type"), false);
+    assert.equal(restored.get("sort"), "status");
+    assert.ok(asked.slice(atRestore).every((url) => !url.searchParams.has("practice_type")));
+  });
+}
+
+for (const width of [390, 1440])
+  test(`Client views replace names, restore filters and stay with the partner at ${width}px`, async (t) => {
+    const { page } = await openClients(t, width, 900);
+    const origin = new URL(page.url()).origin;
+    const dialog = page.getByRole("dialog", { name: "Views" });
+    for (const { name, path } of [
+      { name: "Dental work", path: "/clients?practice_type=Dental&owner=joe&sort=name" },
+      { name: "All clients", path: "/clients?all=true&sort=owner" },
+      { name: "Dental work", path: "/clients?practice_type=Dental&owner=joe&sort=status" },
+    ]) {
+      await page.goto(`${origin}${path}`);
+      await page.getByRole("button", { name: "Views", exact: true }).click({ timeout: 5000 });
+      await dialog.getByRole("textbox", { name: "View name" }).fill(name);
+      await dialog.getByRole("button", { name: "Save current view" }).click();
+      await dialog.getByRole("button", { name, exact: true }).waitFor();
+    }
+    await page.goto(`${origin}/clients`);
+    await page.getByRole("button", { name: "Views", exact: true }).click();
+    await dialog.getByRole("button", { name: "Dental work", exact: true }).click();
+    await page.waitForURL((url) => url.searchParams.get("practice_type") === "Dental");
+    assert.equal(new URL(page.url()).searchParams.get("owner"), "joe");
+    assert.equal(new URL(page.url()).searchParams.get("sort"), "status");
+    await page.getByRole("button", { name: "Views", exact: true }).click();
+    await dialog.getByRole("button", { name: "All clients", exact: true }).click();
+    await page.waitForURL((url) => url.searchParams.get("sort") === "owner");
+    assert.equal(new URL(page.url()).searchParams.has("practice_type"), false);
+
+    await page.goto(`${origin}/clients?actor=dell`);
+    await page.getByRole("button", { name: "Views", exact: true }).click();
+    await dialog.getByText("No saved views").waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "Dental work", exact: true }).count(), 0);
+  });

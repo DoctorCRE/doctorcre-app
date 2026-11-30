@@ -19,6 +19,7 @@ type Shortcut = { keys: string[]; sequence?: boolean; or?: boolean; description:
 const shortcuts: Shortcut[] = [
   ...destinations.map(({ key, label }) => ({ keys: ["g", key], sequence: true, description: `Go to ${label}` })),
   { keys: ["/"], description: "Search this page, or open the quick switcher" },
+  { keys: ["N"], description: "Quick add" },
   { keys: ["?"], description: "Show keyboard shortcuts" },
   { keys: ["⌘/Ctrl", "K"], description: "Open search" },
   { keys: ["j", "↓"], or: true, description: "Next card (Home, Deals)" },
@@ -78,9 +79,7 @@ function arrowsStepCards(root: Document): boolean {
   return onCard && active.closest("[data-lifted]") === null;
 }
 
-// E and S click the focused Home row's own Done or Snooze button, so they share
-// that button's save path. They stand down in the same places arrows do, while
-// any item is open, and when the row or its button is not shown.
+// Use the row's own save control so the keyboard follows the same write path.
 function homeRowShortcut(root: Document, key: string): boolean {
   const action = key === "e" || key === "E" ? "done" : key === "s" || key === "S" ? "snooze" : null;
   if (!action || !arrowsStepCards(root) || root.querySelector(".home-inline-review")) return false;
@@ -88,18 +87,20 @@ function homeRowShortcut(root: Document, key: string): boolean {
   if (!(active instanceof HTMLElement) || active === root.body) return false;
   const row = active.closest<HTMLElement>("[data-inbox-row]");
   if (!row || !shown(row)) return false;
-  const button = Array.from(
-    row.querySelectorAll<HTMLButtonElement>(":scope > button.home-done, :scope > .inbox-actions > button"),
+  const control = Array.from(
+    row.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
+      ":scope > button.home-done, :scope > .home-done > input[type=checkbox], :scope > .inbox-actions > button",
+    ),
   ).find((node) => {
-    const text = node.textContent?.replace(/\s+/g, " ").trim() ?? "";
+    const text = (node.getAttribute("aria-label") ?? node.textContent)?.replace(/\s+/g, " ").trim() ?? "";
     return (
       !node.disabled &&
       shown(node) &&
       (action === "snooze" ? text === "Snooze" : text === "Mark done" || text === "Done")
     );
   });
-  if (!button) return false;
-  button.click();
+  if (!control) return false;
+  control.click();
   return true;
 }
 
@@ -138,7 +139,15 @@ function renderHelp(root: Document): HTMLDialogElement {
   return dialog;
 }
 
-export function mountKeyboardShortcuts({ root, openSearch }: { root: Document; openSearch: () => unknown }): {
+export function mountKeyboardShortcuts({
+  root,
+  openSearch,
+  openAdd,
+}: {
+  root: Document;
+  openSearch: () => unknown;
+  openAdd?: (event: KeyboardEvent) => void;
+}): {
   dispose(): void;
 } {
   const win = root.defaultView;
@@ -193,7 +202,8 @@ export function mountKeyboardShortcuts({ root, openSearch }: { root: Document; o
     else if (event.key === "/") {
       event.preventDefault();
       slash();
-    } else if (event.key === "?") {
+    } else if (event.key.toLowerCase() === "n") openAdd?.(event);
+    else if (event.key === "?") {
       event.preventDefault();
       showHelp();
     } else if (homeRowShortcut(root, event.key)) event.preventDefault();

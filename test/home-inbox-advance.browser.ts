@@ -68,15 +68,67 @@ const suggestion = (n: number, title: string, decisions = 1): Card => ({
   tile: "inbox",
 });
 
-// `remote.cards` is what the engine holds; a test changes it to finish work elsewhere.
-async function openHome(t: TestContext, initial: Card[], remote = { cards: initial }) {
+const replyTitle = "Send your reply about the sample tour";
+const tourSubject = "Sample tour";
+const thread = [
+  {
+    activity_id: id(91),
+    happened_at: "2026-11-25T14:00:00Z",
+    sender_name: "Maya Example",
+    body: "Please confirm the tour.",
+    folded: null,
+  },
+  {
+    activity_id: id(92),
+    happened_at: "2026-11-25T15:00:00Z",
+    sender_name: "Sam Example",
+    body: "Could we visit the larger suite?",
+    folded: "Earlier tour details.",
+  },
+];
+const replyId = id(40);
+const replyDecisions = [
+  { id: id(401), kind: "file_to_deal", activity_kind: "email", activity_id: id(91) },
+  { id: id(402), kind: "phase_move", activity_kind: "email", activity_id: id(92) },
+];
+const draftCard = (version: number): Card => ({
+  ...suggestion(40, replyTitle),
+  card_id: `reply_draft:${replyId}`,
+  item_id: `reply_draft:${replyId}`,
+  source_type: "email_proposal",
+  source_version: String(version),
+  base_version: `${version}:0:inbox`,
+  kind_label: "Reply draft",
+  primary_action: "Open",
+  reply_draft_id: replyId,
+  reply_draft_status: "pending",
+  suggestions: replyDecisions,
+  merged_source_ids: [replyId, ...replyDecisions.map(({ id }) => id)],
+});
+type HomeFixture = {
+  cards: Card[];
+  thread?: typeof thread;
+  draft?: { version: number; subject: string; body: string } & Record<string, unknown>;
+  submit?: (args: Record<string, unknown>) => unknown;
+  retry?: (args: Record<string, unknown>) => unknown;
+};
+
+async function openHome(
+  t: TestContext,
+  initial: Card[],
+  remote: HomeFixture = { cards: initial },
+  viewport = { width: 1440, height: 900 },
+  theme: "light" | "dark" = "light",
+) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, timezoneId: "America/Chicago" });
+  const page = await browser.newPage({ viewport, colorScheme: theme, timezoneId: "America/Chicago" });
   page.setDefaultTimeout(5000);
   await page.clock.setFixedTime(new Date("2026-11-25T16:00:00Z"));
-  await page.addInitScript(() =>
-    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ walkthroughSeen: { joe: true } })),
+  await page.addInitScript(
+    (theme) =>
+      localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } })),
+    theme,
   );
   await page.route("**/auth/session", (route) =>
     route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic" } }),
@@ -145,7 +197,34 @@ async function openHome(t: TestContext, initial: Card[], remote = { cards: initi
       );
       result = { next_step_id: args.id, status: "done", change_id: 2 };
     }
-    if (name === "read-engine-home-proposal")
+    if (name === "read-engine-home-card")
+      result = remote.cards.find((card) => card.item_id === args.item_id) ?? { state: "done", item_id: args.item_id };
+    if (name === "read-engine-home-draft" && args.id === replyId && remote.draft)
+      result = {
+        draft_id: replyId,
+        status: "pending",
+        to: "sam@example.test",
+        cc: "partner@example.test",
+        attachments: [],
+        source_activity: { id: id(92), subject: tourSubject },
+        thread: remote.thread ?? thread,
+        ...remote.draft,
+      };
+    if (name === "submit-engine-home-draft" && remote.submit) result = remote.submit(args);
+    if (name === "retry-engine-home-draft" && remote.retry) result = remote.retry(args);
+    const decision = replyDecisions.find(({ id }) => id === args.id);
+    if (name === "read-engine-home-proposal" && decision)
+      result = {
+        proposal_id: decision.id,
+        kind: decision.kind,
+        target_name: "Example Dental",
+        to_phase: "Legal",
+        evidence: "The tour moved to the larger suite.",
+        reason: "The tour moved to the larger suite.",
+        source_activity: { kind: "email", id: decision.activity_id, subject: tourSubject },
+        thread: remote.thread ?? thread,
+      };
+    else if (name === "read-engine-home-proposal")
       result = {
         proposal_id: args.id,
         kind: "next_step",
@@ -153,6 +232,7 @@ async function openHome(t: TestContext, initial: Card[], remote = { cards: initi
         what: "Send the floor plan",
         reason: "The manager asked.",
         evidence: "Can you send the plan?",
+        due_on: "2026-11-28",
       };
     if (name === "decide-engine-home-proposal") {
       remote.cards = remote.cards.flatMap((card) => {
@@ -182,7 +262,7 @@ test("Accepting an Inbox item keeps it open while decisions are left, then remov
     suggestion(12, "Send the plan to Pat"),
   ]);
   await page
-    .getByRole("region", { name: "Inbox", exact: true })
+    .getByRole("region", { name: "Action Queue", exact: true })
     .getByRole("link", { name: "Choose the deal for Maya's email" })
     .click();
   const first = pane(page, "Choose the deal for Maya's email");
@@ -195,21 +275,21 @@ test("Accepting an Inbox item keeps it open while decisions are left, then remov
         (button) => button.textContent === "Accept",
       ).length === 1,
   );
-  assert.deepEqual(await rowTitles(page, "Inbox"), ["Choose the deal for Maya's email", "Send the plan to Pat"]);
+  assert.deepEqual(await rowTitles(page, "Action Queue"), ["Choose the deal for Maya's email", "Send the plan to Pat"]);
   await accept.click();
   const second = pane(page, "Send the plan to Pat");
   await second.getByRole("button", { name: "Accept", exact: true }).waitFor();
   assert.equal(await first.count(), 0);
-  assert.deepEqual(await rowTitles(page, "Inbox"), ["Send the plan to Pat"]);
+  assert.deepEqual(await rowTitles(page, "Action Queue"), ["Send the plan to Pat"]);
   await second.getByRole("button", { name: "Accept", exact: true }).click();
   await second.waitFor({ state: "detached" });
-  assert.deepEqual(await rowTitles(page, "Inbox"), []);
+  assert.deepEqual(await rowTitles(page, "Action Queue"), []);
 });
 
 test("Mark done in an opened reminder removes its row and opens the next reminder, and the last one closes the pane", async (t) => {
   const page = await openHome(t, [step(1, "Call the sample practice"), step(2, "Send the sample floor plan")]);
   await page
-    .getByRole("region", { name: "Reminders", exact: true })
+    .getByRole("region", { name: "Your Moves", exact: true })
     .getByRole("link", { name: "Call the sample practice" })
     .click();
   const first = pane(page, "Call the sample practice");
@@ -217,10 +297,10 @@ test("Mark done in an opened reminder removes its row and opens the next reminde
   const second = pane(page, "Send the sample floor plan");
   await second.waitFor();
   assert.equal(await first.count(), 0);
-  assert.deepEqual(await rowTitles(page, "Reminders"), ["Send the sample floor plan"]);
+  assert.deepEqual(await rowTitles(page, "Your Moves"), ["Send the sample floor plan"]);
   await second.getByRole("button", { name: "Mark done", exact: true }).click();
   await second.waitFor({ state: "detached" });
-  assert.deepEqual(await rowTitles(page, "Reminders"), []);
+  assert.deepEqual(await rowTitles(page, "Your Moves"), []);
 });
 
 test("The opened item's heading says where it sits in its tile, and Next walks the rows as drawn, and moves on from an item finished elsewhere", async (t) => {
@@ -232,13 +312,13 @@ test("The opened item's heading says where it sits in its tile, and Next walks t
     ],
   };
   const page = await openHome(t, remote.cards, remote);
-  assert.deepEqual(await rowTitles(page, "Reminders"), [
+  assert.deepEqual(await rowTitles(page, "Your Moves"), [
     "Send the sample floor plan",
     "Book the sample tour",
     "Call the sample practice",
   ]);
   await page
-    .getByRole("region", { name: "Reminders", exact: true })
+    .getByRole("region", { name: "Your Moves", exact: true })
     .getByRole("link", { name: "Send the sample floor plan" })
     .click();
   const first = pane(page, "Send the sample floor plan");
@@ -259,7 +339,7 @@ test("Accepting one decision keeps the card open with the text typed into anothe
     suggestion(12, "Send the plan to Pat"),
   ]);
   await page
-    .getByRole("region", { name: "Inbox", exact: true })
+    .getByRole("region", { name: "Action Queue", exact: true })
     .getByRole("link", { name: "Choose the deal for Maya's email" })
     .click();
   const open = pane(page, "Choose the deal for Maya's email");
@@ -273,7 +353,7 @@ test("Accepting one decision keeps the card open with the text typed into anothe
 test("Finishing the last item on Home closes the pane and puts focus on a tile heading, not the whole page", async (t) => {
   const page = await openHome(t, [suggestion(12, "Send the plan to Pat")]);
   await page
-    .getByRole("region", { name: "Inbox", exact: true })
+    .getByRole("region", { name: "Action Queue", exact: true })
     .getByRole("link", { name: "Send the plan to Pat" })
     .click();
   const open = pane(page, "Send the plan to Pat");
@@ -281,6 +361,402 @@ test("Finishing the last item on Home closes the pane and puts focus on a tile h
   await open.waitFor({ state: "detached" });
   assert.match(
     await page.evaluate(() => `${document.activeElement?.tagName} ${document.activeElement?.textContent}`),
-    /^H2 Coming up/,
+    /^H2 Action Queue/,
   );
+});
+
+for (const viewport of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+])
+  test(`At ${viewport.width}px an exact reply below the phone preview keeps both sources and its revision's edit`, async (t) => {
+    const others = Array.from({ length: 5 }, (_, n) => suggestion(31 + n, `Review sample plan ${n + 1}`));
+    const remote = {
+      cards: [...others, draftCard(3)],
+      draft: { version: 3, subject: `Re: ${tourSubject}`, body: "Here is the larger suite plan." },
+    };
+    const page = await openHome(t, remote.cards, remote, viewport);
+    const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
+    if (viewport.width === 390) {
+      await inbox.getByRole("button", { name: "See all 6" }).waitFor();
+      assert.equal(await inbox.getByRole("link", { name: replyTitle, exact: true }).count(), 0);
+    }
+    const exact = `/inbox/card/${encodeURIComponent(draftCard(3).item_id)}?mode=live`;
+    await page.goto(new URL(exact, server.origin).href);
+    const reply = pane(page, replyTitle);
+    const send = reply.getByRole("button", { name: "Send reply", exact: true });
+    await send.waitFor();
+    assert.equal(await send.count(), 1);
+    assert.equal(await reply.getByText("Your reply to Sam", { exact: true }).count(), 1);
+    assert.equal(await reply.getByRole("region", { name: "File this email", exact: true }).count(), 1);
+    assert.equal(await reply.getByRole("region", { name: "Deal progress", exact: true }).count(), 1);
+    const evidence = reply.getByRole("region", { name: "Email thread" });
+    const messages = evidence.getByRole("article");
+    assert.deepEqual(await messages.locator("h5").allTextContents(), ["From Maya · Nov 25", "From Sam · Nov 25"]);
+    assert.equal(await evidence.getByText("Earlier tour details.", { exact: true }).isVisible(), false);
+    await messages.nth(1).getByRole("button", { name: "Show earlier text" }).click();
+    assert.equal(await evidence.getByText("Earlier tour details.", { exact: true }).isVisible(), true);
+
+    await reply.getByRole("button", { name: "Edit", exact: true }).click();
+    const subject = reply.getByRole("textbox", { name: "Subject", exact: true });
+    const body = reply.getByRole("textbox", { name: "Message", exact: true });
+    await subject.fill("Unsaved sample subject");
+    await body.fill("Unsaved sample reply.");
+    await reply.getByRole("button", { name: /^(Close review|Back)$/ }).click();
+    await reply.waitFor({ state: "detached" });
+    await page.goto(new URL(exact, server.origin).href);
+    await subject.waitFor();
+    assert.equal(await subject.inputValue(), "Unsaved sample subject");
+    await page.reload();
+    await body.waitFor();
+    assert.equal(await body.inputValue(), "Unsaved sample reply.");
+
+    remote.draft = { version: 4, subject: "Revised saved subject", body: "Here is the revised suite plan." };
+    remote.cards = [...others, draftCard(4)];
+    await page.reload();
+    const recovered = reply.getByRole("region", { name: "Your unsaved edit" });
+    await recovered.getByText("Unsaved sample reply.", { exact: true }).waitFor();
+    assert.equal(await recovered.getByText("Unsaved sample subject", { exact: true }).count(), 1);
+    assert.equal(await reply.getByText(remote.draft.body, { exact: true }).count(), 1);
+    assert.equal(await body.count(), 0);
+  });
+
+const outcome = (state: string, retry = false) => ({
+  outcome: state,
+  draft_id: replyId,
+  version: 3,
+  attempt_id: id(78),
+  email_activity_id: state === "confirmed_sent" ? id(79) : null,
+  failure_reason: state === "failed" ? "Outlook refused the submission." : null,
+  retry_eligible: retry,
+});
+
+for (const [width, height] of [
+  [1440, 900],
+  [1280, 640],
+  [390, 844],
+] as const)
+  for (const theme of ["light", "dark"] as const) {
+    test(`Home retains waiting work with a full queue and after sending at ${width}x${height} in ${theme}`, async (t) => {
+      const snoozed = {
+        ...step(5, "Send the sample parking study"),
+        tile: "waiting",
+        section: "snoozed",
+        disposition: "snoozed",
+        snoozed_until: "2026-12-01T15:00:00Z",
+      };
+      const queueCards = Array.from({ length: 5 }, (_, n) => suggestion(50 + n, `Review sample plan ${n + 1}`));
+      const remote: HomeFixture = {
+        cards: [draftCard(3), ...queueCards, snoozed],
+        draft: { version: 3, subject: tourSubject, body: "Here are the sample plans." },
+        submit: () => {
+          remote.cards = [
+            ...queueCards,
+            {
+              ...draftCard(4),
+              tile: "waiting",
+              section: "working",
+              source_state: "working",
+              reply_draft_status: "approved",
+              send_outcome: { ...outcome("pending"), version: 4 },
+            },
+            snoozed,
+          ];
+          return { draft_id: replyId, status: "approved", version: 4 };
+        },
+      };
+      const page = await openHome(t, remote.cards, remote, { width, height }, theme);
+      const queue = page.getByRole("region", { name: "Action Queue", exact: true });
+      const waiting = page.getByRole("region", { name: "In motion and waiting", exact: true });
+      await t.test("Wake stays visible with the queue folded", async () => {
+        assert.ok(await waiting.getByRole("button", { name: "Wake", exact: true }).isVisible());
+        const activeCount =
+          (await queue.locator("[data-inbox-row]").count()) - (await waiting.locator("[data-inbox-row]").count());
+        assert.equal(activeCount, width === 390 ? 3 : 6);
+      });
+      await queue.getByRole("link", { name: replyTitle, exact: true }).click();
+      await pane(page, replyTitle).getByRole("button", { name: "Send reply", exact: true }).click();
+      const next = pane(page, "Review sample plan 1");
+      await next.getByRole("button", { name: /^(Close review|Back)$/ }).click();
+      await next.waitFor({ state: "detached" });
+      await queue.getByRole("button", { name: "Doc", exact: true }).click();
+      const pending = waiting.getByRole("article").filter({ hasText: replyTitle });
+      await pending.getByText("Pending", { exact: true }).waitFor();
+      assert.ok(await waiting.getByRole("button", { name: "Wake", exact: true }).isVisible());
+      await queue.getByRole("button", { name: "All", exact: true }).click();
+      assert.ok(await pending.getByText("Pending", { exact: true }).isVisible());
+    });
+
+    test(`Home places an engine failed delivery in Action Queue at ${width}x${height} in ${theme}`, async (t) => {
+      const failed = {
+        ...draftCard(3),
+        tile: "reminders",
+        source_state: "failed",
+        primary_action: "Review delivery",
+        reply_draft_status: "failed",
+        send_outcome: outcome("failed", true),
+      };
+      const cards = [failed, step(5, "Check the sample lease")];
+      const draft = {
+        version: 3,
+        subject: tourSubject,
+        body: "Here are the sample plans.",
+        status: "failed",
+        send_outcome: failed.send_outcome,
+      };
+      const page = await openHome(t, cards, { cards, draft }, { width, height }, theme);
+      const queue = page.getByRole("region", { name: "Action Queue", exact: true });
+      const moves = page.getByRole("region", { name: "Your Moves", exact: true });
+      assert.equal(await moves.getByRole("link", { name: replyTitle, exact: true }).count(), 0);
+      await queue.getByRole("button", { name: "Replies", exact: true }).click();
+      await queue.getByRole("link", { name: replyTitle, exact: true }).click();
+      await pane(page, replyTitle).getByRole("button", { name: "Send again", exact: true }).waitFor();
+    });
+  }
+
+for (const width of [390, 1440])
+  for (const theme of ["light", "dark"] as const)
+    test(`Home marks only the confirmed outgoing message in a mixed thread at ${width}px in ${theme}`, async (t) => {
+      const title = "Review the tour email";
+      const cards = [{ ...suggestion(50, title), suggestions: replyDecisions.slice(1) }];
+      const outgoing = {
+        activity_id: id(79),
+        happened_at: "2026-11-25T15:30:00Z",
+        sender_name: "Joe",
+        body: "The tour is confirmed.",
+        folded: null,
+        send_outcome: outcome("confirmed_sent"),
+      };
+      const neighbor = {
+        activity_id: id(92),
+        happened_at: "2026-11-25T15:00:00Z",
+        sender_name: "Sam Example",
+        body: "Could we visit the larger suite?",
+        folded: null,
+      };
+      const page = await openHome(t, cards, { cards, thread: [neighbor, outgoing] }, { width, height: 900 }, theme);
+      await page.getByRole("link", { name: title, exact: true }).click();
+      const evidence = pane(page, title).getByRole("region", { name: "Email thread" });
+      const messages = evidence.getByRole("article");
+      await evidence.getByText(outgoing.body, { exact: true }).waitFor();
+
+      const confirmed = messages.filter({ hasText: outgoing.body });
+      const unmarked = messages.filter({ hasText: neighbor.body });
+      assert.equal(await messages.count(), 2);
+      assert.ok(
+        await confirmed.getByText("Confirmed sent", { exact: true }).isVisible(),
+        "Outgoing message has no confirmation badge",
+      );
+      assert.match(await confirmed.ariaSnapshot(), /text: Confirmed sent/);
+      assert.doesNotMatch(await unmarked.ariaSnapshot(), /Confirmed sent|Pending|Failed/);
+    });
+
+for (const width of [390, 1440])
+  for (const theme of ["light", "dark"] as const)
+    test(`Home shows exact reply recovery and preserves reapproval evidence at ${width}px in ${theme}`, async (t) => {
+      const fallbackTitle = "Review another message";
+      const fallback = {
+        ...suggestion(50, fallbackTitle),
+        suggestions: replyDecisions,
+        fallback_reply_draft: {
+          id: replyId,
+          version: "3",
+          status: "sent",
+          source_activity_id: id(92),
+          send_outcome: outcome("pending"),
+        },
+      };
+      const failed = {
+        ...draftCard(3),
+        source_state: "failed",
+        reply_draft_status: "failed",
+        send_outcome: outcome("failed"),
+      };
+      const draft = { version: 3, subject: tourSubject, body: "Saved sample reply." };
+      const submissions: Record<string, unknown>[] = [];
+      const remote: HomeFixture = {
+        cards: [fallback],
+        draft: { ...draft, status: "sent", send_outcome: outcome("pending") },
+        submit: (args) => {
+          submissions.push(args);
+          return { draft_id: replyId, status: "approved", version: 4 };
+        },
+      };
+      const page = await openHome(t, remote.cards, remote, { width, height: 900 }, theme);
+      const row = page.locator("[data-inbox-row]", { hasText: fallbackTitle });
+      await row.getByText("Pending", { exact: true }).waitFor();
+      await row.getByRole("link", { name: fallbackTitle }).click();
+      const mixed = pane(page, fallbackTitle);
+      await mixed.getByText("Pending", { exact: true }).waitFor();
+      await mixed.getByText("Your reply to Sam", { exact: true }).waitFor();
+
+      remote.cards = [failed];
+      remote.draft = { ...draft, status: "failed", send_outcome: outcome("failed") };
+      await page.goto(new URL("/?mode=live", server.origin).href);
+      const failedRow = page.locator("[data-inbox-row]", { hasText: replyTitle });
+      await failedRow.getByText("Failed", { exact: true }).waitFor();
+      await failedRow.getByRole("link", { name: replyTitle }).click();
+      const review = pane(page, replyTitle);
+      await review.getByText("Outlook refused the submission.", { exact: true }).waitFor();
+      assert.equal(await review.getByRole("button", { name: "Send again", exact: true }).count(), 0);
+
+      remote.cards = [{ ...failed, send_outcome: outcome("failed", true) }];
+      remote.draft = { ...draft, status: "failed", send_outcome: outcome("failed", true) };
+      const retries: unknown[] = [];
+      remote.retry = ({ id: draftId, ...args }) => {
+        assert.equal(draftId, replyId);
+        retries.push(args);
+        remote.cards = [
+          { ...draftCard(4), source_state: "working", send_outcome: { ...outcome("pending"), version: 4 } },
+        ];
+        return { draft_id: replyId, status: "approved", version: 4, attempt_id: args.attempt_id };
+      };
+      await page.reload();
+      await failedRow.getByRole("link", { name: replyTitle }).click();
+      const retry = review.getByRole("button", { name: "Send again", exact: true });
+      await retry.evaluate((button: HTMLButtonElement) => {
+        button.click();
+        button.click();
+      });
+      await page.getByText("Pending", { exact: true }).first().waitFor();
+      assert.equal(retries.length, 1);
+      assert.deepEqual(retries[0], {
+        version: 3,
+        previous_attempt_id: id(78),
+        attempt_id: assertUuid(retries[0], "attempt_id"),
+        idempotency_key: assertUuid(retries[0], "idempotency_key"),
+      });
+
+      remote.cards = [
+        {
+          ...draftCard(3),
+          review_required: true,
+          suggestions: [...replyDecisions, { id: id(403) }],
+        },
+      ];
+      remote.draft = {
+        ...draft,
+        status: "approved",
+        review_required: true,
+        review_activity_id: id(93),
+        review_block: {
+          reason: "newer_partner_reply",
+          review_activity_id: id(93),
+          review_body: "I have already answered the tour question.",
+          review_happened_at: "2026-11-25T15:30:00Z",
+        },
+      };
+      await page.goto(new URL("/?mode=live", server.origin).href);
+      await page.getByRole("link", { name: replyTitle }).click();
+      await review.getByText("I have already answered the tour question.", { exact: true }).waitFor();
+      await review.getByRole("button", { name: "Edit", exact: true }).click();
+      const body = review.getByRole("textbox", { name: "Message", exact: true });
+      await body.fill("Updated after seeing the other reply.");
+      await review.getByRole("button", { name: "See it", exact: true }).click();
+      assert.equal(await body.inputValue(), "Updated after seeing the other reply.");
+      await review.getByLabel("Due date", { exact: true }).fill("2026-11-30");
+      assert.equal(await body.inputValue(), "Updated after seeing the other reply.");
+      assert.equal(submissions.length, 0);
+      await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url().endsWith("/mcp") &&
+            response.request().postData()?.includes("submit-engine-home-draft") === true,
+        ),
+        review.getByRole("button", { name: "Send reply", exact: true }).click(),
+      ]);
+      assert.equal(submissions[0]?.review_activity_id, id(93));
+      assert.equal(submissions[0]?.body, "Updated after seeing the other reply.");
+      assert.equal(submissions[0]?.delivery_contract, "managed");
+    });
+
+function assertUuid(request: unknown, key: string) {
+  assert.ok(request && typeof request === "object");
+  const value = Object.getOwnPropertyDescriptor(request, key)?.value;
+  assert.match(String(value), /^[a-f0-9-]{36}$/);
+  return String(value);
+}
+
+test("Home keeps private delivery details out of Cover and shows confirmation on the exact review", async (t) => {
+  const confirmed = {
+    ...draftCard(3),
+    source_state: "done",
+    section: "done",
+    reply_draft_status: "sent",
+    send_outcome: outcome("confirmed_sent"),
+  };
+  const draft = {
+    version: 3,
+    subject: tourSubject,
+    body: "Private sample delivery.",
+    status: "sent",
+    send_outcome: outcome("confirmed_sent"),
+  };
+  const cards = [step(5, "Check a shared sample"), confirmed];
+  const page = await openHome(t, cards, { cards, draft });
+  const grouped = (items: Card[]) => ({ count: items.length, items });
+  await page.route("**/api/engine/home/inbox?view=dashboard&contract=home-inbox.v6&cover=other", (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        schema_version: "home-inbox.v6",
+        cover: { user_id: id(10), name: "Dell" },
+        reminders: grouped([]),
+        inbox: grouped([confirmed]),
+        waiting: grouped([]),
+      },
+    }),
+  );
+  let exactCoverReads = 0;
+  await page.route("**/api/engine/home/cards/*?cover=other", (route) => {
+    exactCoverReads += 1;
+    return route.fulfill({ json: confirmed });
+  });
+  await page.getByRole("button", { name: "Cover Dell" }).click();
+  const cover = page.getByRole("region", { name: "Covered Home" });
+  await cover.getByText("No shared steps to cover.").waitFor();
+  assert.equal(await cover.getByText("Confirmed sent", { exact: true }).count(), 0);
+  await page.goto(new URL(`/?mode=live&cover=other&card=${encodeURIComponent(confirmed.item_id)}`, server.origin).href);
+  await cover.getByText("This shared step is unavailable.").waitFor();
+  assert.equal(exactCoverReads, 0);
+  assert.equal(await cover.getByText(draft.body, { exact: true }).count(), 0);
+
+  await page.goto(new URL(`/inbox/card/${encodeURIComponent(confirmed.item_id)}?mode=live`, server.origin).href);
+  const exact = pane(page, replyTitle);
+  await exact.getByText("Confirmed sent", { exact: true }).waitFor();
+  await exact.getByText(draft.body, { exact: true }).waitFor();
+  assert.equal(await exact.getByRole("button", { name: "Send again", exact: true }).count(), 0);
+});
+
+test("A live stale-reply refusal keeps the local edit and cannot approve unseen evidence", async (t) => {
+  const submissions: Record<string, unknown>[] = [];
+  const cards = [draftCard(3)];
+  const remote: HomeFixture = {
+    cards,
+    draft: { version: 3, subject: tourSubject, body: "Saved sample reply." },
+    submit: (args) => {
+      submissions.push(args);
+      return {
+        error: "draft_changed",
+        version: 3,
+        reason: "newer_partner_reply",
+        review_activity_id: id(93),
+        review_happened_at: "2026-11-25T15:30:00Z",
+      };
+    },
+  };
+  const page = await openHome(t, cards, remote);
+  await page.getByRole("link", { name: replyTitle }).click();
+  const review = pane(page, replyTitle);
+  await review.getByRole("button", { name: "Edit", exact: true }).click();
+  const body = review.getByRole("textbox", { name: "Message", exact: true });
+  await body.fill("Unsaved sample reply.");
+  const send = review.getByRole("button", { name: "Send reply", exact: true });
+  await send.click();
+  await review.getByText("The evidence needed to send this reply is unavailable.").waitFor();
+  assert.equal(await body.inputValue(), "Unsaved sample reply.");
+  assert.equal(await review.getByRole("button", { name: "See it", exact: true }).count(), 0);
+  assert.equal(await send.isDisabled(), true);
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0]?.review_activity_id, undefined);
 });

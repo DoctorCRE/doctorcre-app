@@ -97,10 +97,10 @@ export function groupByColumn(deals) {
   return { columns, parked, unplaced };
 }
 
-/** The board's headline, counted from the same cards the columns and the lane show. */
-export function boardHeadline({ columns, parked }) {
-  const open = columns.reduce((sum, column) => sum + column.deals.length, 0);
-  return `${open} open deals · ${parked.length} parked`;
+/** @param {number | null} [openCount] Null means the engine reported the count unavailable. */
+export function boardHeadline({ columns, parked }, openCount) {
+  const open = openCount === undefined ? columns.reduce((sum, column) => sum + column.deals.length, 0) : openCount;
+  return `${open === null ? 'Open count unavailable' : `${open} open deals`} · ${parked.length} parked`;
 }
 
 /**

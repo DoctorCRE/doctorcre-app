@@ -154,12 +154,18 @@ test('update form offers the current next action and date at phone width', async
   assert.ok((await field.boundingBox()).height >= 44);
  }
  assert.equal(await page.locator('#recordPanel').evaluate(e=>e.scrollWidth<=e.clientWidth),true);
- for (const label of ['Next step','Next date']) {
+ const quickDates=form.getByRole('group',{name:'Quick dates',exact:true});
+ const tabOrder=[
+  form.getByLabel('Next step'),
+  ...['Today','Tomorrow','Next Monday','In 2 weeks','End of month'].map(name=>quickDates.getByRole('button',{name,exact:true})),
+  form.getByLabel('Next date'),
+  form.getByLabel('Choose a date',{exact:true}),
+  form.getByRole('button',{name:'Add update',exact:true}),
+ ];
+ for (const control of tabOrder) {
   await page.keyboard.press('Tab');
-  assert.equal(await form.getByLabel(label).evaluate(e=>e===document.activeElement),true);
+  assert.equal(await control.evaluate(e=>e===document.activeElement),true);
  }
- for (let i=0; i<4 && !await form.getByRole('button',{name:'Add update'}).evaluate(e=>e===document.activeElement); i++) await page.keyboard.press('Tab');
- assert.equal(await form.getByRole('button',{name:'Add update'}).evaluate(e=>e===document.activeElement),true);
 });
 
 for (const timezoneId of ['UTC','America/Chicago','America/Los_Angeles','Asia/Tokyo']) test(`Central deadline browser boundaries in ${timezoneId}`, async t => {
@@ -182,8 +188,8 @@ const planRows=[
  {id:'step:sample',kind:'step',phase:'legal',owner:'dell',state:'open',from_on:'2026-10-04',to_on:'2026-10-07',done_on:null,label:'Call about the lease',change_id:12},
 ];
 const plan={phases:[planPhase],rows:planRows,arrows:[{from:'review',to:'sign',at_risk:false}],expected_signing_on:'2026-10-17',stale:null,own_dates:{},base_version:0};
-async function providePlan(page, plan, {canSave=false}={}) {
- await page.evaluate(async ({plan,canSave})=>{
+async function providePlan(page, plan, {canSave=false,dealFields={}}={}) {
+ await page.evaluate(async ({plan,canSave,dealFields})=>{
   const {state}=await import('/js/pipeline.js');
   const get=state.client.getDeal.bind(state.client);
   state.nextDealSaves=canSave;
@@ -193,9 +199,10 @@ async function providePlan(page, plan, {canSave=false}={}) {
    const rows=plan.rows.map(row=>row.id==='step:sample' && step?{...row,to_on:step.due_on,change_id:step.change_id}:row.id==='sign' && todoEnd?{...row,expected_to_on:todoEnd}:row);
    const arrows=plan.arrows.map(arrow=>arrow.to==='deadline' && todoEnd?{...arrow,at_risk:false}:arrow);
    const updated=todoEnd?rows.map(row=>row.id==='deadline'?{...row,at_risk:false}:row):rows;
-   return {...await get(...args),plan:{...plan,rows:updated,arrows},next_actions:[{id:'sample',description:'Call about the lease',change_id:step?.change_id??12}]};
+   const detail=await get(...args);
+   return {...detail,deal:{...detail.deal,...dealFields},plan:{...plan,rows:updated,arrows},next_actions:[{id:'sample',description:'Call about the lease',change_id:step?.change_id??12}]};
   };
- },{plan,canSave});
+ },{plan,canSave,dealFields});
  await page.getByRole('button',{name:'Back to deals',exact:true}).click();
  await page.locator('.kanban-card[data-id="d14"] .card-open').click();
 }
@@ -204,6 +211,118 @@ async function showPlan(page, options={}) {
  await page.getByRole('button',{name:'Lease signing expected Oct 17'}).click({timeout:3000});
  return page.getByRole('tabpanel',{name:'Plan'});
 }
+
+for (const dealFields of [{outcome:'lost'},{closed_on:'2026-10-03'},{invoiced_on:'2026-10-03'}]) {
+ test(`the workspace keeps Move-in read-only when ${Object.keys(dealFields)[0]} ends a deal outside Closed`,async t=>{
+  const {page}=await open(t,{width:390,height:844});
+  const moveIn={id:'move_in',kind:'todo',phase:'closing',label:'Move-in',state:'undated',typical_days:null};
+  const closing={phase:'closing',from_on:null,to_on:null,expected_from_on:null,expected_to_on:null};
+  await providePlan(page,{
+   ...plan,rows:[moveIn],phases:[planPhase,closing],arrows:[],expected_signing_on:null,forecast_gap:null,
+  },{canSave:true,dealFields});
+  await page.getByRole('tab',{name:'Plan',exact:true}).click();
+  const tab=page.getByRole('tabpanel',{name:'Plan'});
+  await tab.getByRole('button',{name:'Move-in',exact:true}).click();
+  const detail=tab.getByRole('region',{name:'Move-in'});
+  await detail.waitFor();
+  assert.equal(await detail.getByRole('button',{name:'Set your own date'}).count(),0);
+ });
+}
+
+async function saveMoveInDate(t) {
+ const {page}=await open(t,{width:390,height:844});
+ const writes=[];
+ const path='**/api/engine/deals/d14/plan-dates';
+ await page.route(path,async route=>{
+  const {todo,target_on,base_version}=route.request().postDataJSON();
+  writes.push({todo,target_on,base_version});
+  await page.evaluate(target=>window.timelineProbe.moveInTarget=target,target_on);
+  await route.fulfill({json:{base_version:writes.length+1}});
+ });
+ await providePlan(page,{
+  ...plan,rows:[{id:'move_in',kind:'todo',phase:'closing',label:'Move-in',state:'undated',typical_days:null}],
+  phases:[{phase:'closing',from_on:null,to_on:null,expected_from_on:null,expected_to_on:null}],
+  arrows:[],expected_signing_on:null,forecast_gap:null,base_version:1,
+ },{canSave:true,dealFields:{kind:'lease',operating_state:'active'}});
+ await page.evaluate(async ()=>{
+  const {state}=await import('/js/pipeline.js');
+  const get=state.client.getDeal;
+  state.client.getDeal=async (...args)=>{
+   const detail=await get(...args);
+   const {moveInTarget,parked}=window.timelineProbe;
+   if (parked) detail.deal={...detail.deal,operating_state:'parked',parking_reason:'other'};
+   if (window.timelineProbe.hidePlan) return {...detail,plan:null};
+   if (moveInTarget) detail.plan={
+    ...detail.plan,
+    rows:detail.plan.rows.map(row=>({...row,state:'expected',expected_to_on:moveInTarget})),
+    own_dates:{move_in:moveInTarget},
+    base_version:2,
+   };
+   return detail;
+  };
+ });
+ await page.getByRole('tab',{name:'Plan',exact:true}).click();
+ const tab=page.getByRole('tabpanel',{name:'Plan'});
+ await tab.getByRole('button',{name:'Move-in',exact:true}).click();
+ const detail=tab.getByRole('region',{name:'Move-in'});
+ const edit=detail.getByRole('button',{name:'Set your own date',exact:true});
+ const target='2026-11-01';
+ await edit.click();
+ await detail.getByLabel('New date',{exact:true}).fill(target);
+ await detail.getByRole('button',{name:'Save date',exact:true}).click();
+ const status=page.locator('#workspacePlanStatus');
+ const undo=status.getByRole('button',{name:'Undo',exact:true});
+ const reset=status.getByRole('button',{name:'Reset to typical',exact:true});
+ await undo.waitFor();
+ await reset.waitFor();
+ return {page,edit,undo,reset,writes,path,target};
+}
+
+for (const tabDuringRefresh of ['Plan','Overview']) test(`parking and reactivating the lease clears Move-in Undo while on ${tabDuringRefresh}`,async t=>{
+ const {page,edit,undo,reset,writes,path,target}=await saveMoveInDate(t);
+ const onOverview=tabDuringRefresh==='Overview';
+ if (onOverview) await page.getByRole('tab',{name:'Overview',exact:true}).click();
+ const refresh=page.locator('[data-refresh-detail][aria-label="Refresh deal"]');
+ const parked=page.locator('[data-detail-read="parking"][data-parked="true"]');
+ const refreshDeal=()=>onOverview?refresh.click():refresh.dispatchEvent('click');
+ await page.evaluate(()=>window.timelineProbe.parked=true);
+ await refreshDeal();
+ await parked.waitFor({state:'attached'});
+ if (!onOverview) {
+  await edit.waitFor({state:'hidden'});
+  assert.equal(await reset.count(),0);
+  assert.equal(await undo.count(),0,'a parked lease has no Move-in Undo');
+ }
+
+ await page.evaluate(()=>window.timelineProbe.parked=false);
+ await refreshDeal();
+ await parked.waitFor({state:'detached'});
+ if (onOverview) await page.getByRole('tab',{name:'Plan',exact:true}).click();
+ await reset.first().waitFor();
+ if (await undo.isVisible()) {
+  const response=page.waitForResponse(path);
+  await undo.click();
+  await response;
+ }
+ assert.deepEqual(writes,[{todo:'move_in',target_on:target,base_version:1}],'reactivating the lease cannot send an Undo write');
+ assert.equal(await undo.count(),0,'reactivating the lease does not restore the old Undo');
+});
+
+test('a missing Plan refresh clears Move-in Undo when Plan returns',async t=>{
+ const {page,undo,reset}=await saveMoveInDate(t);
+ const refresh=page.locator('[data-refresh-detail][aria-label="Refresh deal"]');
+ const planTab=page.locator('#tab-plan');
+ await page.evaluate(()=>window.timelineProbe.hidePlan=true);
+ await refresh.dispatchEvent('click');
+ await page.getByRole('tab',{name:'Overview',selected:true}).waitFor();
+ await planTab.waitFor({state:'hidden'});
+
+ await page.evaluate(()=>window.timelineProbe.hidePlan=false);
+ await refresh.click();
+ await planTab.click();
+ await reset.waitFor();
+ assert.equal(await undo.count(),0);
+});
 
 for(const [width,height] of [[1280,599],[1280,640],[1440,779],[1440,900]]) {
  test(`Plan keeps the chart on screen at ${width} × ${height}`,async t=>{
@@ -248,6 +367,43 @@ test('moving another partner’s step from Plan uses its change version and can 
  await grip.focus(); await grip.press('ArrowRight'); await grip.press('Enter');
  await page.locator('#workspacePlanStatus').getByText('This step changed. Review the latest version.').waitFor();
  assert.equal(await page.locator('#workspacePlanStatus').getByRole('button',{name:'Undo',exact:true}).count(),0);
+});
+
+test('returning from Overview keeps Month zoom and a valid step Undo',async t=>{
+ const {page}=await open(t,{width:1440,height:900});
+ const saves=[];
+ await page.route('**/api/engine/next-steps/sample/changes',async route=>{
+  const save=route.request().postDataJSON();
+  saves.push(save);
+  const step={change_id:12+saves.length,due_on:save.due_on};
+  await page.evaluate(step=>window.timelineProbe.step=step,step);
+  await route.fulfill({json:{change_id:step.change_id}});
+ });
+ const tab=await showPlan(page,{canSave:true,dealFields:{kind:'lease',operating_state:'active'}});
+ const month=tab.getByRole('button',{name:'Month',exact:true});
+ await month.click();
+ await tab.getByRole('button',{name:'Call about the lease',exact:true}).first().click();
+ const detail=tab.getByRole('region',{name:'Call about the lease'});
+ await detail.getByRole('button',{name:'Change date',exact:true}).click();
+ await detail.getByLabel('New date',{exact:true}).fill('2026-10-08');
+ await detail.getByRole('button',{name:'Save date',exact:true}).click();
+ const status=page.locator('#workspacePlanStatus');
+ const undo=status.getByRole('button',{name:'Undo',exact:true});
+ await status.getByText('Call about the lease moved to Oct 8.').waitFor();
+ await undo.waitFor();
+
+ await page.getByRole('tab',{name:'Overview',exact:true}).click();
+ await page.getByRole('tab',{name:'Plan',exact:true}).click();
+ await month.waitFor();
+ assert.deepEqual(
+  {monthSelected:await month.getAttribute('aria-pressed'),undoVisible:await undo.isVisible()},
+  {monthSelected:'true',undoVisible:true},
+ );
+ await undo.click();
+ await status.getByText('Call about the lease date restored.').waitFor();
+ assert.deepEqual(saves.map(({due_on,seen_change_id,strict_version})=>[due_on,seen_change_id,strict_version]),[
+  ['2026-10-08',12,undefined],['2026-10-07',13,true],
+ ]);
 });
 
 test('a keyboard edit to the exact start day retains focus and saves',async t=>{
@@ -375,6 +531,27 @@ for (const width of [320,390,1440]) for (const theme of ['light','dark']) test(`
 
  }
  assert.deepEqual(saves.map(({seen_change_id})=>seen_change_id),[12,13]);
+});
+
+for (const width of [390,1440]) test(`Plan step date saves the chosen Central day at ${width}px`,async t=>{
+ const {page}=await open(t,{width,height:900,touch:width===390});
+ const saves=[];
+ await page.route('**/api/engine/next-steps/sample/changes',async route=>{
+  saves.push(route.request().postDataJSON());
+  await route.fulfill({json:{change_id:13}});
+ });
+ const tab=await showPlan(page,{canSave:true});
+ const items=width<1280?tab.getByRole('list',{name:'Plan items'}):tab.locator('[data-row="step:sample"] .timeline-label');
+ await items.getByRole('button',{name:'Call about the lease',exact:true}).click();
+ const detail=tab.getByRole('region',{name:'Call about the lease'});
+ await detail.getByRole('button',{name:'Change date',exact:true}).click();
+ const date = detail.getByLabel('New date',{exact:true});
+ assert.equal(await date.getAttribute('type'),'text','Plan mounts the shared typed date');
+ await detail.getByRole('button',{name:'Tomorrow',exact:true}).click();
+ assert.equal(await date.inputValue(),'2026-10-05');
+ await detail.getByRole('button',{name:'Save date',exact:true}).click();
+ await page.locator('#workspacePlanStatus').getByText(/Call about the lease moved to/).waitFor();
+ assert.deepEqual(saves.map(({due_on})=>due_on),['2026-10-05']);
 });
 
 for (const receipt of ['written','crossed-again','old-engine']) test('a rebased step save guards Undo with the saved write version: '+receipt,async t=>{

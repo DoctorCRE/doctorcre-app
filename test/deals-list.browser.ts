@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { Locator, Page } from "playwright";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
@@ -140,20 +140,20 @@ async function openList(page: Page, origin: string, theme: string, mode = "live"
   return list;
 }
 
-test("Deals List groups rows in board order and keeps move receipts and Parked actions visible", async (t) => {
+async function listFixture(t: TestContext, boardDeals: object[], actor = () => "joe") {
   const env = {
     GIT_SHA: "0".repeat(40),
     APP_ENV: "fixture",
     ENGINE_ROUTING: { get: async () => "on" },
-    CARR: { fetch: async () => Response.json(session) },
+    CARR: { fetch: async () => Response.json({ ...session, actor: { slug: actor() } }) },
     ENGINE: {
       fetch: async (request: Request) =>
         new URL(request.url).pathname.endsWith("/prospects")
           ? Response.json({ count: 0, prospects: [] })
           : Response.json({
               schema_version: "local-deals-board.v2",
-              actor: "joe",
-              deals: [...deals, parked, ...crowdedParkedDeals],
+              actor: actor(),
+              deals: boardDeals,
               closed_deals: [],
               lost_deals: [],
             }),
@@ -163,6 +163,11 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
   t.after(() => server.close());
   const browser = await chromium.launch();
   t.after(() => browser.close());
+  return { server, browser };
+}
+
+test("Deals List groups rows in board order and keeps move receipts and Parked actions visible", async (t) => {
+  const { server, browser } = await listFixture(t, [...deals, parked, ...crowdedParkedDeals]);
 
   for (const { width, height, hasTouch, theme } of dimensions) {
     await t.test(`${width}x${height} ${theme}, ${hasTouch ? "coarse" : "fine"} pointer`, async (t) => {
@@ -421,4 +426,220 @@ test("Deals List shows copied moves and vendor links on the same row", async (t)
   assert.equal(new URL(page.url()).pathname, "/vendors");
   assert.equal(new URL(page.url()).searchParams.get("record"), vendor.party_id);
   assert.equal(new URL(page.url()).searchParams.get("q"), vendor.company.name);
+});
+
+test("Deals List groups the same deals and remembers folds and columns", async (t) => {
+  const sample = deals.slice(0, 3).map((deal, index) => ({
+    ...deal,
+    owner: index === 0 ? "dell" : "joe",
+    client_id: index === 2 ? null : `example-client-${index}`,
+    client_name: index === 2 ? null : "Example Clinic",
+    market_id: index === 2 ? null : "example-market",
+    market: index === 2 ? null : "Example Market",
+    next_critical_date: { due_on: "2026-12-01" },
+    last_touch: "2026-11-16",
+    open_actions:
+      index === 0
+        ? [{ ...plainStep, description: "Confirm the example appointment", client_step: true }]
+        : deal.open_actions,
+  }));
+  const { server, browser } = await listFixture(t, [...sample, parked]);
+
+  for (const width of [1440, 390]) {
+    await t.test(`${width}px`, async (t) => {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      t.after(async () => {
+        await page.unrouteAll({ behavior: "wait" });
+        await page.close();
+      });
+      await page.route("**/mcp", (route) => route.continue());
+      const list = await openList(page, server.origin, "light");
+      assert.equal(await list.getByText("Client step: Confirm the example appointment", { exact: true }).count(), 1);
+      await page.getByRole("button", { name: "List options" }).click();
+      const group = page.getByLabel("Group by");
+      async function chooseGroup(name: string) {
+        await group.selectOption({ label: name });
+        assert.equal(await list.locator(".deal-row").count(), sample.length);
+      }
+
+      await chooseGroup("Phase");
+      assert.equal(await list.getByRole("button", { name: "Prospective Client 3", exact: true }).count(), 1);
+      await chooseGroup("Owner");
+      assert.equal(await list.getByRole("button", { name: "Dell 1", exact: true }).count(), 1);
+      assert.equal(await list.getByRole("button", { name: "Joe 2", exact: true }).count(), 1);
+      await chooseGroup("Market");
+      assert.equal(await list.getByRole("button", { name: "Example Market 2", exact: true }).count(), 1);
+      assert.equal(await list.getByRole("button", { name: "Not recorded 1", exact: true }).count(), 1);
+      await chooseGroup("Client");
+
+      await page.keyboard.press("Escape");
+      const clinics = list.getByRole("button", { name: "Example Clinic 1", exact: true });
+      assert.equal(await clinics.count(), 2);
+      await clinics.first().click();
+      assert.equal(await clinics.first().getAttribute("aria-expanded"), "false");
+      assert.equal(await clinics.last().getAttribute("aria-expanded"), "true");
+      assert.equal(await list.locator(".deal-row").count(), 2);
+
+      await page.getByRole("button", { name: "List options" }).click();
+      const market = page.getByRole("checkbox", { name: "Market", exact: true });
+      await market.check();
+      for (const name of ["Next critical date", "Next step date", "Last activity"]) {
+        await page.getByRole("checkbox", { name, exact: true }).check();
+      }
+      const firstRow = list.locator(".deal-row").first();
+      assert.equal(await firstRow.getByText("Tue, Dec 1, 2026", { exact: true }).count(), 1);
+      assert.equal(await firstRow.getByText("Wed, Nov 18, 2026", { exact: true }).count(), 1);
+      assert.equal(await firstRow.getByText("Mon, Nov 16, 2026", { exact: true }).count(), 1);
+      assert.equal(await firstRow.evaluate((row) => row.scrollWidth <= row.clientWidth), true);
+      assert.equal(await list.locator(".deal-row").getByText("Example Market", { exact: true }).isVisible(), true);
+      await page.reload();
+      await list.locator(".deal-row").first().waitFor();
+      assert.equal(await clinics.first().getAttribute("aria-expanded"), "false");
+      assert.equal(await clinics.last().getAttribute("aria-expanded"), "true");
+      assert.equal(await list.locator(".deal-row").getByText("Example Market", { exact: true }).isVisible(), true);
+      await page.getByRole("button", { name: "List options" }).click();
+      await market.uncheck();
+      assert.equal(await list.locator(".deal-row").getByText("Example Market", { exact: true }).count(), 0);
+    });
+  }
+});
+
+test("Deals List saves and restores named views per partner", async (t) => {
+  let actor = "joe";
+  const joeDeal = deals[0];
+  const source = deals[3];
+  assert.ok(joeDeal && source);
+  const dellDeal = { ...source, owner: "dell", market: "Example Market" };
+  const { server, browser } = await listFixture(t, [joeDeal, dellDeal], () => actor);
+  for (const width of [390, 1440]) {
+    await t.test(`${width}px`, async (t) => {
+      actor = "joe";
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      t.after(async () => {
+        await page.unrouteAll({ behavior: "wait" });
+        await page.close();
+      });
+      await page.route("**/api/engine/deals*", (route) => route.continue());
+      const list = await openList(page, server.origin, "light");
+      const listURL = page.url();
+      const toolbar = page.locator(".board-toolbar");
+      const owner = toolbar.locator("#boardChips");
+      const views = toolbar.getByRole("button", { name: "Views", exact: true });
+      const dialog = page.getByRole("dialog", { name: "Views", exact: true });
+
+      async function save(name: string) {
+        await views.click({ timeout: 5000 });
+        await dialog.getByLabel("View name").fill(name);
+        await dialog.getByRole("button", { name: "Save current view" }).click();
+        await dialog.getByText("View saved on this device.").waitFor();
+        await dialog.getByRole("button", { name: "Close views" }).click();
+      }
+
+      await owner.getByRole("button", { name: "Dell" }).click();
+      await save("Joe by phase");
+      await owner.getByRole("button", { name: "Joe" }).click();
+      await save("Joe by phase");
+      await owner.getByRole("button", { name: "Dell" }).click();
+      await toolbar.getByRole("button", { name: "List options" }).click();
+      await page.getByLabel("Group by").selectOption("market");
+      await page.keyboard.press("Escape");
+      await save("Dell by market");
+      await page.reload();
+
+      await views.click();
+      await dialog.getByRole("button", { name: "Joe by phase" }).click();
+      await list.getByRole("button", { name: joeDeal.name }).waitFor();
+      assert.equal(await list.getByRole("button", { name: dellDeal.name }).count(), 0);
+      assert.equal(await list.getByRole("button", { name: "Prospective Client 1" }).count(), 1);
+
+      await views.click();
+      await dialog.getByRole("button", { name: "Dell by market" }).click();
+      await list.getByRole("button", { name: dellDeal.name }).waitFor();
+      assert.equal(await list.getByRole("button", { name: joeDeal.name }).count(), 0);
+      assert.equal(await list.getByRole("button", { name: "Example Market 1" }).count(), 1);
+
+      await page.evaluate(() => {
+        const key = "doctorcre.list-views.v1:deals-list:joe";
+        const entries = JSON.parse(localStorage.getItem(key) ?? "[]");
+        entries.push({ name: "Old options", filters: "owner=former&filter=retired&group=retired" });
+        localStorage.setItem(key, JSON.stringify(entries));
+      });
+      await views.click();
+      await dialog.getByRole("button", { name: "Old options" }).click();
+      await page.getByRole("status").filter({ hasText: "Some saved filters are unavailable." }).waitFor();
+      assert.equal(await list.locator(".deal-row").count(), 2);
+
+      await page.evaluate(() => localStorage.removeItem("doctorcre-session-binding-v1"));
+      actor = "dell";
+      await page.goto(listURL);
+      await views.click();
+      await dialog.getByText("No saved views", { exact: true }).waitFor();
+      await dialog.getByRole("button", { name: "Close views" }).click();
+      await toolbar.getByRole("button", { name: "Board", exact: true }).click();
+      assert.equal(await views.isVisible(), false);
+    });
+  }
+});
+
+test("Deals List saves a view over corrupt storage and still reports a write failure", async (t) => {
+  const { browser, server } = await listFixture(t, [plainDeal]);
+  const page = await browser.newPage();
+  const key = "doctorcre.list-views.v1:deals-list:joe";
+  await openList(page, server.origin, "light");
+  await page.evaluate((key) => localStorage.setItem(key, "{broken"), key);
+  await page.getByRole("button", { name: "Views", exact: true }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Views", exact: true });
+  const name = dialog.getByLabel("View name");
+  const save = dialog.getByRole("button", { name: "Save current view" });
+  const status = dialog.getByRole("status");
+  await name.fill("Recovered view");
+  await save.click();
+  await dialog.getByText(/View saved on this device|Could not save this view/).waitFor();
+  assert.equal(await status.textContent(), "View saved on this device.");
+  await dialog.getByRole("button", { name: "Recovered view", exact: true }).waitFor();
+
+  const saved = await page.evaluate((key) => localStorage.getItem(key), key);
+  assert.ok(saved);
+  assert.equal(JSON.parse(saved)[0]?.name, "Recovered view");
+
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("Synthetic storage quota", "QuotaExceededError");
+    };
+  });
+  await name.fill("Unsaved view");
+  await save.click();
+  await dialog.getByText("Could not save this view.", { exact: true }).waitFor();
+  assert.equal(await page.evaluate((key) => localStorage.getItem(key), key), saved);
+  assert.equal(await name.inputValue(), "Unsaved view");
+});
+
+test("Deals List keeps views saved from two open tabs", async (t) => {
+  const { browser, server } = await listFixture(t, [plainDeal]);
+  const context = await browser.newContext();
+  const first = await context.newPage();
+  const second = await context.newPage();
+
+  for (const page of [first, second]) {
+    await openList(page, server.origin, "light");
+    await page.getByRole("button", { name: "Views", exact: true }).click();
+    await page.getByText("No saved views", { exact: true }).waitFor();
+  }
+
+  for (const [page, name] of [
+    [first, "First tab"],
+    [second, "Second tab"],
+  ] as const) {
+    const dialog = page.getByRole("dialog", { name: "Views", exact: true });
+    await dialog.getByLabel("View name").fill(name);
+    await dialog.getByRole("button", { name: "Save current view" }).click();
+    await dialog.getByText("View saved on this device.").waitFor();
+  }
+
+  await first.reload();
+  await first.getByRole("button", { name: "Views", exact: true }).click();
+  const dialog = first.getByRole("dialog", { name: "Views", exact: true });
+  await dialog.getByRole("button", { name: "Second tab", exact: true }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "First tab", exact: true }).count(), 1);
 });

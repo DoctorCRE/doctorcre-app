@@ -35,6 +35,7 @@ export interface VendorRelationships {
   relationship_partner: Partner | null;
   sent_us: Introduction[];
   we_sent_them: (Introduction & { introduced_by: Partner | null; chosen: boolean })[];
+  client_brought_in?: (Introduction & { chosen: boolean })[];
   worked_with: (DealRef & { client: Party | null })[];
   knows: Party[];
   can_introduce: Party[];
@@ -101,6 +102,28 @@ function groupsOf(read: VendorRelationships): Group[] {
         name: client.name,
         caption: withRole(deal?.name ?? null, word(chosen ? WORD.chosen : WORD.introduced)),
         detail: introducedBy(introduced_by, introduced_on),
+        line: chosen ? "chosen" : "plain",
+      })),
+    },
+    {
+      label: "Client brought in",
+      side: "right",
+      line: "plain",
+      nodes: (read.client_brought_in ?? []).map(({ introduction_id, client, deal, chosen, introduced_on }) => ({
+        key: introduction_id,
+        mark: chosen ? "chosen" : "introduced",
+        name: client.name,
+        caption: (
+          <>
+            {deal && (
+              <>
+                <a href={`/deals?deal=${encodeURIComponent(deal.id)}`}>{deal.name}</a> ·{" "}
+              </>
+            )}
+            {word(chosen ? WORD.chosen : WORD.introduced)}
+          </>
+        ),
+        detail: dated("Introduced", introduced_on),
         line: chosen ? "chosen" : "plain",
       })),
     },

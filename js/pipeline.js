@@ -1,3 +1,6 @@
+import { repeatDateMessage, repeatMark, repeatOptions, writeStep } from "./ui-step-repeat.generated.js";
+import { createSharedNote, sharedNotesOn } from './leads-workspace-app.js';
+import { quickAddDeals, stepUnavailable, takeQuickAdd } from './ui-quick-add.generated.js';
 import { boardPlaceholderHtml, dealPlaceholderHtml, dealTabsHtml, requestedDealTab, workspaceTabs } from './ui-page-placeholders.generated.js';
 import { mountDealPlan, signingCaption } from './ui-deal-plan.generated.js';
 import { hasTourDrafts, legacyTourDraftScope, TOUR_DRAFT_KEYS } from './offline-tour-session.js';
@@ -19,8 +22,9 @@ import { engagementWriterFor } from './prospect-engagement.mjs';
 import { showToast } from './toast.js';
 import { submitOnEnter } from './ui-keyboard-input.generated.js';
 import { foldEmailBody } from './ui-email-fold.generated.js';
-import { renderDealActivity, renderLatestActivity, showActivityFilter } from './ui-deal-activity.generated.js';
-import { dealInvoiceHtml, dealPeopleHtml, mountDealCatchUp } from './ui-deal-overview-side.generated.js';
+import { openActivityFind, renderDealActivity, renderLatestActivity, showActivityFilter } from './ui-deal-activity.generated.js';
+import { filedSendOutcomeHtml } from './ui-send-outcome.generated.js';
+import { dealInvoiceHtml, dealPeopleHtml, mountDealCatchUp, mountDealDate } from './ui-deal-overview-side.generated.js';
 import { renderDealVendors } from './deal-vendors.js';
 import { openEngineClientWebsite, renderClientPortalLink } from './client-portal-link.js';
 import { clearPrivateTextDrafts, privateSession, privateTextDraft, sessionFetch } from './private-session.js';
@@ -63,6 +67,8 @@ import {
 import { uuidv4 } from './uuid.js';
 import { linkRecordNames } from './ui-record-links.generated.js';
 import { mountVisibilityPoll } from './visibility-poll.mjs';
+import { mountSavedListViews } from './ui-saved-list-views.generated.js';
+import { bindNoteBullets } from './ui-note-bullets.generated.js';
 import { pageScroller } from './touch-layout.js';
 
 
@@ -70,6 +76,14 @@ const $ = (id) => document.getElementById(id);
 const esc = escapeText;
 const actorName = (slug) => ACTOR_LABEL[slug] || slug || 'Unassigned';
 const incomingScope = new URLSearchParams(globalThis.location?.search);
+const scopeFilters = new Set(['all', 'flagged', 'no-next-step']);
+const listGrouping = new Set(['phase', 'owner', 'market', 'client']);
+const listColumns = {
+  critical: 'Next critical date',
+  'step-date': 'Next step date',
+  market: 'Market',
+  activity: 'Last activity',
+};
 
 const state = {
   client: null,
@@ -88,12 +102,13 @@ const state = {
   receiptSignature: null,
   filter: ['joe','dell'].includes(incomingScope.get('owner')) ? incomingScope.get('owner') : 'all',
   personalScope: incomingScope.get('owner') === 'me',
-  scopeFilter: ['flagged', 'no-next-step'].includes(incomingScope.get('filter')) ? incomingScope.get('filter') : 'all',
+  scopeFilter: scopeFilters.has(incomingScope.get('filter')) ? incomingScope.get('filter') : 'all',
   view: ['list','timeline','closed','lost'].includes(incomingScope.get('view')) ? incomingScope.get('view') : 'board',
   closedDeals: null,
   lostDeals: null,
   parkedOpen: false,
-  collapsedColumns: new Set(),
+  boardFolds: new Set(),
+  list: { groupBy: 'phase', folds: new Set(), columns: new Set(), parkedOpen: false },
   /** Ids, never rows: a lifted card, a chosen column, an open panel, a move in hand. */
   lifted: null,
   target: null,
@@ -105,11 +120,12 @@ const state = {
   nextDealSaves: false,
   boardFromEngine: false,
   boardRead: false,
+  openDealCount: undefined,
   prospectCount: null,
   unplaced: 0,
 };
 
-let prospects;
+let prospects, listViewsTrigger;
 /** The phase Home linked to, focused once on the first painted board. */
 let linkedColumn = incomingScope.get('column');
 
@@ -188,10 +204,15 @@ function dealOwnerFirstSteps(deal, actions) {
   const ownerStep = steps.find(step => step.owner === deal.owner);
   return ownerStep ? [ownerStep, ...steps.filter(step => step !== ownerStep)] : steps;
 }
-function listNextStepHtml(deal) {
+function listNextStep(deal) {
   const [step] = state.boardFromEngine ? dealOwnerFirstSteps(deal, deal.open_actions) : [];
   const text = state.boardFromEngine ? (step ? stepText(step) : '') : noteText(deal.next_step).trim();
-  const day = calendarDay(state.boardFromEngine ? step?.due_on : text ? deal.next_date : null);
+  return {
+    text,
+    day: calendarDay(state.boardFromEngine ? step?.due_on : text ? deal.next_date : null),
+  };
+}
+function listNextStepHtml(deal, { text, day }) {
   const today = businessDay();
   const due = day && cardDueLabel(day, today);
   const label = due ? `<time datetime="${day}" data-tone="${due.tone}">${esc(due.text)}</time>`
@@ -203,7 +224,7 @@ function listNextStepHtml(deal) {
     : late ? `<span> · </span><span>${esc(late)}</span>` : '';
   const caption = label ? `<span class="deal-row-due" data-tone="${due?.tone || ''}">${label}${age}</span>` : age;
   const missing = state.boardFromEngine ? 'No next step set' : 'Next step missing';
-  return `<div class="deal-row-next"><p class="next-line deal-list-next-step"${text ? ` title="${esc(text)}"` : ''}>${esc(text || missing)}</p>${caption}</div>`;
+  return `<div class="deal-row-next"><p class="next-line deal-list-next-step"${text ? ` title="${esc(text)}"` : ''}>${esc(text || missing)}</p>${state.list.columns.has('step-date') ? '' : caption}</div>`;
 }
 function dealAttentionHtml(deal) {
   return attentionReason(deal) ? '<span class="deal-attention-label">Needs attention</span>' : '';
@@ -238,10 +259,11 @@ function rowHtml(deal) {
   const move = automaticPhaseReceipt(deal, null, { showEngineMoves: state.boardFromEngine, canUndo: false });
   const receipt = renderPhaseReceipt(deal, move, autoHtml(deal));
   const vendors = renderDealVendors(deal.vendors, { linkRecords: true });
+  const nextStep = listNextStep(deal);
   return workCard({ variant: 'row', className: `kanban-card deal-row${parked && !state.boardFromEngine ? ' parked-card' : ''}`, heading: 'h4', attributes: `data-id="${esc(deal.id)}" data-shortcut-card tabindex="0" data-attention="${attention}"`,
     title: `<button class="card-open" type="button" data-open="${esc(deal.id)}" data-shortcut-open>${esc(dealTitle(deal))}</button>`,
     meta: `${ownerMarkHtml(actorName(deal.owner))}${dealAttentionHtml(deal)}`,
-    body: listNextStepHtml(deal),
+    body: listNextStepHtml(deal, nextStep) + dealListFactsHtml(deal, nextStep.day),
     actions: `${receipt}${parking}${website}${revive}${vendors}` });
 }
 function parkingSummaryHtml(deal) {
@@ -261,18 +283,6 @@ function syncDealCreation() {
   $('addDealSubmit').textContent = creatingDeal ? 'Saving…' : dealCreation ? 'Check creation outcome' : 'Create deal';
 }
 
-const ADD_DEAL_FLAG = 'doctorcre.quick-switcher.open-add-deal';
-let addDealRequested = false;
-
-function takeAddDealRequest() {
-  try {
-    const requested = sessionStorage.getItem(ADD_DEAL_FLAG) === '1';
-    sessionStorage.removeItem(ADD_DEAL_FLAG);
-    return requested;
-  } catch {
-    return false;
-  }
-}
 async function openAddDeal(client = null, conversion = null, phase = null) {
   const dialog = $('addDealDialog');
   if (dialog.open) return;
@@ -429,34 +439,72 @@ function renderBoardMessage(status = state.boardSync?.status()) {
     return;
   }
   if (!state.boardRead) { say('Updating…'); return; }
-  const headline = boardHeadline(groupByColumn(visibleBoardDeals()));
+  const unfiltered = !state.personalScope && state.filter === 'all' && state.scopeFilter === 'all';
+  const headline = boardHeadline(groupByColumn(visibleBoardDeals()), unfiltered ? state.openDealCount : undefined);
   // Deals without a next step leave prospects out: they are not deals yet.
   const count = state.scopeFilter === 'no-next-step' ? null : state.prospectCount;
   say(typeof count === 'number' ? `${headline} · ${count} prospect${count === 1 ? '' : 's'}` : headline);
 }
 
 function toggleParked() {
-  state.parkedOpen = !state.parkedOpen;
-  $('parkedToggle').setAttribute('aria-pressed', String(state.parkedOpen));
+  if (state.view === 'list') {
+    state.list.parkedOpen = !state.list.parkedOpen;
+    saveDealListPreferences();
+  } else state.parkedOpen = !state.parkedOpen;
   renderBoard();
 }
 
-function dealListGroupHtml({ slug, label, deals }, expanded) {
-  const headingId = `deal-list-${slug}`;
+function dealListFactsHtml(deal, stepDate) {
+  if (!state.list.columns.size) return '';
+  const facts = {
+    critical: formatCalendarDate(deal.next_critical_date?.due_on),
+    'step-date': formatCalendarDate(stepDate),
+    market: deal.market,
+    activity: formatCalendarDate(deal.last_touch),
+  };
+  return `<div class="deal-list-facts">${Object.entries(listColumns)
+    .filter(([key]) => state.list.columns.has(key))
+    .map(([key, label]) => {
+      const value = facts[key] || 'Not recorded';
+      return `<div class="deal-list-fact" title="${esc(value)}"><span class="deal-list-fact-label">${label}: </span><span>${esc(value)}</span></div>`;
+    }).join('')}</div>`;
+}
+
+function dealListGroups({ columns, unplaced }) {
+  const groupBy = state.list.groupBy;
+  if (groupBy === 'phase') {
+    return unplaced.length ? [...columns, { slug: 'unplaced', label: 'Not recorded', deals: unplaced }] : columns;
+  }
+  const groups = new Map();
+  for (const deal of [...columns.flatMap(column => column.deals), ...unplaced]) {
+    const [id, name] = groupBy === 'owner' ? [deal.owner, actorName(deal.owner)]
+      : groupBy === 'market' ? [deal.market_id || deal.market, deal.market]
+      : [deal.client_id, deal.client_name];
+    const label = id && name ? name : 'Not recorded';
+    const slug = `${groupBy}:${id && name ? id : ''}`;
+    if (!groups.has(slug)) groups.set(slug, { slug, label, deals: [] });
+    groups.get(slug).deals.push(deal);
+  }
+  return [...groups.values()].sort((a, b) => a.label.localeCompare(b.label) || a.slug.localeCompare(b.slug));
+}
+
+function dealListGroupHtml({ slug, label, deals }, expanded, index) {
+  const headingId = `deal-list-group-${index}`;
   const region = slug === 'parked' ? `aria-label="${label} · ${deals.length}"` : `aria-labelledby="${headingId}"`;
-  return `<section class="deal-list-phase" data-column="${slug}" ${region}>
-    <h3 id="${headingId}"><button type="button" data-collapse-stage="${slug}" aria-expanded="${expanded}">${label} <small>${deals.length}</small></button></h3>
+  return `<section class="deal-list-phase" data-column="${esc(slug)}" ${region}>
+    <h3 id="${headingId}"><button type="button" data-collapse-stage="${esc(slug)}" aria-expanded="${expanded}">${esc(label)} <small>${deals.length}</small></button></h3>
     ${expanded ? urgencyOrder(deals).map(rowHtml).join('') : ''}
   </section>`;
 }
 
-function dealListHtml({ columns, parked, unplaced }) {
-  const phases = columns.map(column => dealListGroupHtml(column, !state.collapsedColumns.has(column.slug)));
-  if (unplaced.length) phases.push(dealListGroupHtml(
-    { slug: 'unplaced', label: 'Deals that need a phase', deals: unplaced }, !state.collapsedColumns.has('unplaced'),
-  ));
-  phases.push(dealListGroupHtml({ slug: 'parked', label: 'Parked', deals: parked }, state.parkedOpen));
-  return `<div class="deal-list"><div class="deal-list-head" aria-hidden="true"><span>Deal</span><span>Next step</span><span>Owner</span></div>${phases.join('')}</div>`;
+function dealListHtml(grouped) {
+  const groups = dealListGroups(grouped).map((group, index) =>
+    dealListGroupHtml(group, !state.list.folds.has(group.slug), index));
+  groups.push(dealListGroupHtml({ slug: 'parked', label: 'Parked', deals: grouped.parked }, state.list.parkedOpen, groups.length));
+  const columns = Object.entries(listColumns).filter(([key]) => state.list.columns.has(key));
+  const layout = columns.length ? ` data-facts="${columns.length}"` : '';
+  const headers = columns.map(([, label]) => `<span>${label}</span>`).join('');
+  return `<div class="deal-list"${layout}><div class="deal-list-head" aria-hidden="true"><span>Deal</span><span>Next step</span><span>Owner</span>${headers}</div>${groups.join('')}</div>`;
 }
 
 // Until the first snapshot lands the board shows its shape; a failed or offline first read leaves it empty.
@@ -489,13 +537,18 @@ async function showWorkflowTodo(item, opener) {
 let boardTimeline;
 let dealPlan;
 function renderPlan(detail) {
+  if (!detail?.plan) {
+    dealPlan?.dispose(); dealPlan = null;
+    return;
+  }
   const host = $('workspace-plan');
-  if (!host || workspaceTab !== 'plan' || !detail?.plan) return;
+  if (!host || (!dealPlan && workspaceTab !== 'plan')) return;
   dealPlan ??= mountDealPlan(host);
   dealPlan.update({
     mode: 'plan', today: businessDay(), viewer: state.selfActor, request: sessionFetch,
     reload: () => refreshPanel({ changed: true }), plan: detail.plan, deal: detail.deal.id,
     phase: columnByValue(detail.deal.phase)?.slug, steps: detail.next_actions || [],
+    active: !isClosedDeal(detail.deal) && detail.deal.operating_state !== 'parked',
     kind: detail.deal.kind, canSave: state.nextDealSaves, statusHost: $('workspacePlanStatus'),
     openWorkflow: detail.checklist?.workflow?.state === 'current' ? {
       items: new Set(detail.checklist.phases?.flatMap(phase => phase.items.filter(todo => todo.position != null).map(todo => todo.id))),
@@ -525,6 +578,8 @@ function renderBoard() {
   summary.hidden = timeline || ['closed','lost'].includes(state.view);
   $('closedDealsView').hidden = !['closed','lost'].includes(state.view);
   $('parkedToggle').hidden = timeline || ['closed','lost'].includes(state.view);
+  $('parkedToggle').setAttribute('aria-pressed', String(state.view === 'list' ? state.list.parkedOpen : state.parkedOpen));
+  syncDealListOptions();
   if (['closed','lost'].includes(state.view)) { renderClosedDeals(); return; }
   if (!state.boardRead) { renderBoardPlaceholder(); return; }
   board.removeAttribute('aria-busy');
@@ -558,15 +613,12 @@ function renderBoard() {
     const insert = list ? 'beforebegin' : 'afterend';
     (lane ?? board).insertAdjacentHTML(lane ? insert : 'afterbegin', list ? dealListHtml(grouped) : grouped.columns.map((column) => {
       const cards = urgencyOrder(column.deals);
-      const collapsed = state.collapsedColumns.has(column.slug);
-      const content = collapsed
-        ? `<p class="stage-preview">${cards.slice(0,2).map(d => `<span>${esc(dealTitle(d))}</span>`).join('')}${cards.length > 2 ? `<span>${cards.length - 2} more</span>` : ''}</p>`
-        : cards.map(cardHtml).join('');
+      const collapsed = state.boardFolds.has(column.slug);
       const chosen = state.lifted && state.target === column.slug;
       return `<section class="kanban-column" data-column="${esc(column.slug)}" ${!state.boardFromEngine && !cards.length && !state.showEmptyStages ? 'data-hide-empty="true" ' : ''}data-collapsed="${collapsed}"${chosen ? ' data-drop="true"' : ''}
         aria-label="${esc(column.label)}, ${cards.length} cards">
         <h3 title="${esc(PHASE_TRIGGERS[column.slug])}"><button type="button" data-collapse-stage="${esc(column.slug)}" aria-expanded="${!collapsed}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${esc(column.label)}"><span>${esc(column.label)}</span><small>${cards.length}</small></button></h3>
-        ${content}${collapsed ? '' : `<button class="column-add" type="button" data-add-to="${esc(column.value)}" aria-label="Add deal to ${esc(column.label)}">+ Add deal</button>`}
+        ${collapsed ? '' : `${cards.map(cardHtml).join('')}<button class="column-add" type="button" data-add-to="${esc(column.value)}" aria-label="Add deal to ${esc(column.label)}">+ Add deal</button>`}
       </section>`;
     }).join('') + (state.boardFromEngine ? '' : emptyStagesNote(grouped.columns.filter(c => !c.deals.length).length)) + `<details class="parked-lane"${state.parkedOpen ? ' open' : ''}><summary>Parked · ${grouped.parked.length}</summary><div class="parked-cards">${grouped.parked.map(cardHtml).join('')}</div></details>`);
   } });
@@ -662,9 +714,103 @@ function noteCellBase(cell, event) {
   state.fieldBase.set(cell, nextCellBase(state.fieldBase.get(cell) || null, seen));
 }
 
+// Device layout preferences survive sign-out, like dealroom-theme.
+const boardFoldKey = (actor, phase) => `dealroom-board-fold:${actor}:${phase}`;
+
+function readBoardFolds(actor) {
+  if (actor) {
+    try {
+      return new Set(OPEN_COLUMNS.map(({ slug }) => slug)
+        .filter(slug => localStorage.getItem(boardFoldKey(actor, slug)) === 'true'));
+    } catch {}
+  }
+  return new Set();
+}
+
+const listPreferencesKey = actor => `dealroom-list-preferences:${actor}`;
+
+function readDealListPreferences(actor) {
+  let saved;
+  try { if (actor) saved = JSON.parse(localStorage.getItem(listPreferencesKey(actor))); } catch {}
+  return {
+    groupBy: listGrouping.has(saved?.groupBy) ? saved.groupBy : 'phase',
+    parkedOpen: saved?.parkedOpen === true,
+    folds: new Set(Array.isArray(saved?.folds) ? saved.folds.filter(value => typeof value === 'string') : []),
+    columns: new Set(Array.isArray(saved?.columns) ? saved.columns.filter(value => Object.hasOwn(listColumns, value)) : []),
+  };
+}
+
+function saveDealListPreferences() {
+  if (!state.selfActor) return;
+  const { groupBy, folds, columns, parkedOpen } = state.list;
+  try {
+    localStorage.setItem(listPreferencesKey(state.selfActor), JSON.stringify({ groupBy, folds: [...folds], columns: [...columns], parkedOpen }));
+  } catch {}
+}
+
+function syncDealListOptions() {
+  const visible = state.view === 'list' && state.boardRead;
+  $('dealListOptionsOpen').hidden = !visible;
+  listViewsTrigger.hidden = !visible;
+  if (!visible && $('dealListOptions').matches(':popover-open')) $('dealListOptions').hidePopover();
+  $('dealListGroup').value = state.list.groupBy;
+  for (const input of $('dealListOptions').querySelectorAll('input[type="checkbox"]')) {
+    input.checked = state.list.columns.has(input.value);
+  }
+}
+
+function writeDealFilters() {
+  const url = new URL(location.href);
+  for (const [key, value] of [['owner', state.personalScope ? 'me' : state.filter], ['filter', state.scopeFilter]]) {
+    if (value === 'all') url.searchParams.delete(key);
+    else url.searchParams.set(key, value);
+  }
+  writeWorkspaceHistory({}, url);
+  renderChips();
+  renderBoard();
+}
+
+function mountDealListViews() {
+  listViewsTrigger = mountSavedListViews($('dealListOptionsOpen').parentElement, {
+    feedbackAfter: $('boardLive'),
+    list: () => 'deals-list',
+    actor: async () => {
+      const actor = state.selfActor;
+      if (state.view !== 'list' || !state.boardRead || !actor) return null;
+      const session = privateSession();
+      if (!session) return actor;
+      const verified = await session.verify();
+      return verified.actor.slug === state.selfActor && state.view === 'list' ? verified.actor.slug : null;
+    },
+    capture: () => new URLSearchParams({
+      owner: state.personalScope ? 'me' : state.filter,
+      filter: state.scopeFilter,
+      group: state.list.groupBy,
+    }).toString(),
+    apply: saved => {
+      const params = new URLSearchParams(saved);
+      const owner = params.get('owner') || 'all';
+      const filter = params.get('filter') || 'all';
+      const group = params.get('group') || 'phase';
+      const validOwner = owner === 'me' || OWNER_FILTERS.some(entry => entry.value === owner);
+      const validFilter = scopeFilters.has(filter);
+      const validGroup = listGrouping.has(group);
+      state.personalScope = owner === 'me';
+      state.filter = state.personalScope ? state.selfActor : validOwner ? owner : 'all';
+      state.scopeFilter = validFilter ? filter : 'all';
+      state.list.groupBy = validGroup ? group : 'phase';
+      saveDealListPreferences();
+      writeDealFilters();
+      return !(validOwner && validFilter && validGroup);
+    },
+  });
+  listViewsTrigger.hidden = true;
+}
+
 function applyBoardSnapshot(board) {
   const previousPanelRow = state.deals.get(state.panelDeal);
   const previousActor = state.selfActor;
+  const firstRead = !state.boardRead;
   state.boardRead = true;
   const saveSwitchChanged = Boolean(state.nextDealSaves) !== (board.next_deal_saves === true);
   state.selfActor = board.actor || state.client.selfActor || state.selfActor;
@@ -672,10 +818,17 @@ function applyBoardSnapshot(board) {
   const boardFromEngine = board.board_from_engine === true;
   const boardSourceChanged = state.boardFromEngine !== boardFromEngine;
   state.boardFromEngine = boardFromEngine;
+  const count = board.open_deals?.count;
+  // Legacy boards do not return a metric; an unavailable metric must not be recomputed.
+  state.openDealCount = board.open_deals === undefined ? undefined : Number.isSafeInteger(count) && count >= 0 ? count : null;
   $('mondayReviewLink').hidden = board.engine_prospects !== true;
   syncProspects(board.engine_prospects === true);
   if (boardSourceChanged || saveSwitchChanged) renderReceipts();
   const actorChanged = previousActor && previousActor !== state.selfActor;
+  if (firstRead || previousActor !== state.selfActor) {
+    state.boardFolds = readBoardFolds(state.selfActor);
+    state.list = readDealListPreferences(state.selfActor);
+  }
   bindDraftActor(state.selfActor);
   if (actorChanged || saveSwitchChanged) automaticPhase.clear();
   if (actorChanged) {
@@ -709,6 +862,7 @@ function applyBoardSnapshot(board) {
     return;
   }
   syncUpdateForm();
+  if (!previousActor && state.panelDetail) mountDealSharedNote(state.panelDetail);
   if (!previousPanelRow && state.panelDetail && state.deals.has(state.panelDeal)) {
     const template = document.createElement('div'); template.innerHTML = workspaceHtml(state.panelDetail);
     for (const section of ['path', 'board-controls', 'prospect']) {
@@ -721,10 +875,96 @@ function applyBoardSnapshot(board) {
     || (previousPanelRow && JSON.stringify(previousPanelRow) !== JSON.stringify(state.deals.get(state.panelDeal))))) {
     void refreshPanel({changed:true});
   }
-  if (addDealRequested) {
-    addDealRequested = false;
-    void openAddDeal();
+}
+
+function dealTarget(deal) {
+  return { kind: 'deal', id: deal.id, label: dealName(deal.name) };
+}
+
+function canAddDealDate(detail) {
+  return detail?.next_deal_saves === true && Number.isSafeInteger(detail.deal.seen);
+}
+
+function quickAddDisabledReason(kind) {
+  if (kind === 'deal') return state.boardRead ? null : 'Deal creation is unavailable. Wait for Deals to load.';
+  if (kind === 'prospect' && (!state.nextDealSaves || !$('prospectsLane')))
+    return 'Prospect creation is unavailable.';
+  if (kind === 'step' && !state.nextDealSaves && !canEditOwnDealStep(state.panelDetail))
+    return stepUnavailable;
+  if (kind === 'critical-date' && !state.nextDealSaves && !canAddDealDate(state.panelDetail))
+    return 'Critical date saves are unavailable.';
+  if (!state.selfActor) return 'Sign in to add to a record.';
+  return null;
+}
+
+function openDealEditor({ kind, deal }) {
+  if (state.panelDetail?.deal.id !== deal || !state.selfActor) return false;
+  selectWorkspaceTab('overview');
+  if (kind === 'critical-date') {
+    const add = $('workspace-overview').querySelector('[popovertarget="addDatePanel"]');
+    if (!add) return false;
+    add.click();
+    $('criticalDateKind').focus();
+    return true;
   }
+  if (kind === 'step') {
+    const step = $('dealUpdateStep');
+    if (!canEditOwnDealStep(state.panelDetail) || !step || step.disabled) return false;
+    $('detailNextStepEditor').open = true;
+    step.focus();
+    return true;
+  }
+  const note = $('overviewNote') ?? $('dealUpdate');
+  if (!note || note.disabled) return false;
+  for (const id of ['detailNextStepEditor', 'detailNoteEditor']) {
+    const disclosure = $(id);
+    if (disclosure?.contains(note)) disclosure.open = true;
+  }
+  note.focus();
+  return true;
+}
+
+function openProspectFromQuickAdd() {
+  const lane = $('prospectsLane');
+  if (!lane || lane.hidden || state.panelDeal || !['board', 'list'].includes(state.view)) return false;
+  const open = () => {
+    if (!lane.isConnected || privateSession()?.revoked || state.panelDeal) return true;
+    const editor = lane.querySelector('.prospect-add input[aria-label="Prospect name"]');
+    if (editor) editor.focus();
+    const button = lane.querySelector('button[aria-label="Add prospect"]');
+    button?.click();
+    return Boolean(editor || button);
+  };
+  if (!open()) {
+    const waiting = new AbortController();
+    const observer = new MutationObserver(() => {
+      if (!open()) return;
+      observer.disconnect();
+      waiting.abort();
+    });
+    AbortSignal.timeout(5000).addEventListener('abort', () => {
+      observer.disconnect();
+      if (lane.isConnected && !state.panelDeal && !privateSession()?.revoked)
+        showToast('Could not open Add prospect. Try again.', { error: true });
+    }, { once: true, signal: waiting.signal });
+    observer.observe(lane, { childList: true, subtree: true });
+  }
+  return true;
+}
+
+function openQuickAddForm(action) {
+  if (quickAddDisabledReason(action.kind) || privateSession()?.revoked) return false;
+  if (action.kind === 'deal') {
+    void openAddDeal();
+    return true;
+  }
+  if (action.kind === 'prospect') return openProspectFromQuickAdd();
+  if (state.panelDeal === action.deal) return openDealEditor(action);
+  void openWorkspace(action.deal, document.activeElement).then(() => {
+    if (state.panelDeal === action.deal && !openDealEditor(action))
+      showToast('This form is unavailable for the selected deal.', { error: true });
+  });
+  return true;
 }
 
 function showProspects() {
@@ -1006,9 +1246,11 @@ async function runMove(intent, form) {
 
   const [phaseStep, ...followUps] = plan.steps;
   if (phaseStep.verb === 'update-deal') {
-    const result = await runFollowUp(`close-deal:${intent.deal}`, phaseStep);
+    const operationKey = `close-deal:${intent.deal}`;
+    const result = await runFollowUp(operationKey, phaseStep);
     if (result.code === 'version_conflict') return { ok: false, errors: [], reload: true };
-    if (result.status !== 'ok') return { ok: false, errors: [result.hint || result.message] };
+    if (result.status !== 'ok') return { ok: false, errors: [result.hint || result.message],
+      inlineRefusal: result.status === 'refused' && result.code === 'invalid_field_value' ? operationKey : null };
     showToast(phaseStep.args.fields.outcome === 'won' ? 'Deal marked won' : 'Deal marked lost');
     return { ok: true, errors: [] };
   }
@@ -1310,15 +1552,19 @@ let panelReadSequence = 0;
 let panelRead = null;
 let updateDraft = null;
 const updateDrafts = new Map();
+const dealSharedNotes = new Map();
 const requirementDrafts = new Map();
 const requirementFields = [['use','Use'],['size','Size'],['location','Location'],['timing','Timing'],['budget','Budget'],['requirements','Approved requirements']];
 let draftActor = null;
 function bindDraftActor(actor) {
   if (draftActor === actor) return;
+  closeActivityFind?.();
   clearPrivateTextDrafts(window, draftActor);
   draftActor = actor;
   updateDrafts.clear();
   requirementDrafts.clear();
+  activityNoteDrafts = new Map();
+  dealSharedNotes.clear();
   updateDraft = null;
   for (const key of Object.keys(commandState)) {
     if (key.startsWith('deal-update:')) dock.forget(key);
@@ -1350,7 +1596,7 @@ function refusePanelDetail(error) {
   return true;
 }
 function canEditOwnDealStep(detail) {
-  return (state.nextDealSaves || detail.next_deal_saves) && Number.isSafeInteger(detail.deal.seen);
+  return (state.nextDealSaves || detail?.next_deal_saves) && Number.isSafeInteger(detail?.deal.seen);
 }
 function reviewedDealStep(detail) {
   if (!canEditOwnDealStep(detail)) return detail.deal;
@@ -1359,10 +1605,27 @@ function reviewedDealStep(detail) {
 }
 function editableStepDate(reviewed) {
   const date = reviewed.next_date || '';
-  return reviewed.currentStep !== undefined && date < businessDay() ? '' : date;
+  return reviewed.currentStep !== undefined && !reviewed.currentStep?.repeat_cadence && date < businessDay() ? '' : date;
 }
-function updateStepChanged(draft) {
-  return draft.step.trim() !== noteText(draft.reviewed.next_step).trim() || draft.date !== editableStepDate(draft.reviewed);
+const dealDateInputs = new WeakMap();
+function enhanceDealDate(input, label, changed) {
+  if (!input || dealDateInputs.has(input)) return;
+  const editor = mountDealDate(input, label, changed);
+  dealDateInputs.set(editor.field, editor);
+}
+function setDealDate(input, value) {
+  const editor = dealDateInputs.get(input);
+  if (editor) editor.setValue(value);
+  else input.value = value;
+}
+function resolvedDealDate(input) {
+  const editor = dealDateInputs.get(input);
+  return editor ? editor.day : input.value || null;
+}
+
+function updateStepChanged(draft, day) {
+  return draft.step.trim() !== noteText(draft.reviewed.next_step).trim() || day === undefined || (day ?? '') !== editableStepDate(draft.reviewed) ||
+    draft.cadence !== (draft.reviewed.currentStep?.repeat_cadence ?? '');
 }
 function syncUpdateForm() {
   const form = $('detailUpdateForm');
@@ -1374,21 +1637,34 @@ function syncUpdateForm() {
   if (requirementFieldset) requirementFieldset.disabled = !state.selfActor;
   if (!updateDraft || updateDraft.id !== state.panelDeal) {
     const reviewed = reviewedDealStep(state.panelDetail);
-    updateDraft = updateDrafts.get(state.panelDeal) || {id:state.panelDeal,text:updateTextDraft(state.panelDeal).read(), step:noteText(reviewed.next_step), date:editableStepDate(reviewed), reviewed, noteSaved:false};
+    updateDraft = updateDrafts.get(state.panelDeal) || {id:state.panelDeal,text:updateTextDraft(state.panelDeal).read(), step:noteText(reviewed.next_step), date:editableStepDate(reviewed), cadence:reviewed.currentStep?.repeat_cadence ?? '', reviewed, noteSaved:false};
     updateDrafts.set(state.panelDeal, updateDraft);
   }
   form.elements.text.value = pending ? pending.request.text : updateDraft.text;
   form.elements.text.disabled = Boolean(pending) || updateDraft.noteSaved || !state.selfActor;
   form.elements.step.value = updateDraft.step;
-  form.elements.date.value = updateDraft.date;
+  if (form.elements.date.value !== updateDraft.date) setDealDate(form.elements.date, updateDraft.date);
+  const repeat = form.elements.cadence;
+  if (repeat) {
+    $('dealStepRepeatLabel').hidden = repeat.hidden = updateDraft.reviewed.currentStep?.set_from === 'call';
+    repeat.value = updateDraft.cadence;
+    repeat.disabled = Boolean(pending || pendingStep) || !state.selfActor;
+    const min = updateDraft.reviewed.currentStep?.repeat_cadence && updateDraft.reviewed.next_date < businessDay()
+      ? updateDraft.reviewed.next_date : businessDay();
+    form.elements.date.min = min;
+    const calendar = form.elements.date.closest('fieldset')?.querySelector('input[type="date"]');
+    if (calendar) calendar.min = min;
+    $('detailNextStepEditor').querySelector('summary').textContent = updateDraft.reviewed.currentStep ? 'Edit step' : 'Add step';
+  }
   const canSaveStepOnly = updateDraft.reviewed.currentStep !== undefined;
-  const changed = updateStepChanged(updateDraft);
+  const changed = updateStepChanged(updateDraft, resolvedDealDate(form.elements.date));
   const overdue = !isClosedDeal(state.panelDetail.deal)
-    && Boolean(updateDraft.reviewed.next_date && updateDraft.reviewed.next_date < (canSaveStepOnly ? businessDay() : todayIso()));
+    && Boolean(updateDraft.reviewed.next_date && updateDraft.reviewed.next_date < businessDay());
   $('detailUpdateDateHint').hidden = !overdue;
   if (overdue) form.elements.date.setAttribute('aria-describedby', 'detailUpdateDateHint');
   else form.elements.date.removeAttribute('aria-describedby');
   form.elements.step.disabled = form.elements.date.disabled = Boolean(pending || pendingStep) || !state.selfActor;
+  dealDateInputs.get(form.elements.date)?.setDisabled(form.elements.date.disabled);
   const button = form.querySelector('button[type="submit"]');
   button.disabled = pending?.status === 'pending' || pendingStep?.status === 'pending' || !state.selfActor;
   const noteOnly = updateDraft.text.trim() && !changed && !updateDraft.noteSaved;
@@ -1412,16 +1688,46 @@ function readDealDetail(id, signal) {
   return readWithDeadline(current => state.client.getDeal(id, { signal: current }), { signal })
     .then(detail => validateDetail(detail, id));
 }
-function validateUpdateStep(draft, form) {
+function validateUpdateStep(draft, form, day) {
   $('detailNextStepEditor').open = true;
   if (!draft.step.trim()) { $('detailUpdateStatus').textContent = 'Enter a next step'; form.elements.step.focus(); return false; }
-  if (draft.date && draft.date < (draft.reviewed.currentStep !== undefined ? businessDay() : todayIso())) {
-    $('detailUpdateStatus').textContent = draft.date === draft.reviewed.next_date
+  if (day === undefined) {
+    $('detailUpdateStatus').textContent = form.elements.date.validationMessage;
+    form.elements.date.focus();
+    return false;
+  }
+  if (draft.cadence && !day) {
+    $('detailUpdateStatus').textContent = repeatDateMessage;
+    form.elements.date.focus(); return false;
+  }
+  const keepsRepeatDate = draft.reviewed.currentStep?.repeat_cadence && day === draft.reviewed.next_date;
+  if (!keepsRepeatDate && day && day < businessDay()) {
+    $('detailUpdateStatus').textContent = day === draft.reviewed.next_date
       ? 'Current next date is overdue. Enter a new date today or later.'
       : 'Next date must be today or later';
     form.elements.date.focus(); return false;
   }
   return true;
+}
+function saveEngineDealStep(draft, day) {
+  const operationKey = nextStepKey(draft.id);
+  const pending = pendingCommand(commandState, operationKey);
+  const current = draft.reviewed.currentStep;
+  const seen = dealStepVersion(current);
+  if (seen === undefined) return { status: 'conflict', message: 'The current step could not be checked. Review it before saving.' };
+  const what = draft.step.trim();
+  const fields = { due_on: day, repeat_cadence: draft.cadence || null };
+  const args = seen ? { id: seen.next_step_id, action: 'changes', seen_change_id: seen.change_id,
+    strict_version: true, ...fields, ...(what !== current.description && { what }) }
+    : { action: 'create', deal_id: draft.id, what, ...fields };
+  return performCommand({
+    operationKey,
+    args: pending?.request ?? args,
+    getState: () => commandState,
+    setState: next => { commandState = next; },
+    newKey: uuidv4,
+    call: writeStep,
+  });
 }
 async function saveUpdate(id) {
   const key = updateKey(id);
@@ -1432,7 +1738,8 @@ async function saveUpdate(id) {
   const draft = updateDraft;
   const actor = state.selfActor;
   const step = draft.step.trim();
-  const changed = updateStepChanged(draft);
+  const day = resolvedDealDate(form.elements.date);
+  const changed = updateStepChanged(draft, day);
   const stepOnly = draft.reviewed.currentStep !== undefined && changed;
   if (!pending && !text && !draft.noteSaved && !stepOnly) {
     $('detailUpdateStatus').textContent = draft.reviewed.currentStep !== undefined
@@ -1441,7 +1748,7 @@ async function saveUpdate(id) {
   }
   if (changed && draft.conflict) { form.querySelector('[data-review-update-step]').focus(); return; }
   const pendingStep = pendingCommand(commandState, nextStepKey(id));
-  if (changed && !pendingStep && !validateUpdateStep(draft, form)) return;
+  if (changed && !pendingStep && !validateUpdateStep(draft, form, day)) return;
   if (draft.sending) return;
   if (!draft.stepStarted && pendingCommand(commandState, nextStepKey(id))) { $('detailUpdateStatus').textContent = 'Resolve the pending next step before adding an update.'; return; }
   draft.sending = true;
@@ -1461,11 +1768,15 @@ async function saveUpdate(id) {
       updateTextDraft(id).write('');
     }
     if (changed) {
-      if (!pendingStep && !validateUpdateStep(draft, form)) return;
+      if (!pendingStep && !validateUpdateStep(draft, form, day)) return;
       draft.stepStarted = true;
-      const result = await runFollowUp(nextStepKey(id), {verb:'set-next-step', args:{deal:id,text:step,next_date:draft.date || null}, reviewed:draft.reviewed, summary:'Next step'});
+      const request = form.elements.cadence
+        ? saveEngineDealStep(draft, day)
+        : runFollowUp(nextStepKey(id), {verb:'set-next-step', args:{deal:id,text:step,next_date:day}, reviewed:draft.reviewed, summary:'Next step'});
+      syncUpdateForm();
+      const result = await request;
       if (result?.status !== 'ok') {
-        draft.conflict = result?.status === 'conflict';
+        draft.conflict = result?.status === 'conflict' || ['open_step_exists', 'step_ended', 'not_found'].includes(result?.code);
         draft.message = `${draft.noteSaved ? 'Update added; next step not saved. ' : ''}${result?.hint || result?.message || 'Review the current next step and retry.'}`;
         if (state.panelDeal === id && $('detailUpdateStatus')) {
           syncUpdateForm();
@@ -1475,13 +1786,18 @@ async function saveUpdate(id) {
         }
         return;
       }
+      if (repeatUndo?.successor && draft.reviewed.currentStep?.id === repeatUndo.successor)
+        repeatUndo = undefined;
     }
+    if (actor !== state.selfActor || draftActor !== actor) return;
+    if (changed && form.elements.cadence && form.isConnected) $('detailNextStepEditor').open = false;
+    if (state.panelDeal === id) await refreshPanel({ changed });
     if (actor !== state.selfActor || draftActor !== actor) return;
     discardUpdate(id);
     if (changed) state.boardSync.requestRefresh('deal-update');
     if (state.panelDeal === id) {
-      await refreshPanel();
-      if (actor === state.selfActor && updateDraft?.id === id) {
+      syncUpdateForm();
+      if (updateDraft?.id === id) {
         updateDraft.message = draft.noteSaved ? 'Update added' : 'Next step saved.';
         syncUpdateForm();
       }
@@ -1489,25 +1805,36 @@ async function saveUpdate(id) {
   } finally { draft.sending = false; }
 }
 let activityNoteSending = false;
-// Overview's and Activity's note boxes share one draft and one save.
+function writeActivityNoteDraft(id, draft) {
+  if (draft === undefined) activityNoteDrafts.delete(id);
+  else activityNoteDrafts.set(id, draft);
+  if (state.panelDeal !== id) return;
+  const value = draft ?? '';
+  for (const field of [$('overviewNote'), $('activityNote')]) {
+    if (field && field.value !== value) field.value = value;
+  }
+}
 async function saveActivityNote(id, formId) {
-  const field = $(formId)?.elements.text;
-  const text = field?.value.trim();
-  const status = $(formId)?.querySelector('[role="status"]');
+  if ($(formId)?.dataset.sharedNote) return;
+  const drafts = activityNoteDrafts;
+  const draft = drafts.get(id) ?? '';
+  const text = draft.trim();
   if (!text || !state.selfActor || activityNoteSending) {
+    const status = $(formId)?.querySelector('[role="status"]');
     if (status && !text) status.textContent = 'Enter a note';
     return;
   }
   activityNoteSending = true;
-  activityNoteDraft = '';
-  field.value = '';
+  writeActivityNoteDraft(id, undefined);
   try {
     const result = await runFollowUp(`activity-note:${id}`, { verb: 'add-deal-note', args: { deal: id, text }, summary: 'Deal note' });
+    if (drafts !== activityNoteDrafts) return;
     if (result?.status !== 'ok') {
-      activityNoteDraft = text;
-      const again = $(formId)?.elements.text;
-      if (again) again.value = text;
-      if (status) status.textContent = result?.message || 'Note not confirmed';
+      if (!drafts.has(id)) writeActivityNoteDraft(id, draft);
+      if (state.panelDeal === id) {
+        const status = $(formId)?.querySelector('[role="status"]');
+        if (status) status.textContent = result?.message || 'Note not confirmed';
+      }
       return;
     }
     state.boardSync.requestRefresh('deal-update');
@@ -1552,7 +1879,8 @@ let workspaceTab = 'overview', pendingWorkspaceTab = null;
 let boardScroll = 0;
 let timelineType = '';
 let activityFilter = 'all';
-let activityNoteDraft = '';
+/** @type {Map<string, string>} */
+let activityNoteDrafts = new Map();
 history.scrollRestoration = 'manual';
 let workspaceHistory = history.state;
 function writeWorkspaceHistory(data, url, push = false) {
@@ -1606,6 +1934,7 @@ function placeFreshness(id) {
 function selectWorkspaceTab(id) {
   pendingWorkspaceTab = null;
   if ($(`tab-${id}`).hidden) id = 'overview';
+  if (id !== 'activity') closeActivityFind?.();
   workspaceTab = id;
   for (const tab of workspaceTabs) {
     const selected = tab.id === id;
@@ -1707,7 +2036,11 @@ async function movePathPhase(ask) {
       if (outcome.ok && state.panelDeal === intent.deal) await refreshPanel({ changed: true });
       return;
     }
-    if (outcome.errors.length) { ask.querySelector('[data-path-status]').textContent = outcome.errors.join(' '); return; }
+    if (outcome.errors.length) {
+      ask.querySelector('[data-path-status]').textContent = outcome.errors.join(' ');
+      if (outcome.inlineRefusal) dock.forget(outcome.inlineRefusal);
+      return;
+    }
     closePathQuestion({ focus: false });
     if (outcome.ok) await refreshPanel({ changed: true });
   } finally { submit.disabled = false; }
@@ -1842,13 +2175,31 @@ function loadSuggestionEmails(detail) {
     });
   }
 }
+const suggestionFormMarkup = new WeakMap();
+
+function sameSuggestionMarkup(current, fresh) {
+  const forms = [...current.querySelectorAll('[data-suggestion-decision]')];
+  if (!forms.some(form => suggestionFormMarkup.has(form))) return false;
+  const snapshot = current.cloneNode(true);
+  snapshot.querySelectorAll('[data-suggestion-decision]').forEach((form, index) => {
+    const markup = suggestionFormMarkup.get(forms[index]);
+    if (markup !== undefined) form.outerHTML = markup;
+  });
+  return snapshot.innerHTML === fresh.innerHTML;
+}
+
 function setSuggestionEdit(form, editing, focus = true) {
   const fields = form?.querySelector('[data-suggestion-edit]');
   if (!fields) return;
+  if (editing && !suggestionFormMarkup.has(form)) suggestionFormMarkup.set(form, form.outerHTML);
   fields.hidden = !editing;
   form.querySelector('[data-edit-suggestion]').hidden = editing;
   form.querySelector('[data-cancel-edit]').hidden = !editing;
-  if (!editing) for (const input of fields.querySelectorAll('input')) input.value = input.defaultValue;
+  if (editing) enhanceDealDate(form.elements.due_on, 'Due date');
+  else {
+    form.elements.what.value = form.elements.what.defaultValue;
+    setDealDate(form.elements.due_on, form.elements.due_on.defaultValue);
+  }
   if (focus) (editing ? form.elements.what : form.querySelector('[data-edit-suggestion]')).focus();
 }
 function suggestionEmailSlot(fallback, id) {
@@ -1945,20 +2296,26 @@ function stepOrigin(step) {
   return origin ? `<small>${esc(origin)}</small>` : '';
 }
 
+let repeatUndo;
 const completeStepKey = id => `complete-step:${state.selfActor}:${id}`;
 
 function openStepOwnerHtml(step, textId, canSave, today) {
   const id = esc(step.id);
   const canFinish = canSave && dealStepVersion(step);
   const saving = pendingCommand(commandState, completeStepKey(step.id))?.status === 'pending';
+  const repeat = repeatMark(step.repeat_cadence);
   return `<div class="deal-step-owner" role="group" aria-labelledby="${textId} step-owner-${id}"${stepFocusAttrs(step)}>
     ${canFinish ? `<button class="deal-step-done" type="button" data-complete-step="${id}" data-detail-focus="done-${id}" aria-label="Done" title="Mark done" aria-describedby="${textId} step-owner-${id}"${saving ? ' aria-disabled="true"' : ''}></button>` : ''}
-    <div><p id="step-owner-${id}">${esc(actorName(step.owner))} · ${dueDateHtml(calendarDay(step.due_on), today)}</p>
+    <div><p id="step-owner-${id}">${esc(actorName(step.owner))} · ${dueDateHtml(calendarDay(step.due_on), today)}${repeat ? ` · <small>${repeat}</small>` : ''}</p>
       ${stepOrigin(step)}</div>
   </div>`;
 }
 
 function openDealStepsHtml(detail, steps, today) {
+  const successor = repeatUndo?.dealId === detail.deal.id && repeatUndo.actor === state.selfActor
+    ? steps.find(step => step.id === repeatUndo.successor) : null;
+  const canUndo = successor && (repeatUndo.successorVersion === undefined || successor.change_id === repeatUndo.successorVersion);
+  const undo = canUndo ? '<button type="button" class="btn" data-undo-repeat-step data-detail-focus="undo-repeat-step">Undo</button>' : '';
   const label = isClosedDeal(detail.deal) && steps.length ? 'Open before this deal ended' : 'Open';
   const canSave = detail.next_deal_saves && Number.isSafeInteger(detail.deal.seen);
   const groups = Map.groupBy(steps, step => step.description.trim());
@@ -1971,7 +2328,7 @@ function openDealStepsHtml(detail, steps, today) {
     </li>`;
   }).join('');
   return `<h3 class="deal-steps-group">${label}</h3>
-    ${rows ? `<ul aria-label="Open steps" role="list">${rows}</ul>` : '<p>No next step set.</p>'}`;
+    ${rows ? `<ul aria-label="Open steps" role="list">${rows}</ul>` : '<p>No next step set.</p>'}${undo}`;
 }
 
 function dealNextStepsHtml(detail, today, { addStep, callReview, askDoc }) {
@@ -1990,6 +2347,7 @@ async function completeDealStep(button) {
   const version = dealStepVersion(step);
   if (!detail?.next_deal_saves || !version || button.getAttribute('aria-disabled') === 'true') return;
   const operationKey = completeStepKey(step.id);
+  const actor = state.selfActor;
   const notice = $('detailStepStatus');
   notice.textContent = 'Saving…';
   button.setAttribute('aria-disabled', 'true');
@@ -2002,18 +2360,57 @@ async function completeDealStep(button) {
     newKey: uuidv4,
     call: request => state.client.completeDealStep(request),
   });
+  if (actor !== state.selfActor) return;
   const saved = result.status === 'ok';
   const changed = ['version_conflict', 'step_ended', 'not_found'].includes(result.code);
-  if (saved) state.boardSync.requestRefresh('after-write');
+  if (saved) {
+    const receipt = result.response;
+    if (receipt.successor?.next_step_id && step.repeat_cadence)
+      repeatUndo = { dealId: detail.deal.id, actor, id: step.id,
+        base_version: receipt.change_id, successor: receipt.successor.next_step_id };
+    state.boardSync.requestRefresh('after-write');
+  }
   if (!notice.isConnected) return;
   if (saved || changed) await refreshPanel({ changed: true });
   if (!notice.isConnected) return;
+  if (saved && repeatUndo?.id === step.id && repeatUndo.dealId === state.panelDeal)
+    repeatUndo.successorVersion = state.panelDetail?.next_actions?.find(item => item.id === repeatUndo.successor)?.change_id;
   $('panelBody').querySelector(`[data-complete-step="${CSS.escape(step.id)}"]`)?.removeAttribute('aria-disabled');
   notice.textContent = saved
     ? $('detailReadStatus').textContent ? 'Step marked done. Refresh to update this deal.' : 'Step marked done.'
     : changed ? 'This step changed. Review the latest version.'
     : result.status === 'unknown' ? 'Could not confirm this step is done. Choose Done again to check.'
     : 'Could not mark this step done. Try again.';
+}
+
+async function undoRepeatStep(button) {
+  if (!repeatUndo || repeatUndo.dealId !== state.panelDeal || repeatUndo.actor !== state.selfActor || button.disabled) return;
+  const { dealId, actor, successor, id, base_version } = repeatUndo;
+  const operationKey = `undo-repeat:${actor}:${id}`;
+  button.disabled = true;
+  const result = await performCommand({
+    operationKey,
+    args: pendingCommand(commandState, operationKey)?.request ?? { id, action: 'reopen', base_version },
+    getState: () => commandState,
+    setState: next => { commandState = next; },
+    newKey: uuidv4,
+    call: writeStep,
+  });
+  const notice = $('detailStepStatus');
+  if (result.status === 'unknown') {
+    button.disabled = false;
+    button.textContent = 'Check outcome';
+    if (notice && state.panelDeal === dealId) notice.textContent = 'Could not confirm Undo. Check outcome.';
+    return;
+  }
+  if (repeatUndo?.successor === successor) repeatUndo = undefined;
+  state.boardSync.requestRefresh('after-write');
+  if (state.panelDeal !== dealId) return;
+  await refreshPanel({ fresh: true });
+  if (!notice?.isConnected) return;
+  notice.textContent = result.status === 'ok' ? 'Step reopened.' : 'This completion changed. Check the latest steps.';
+  if (result.status === 'ok')
+    $('panelBody').querySelector(`[data-complete-step="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 }
 
 const callReviewHtml = '<details id="panelCallReview"><summary>Review calls</summary><div></div></details>';
@@ -2047,7 +2444,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
   const parkingSummary = nextParking && parked ? parkingDetailsHtml(d)
     : parkingNote ? `<p>${esc(parkingNote)}</p>${parker}` : parker || '<p>Parked</p>';
   const controlsAvailable = (state.deals.has(d.id) || (state.nextDealSaves && Number.isSafeInteger(d.seen))) && !ended;
-  const canAddCriticalDate = detail.next_deal_saves === true && Number.isSafeInteger(d.seen);
+  const canAddCriticalDate = canAddDealDate(detail);
   const phaseMove = !fromEngine && !ended ? autoHtml(d) : '';
   const websiteSetup = !fromEngine && !d.client_portal_url && controlsAvailable
     ? clientPortalSetupHtml() : '';
@@ -2061,10 +2458,10 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     </section>` : ''}
       </div>
       ${fromEngine ? dealNextStepsHtml(detail, stepToday, {
-        addStep: ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add step</summary>${dealUpdateFormHtml(true, today)}</details>` : '',
+        addStep: ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add step</summary>${dealUpdateFormHtml(true, true)}</details>` : '',
         callReview: engineMode ? callReviewHtml : '',
         askDoc: engineMode ? `<a class="btn btn-quiet" href="/doc-chats?deal=${encodeURIComponent(d.id)}&amp;workflow=deal_follow_up">Ask Doc for an update</a>` : '' })
-      : ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add next step</summary>${dealUpdateFormHtml(true, today)}</details>` : ''}
+      : ownStep ? `<details id="detailNextStepEditor" class="deal-step-editor"><summary>Add next step</summary>${dealUpdateFormHtml(true)}</details>` : ''}
     ${tail}</section>`;
   const snapshotHtml = `<div data-detail-read="snapshot">
     <div class="deal-alert">${renderDealItems({...d,items:items.filter(item => item !== nextItem)},{today:stepToday,buttons:true,empty:false,itemOwners})}</div>
@@ -2077,8 +2474,8 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     <div data-detail-read="add-critical-date" data-available="${canAddCriticalDate}">${canAddCriticalDate ? criticalDateFormHtml() : ''}</div>
     <div class="deal-freshness"><time id="detailUpdated" title="Last updated"></time><button class="btn icon-btn" type="button" data-refresh-detail aria-label="Refresh deal" title="Refresh">↻</button></div><p id="detailReadStatus" role="status"></p>
     ${fromEngine ? `<p id="detailStepStatus" role="status"></p><div class="deal-parked-line" data-detail-read="parked">${parked ? `${parkingSummary}${controlsAvailable ? `<button type="button" class="btn" data-revive="${esc(d.id)}">Revive</button>` : ''}` : ''}</div>` : ''}
-    <div data-detail-read="path">${dealPathHtml({ phases: COLUMNS, current: columnByValue(d.phase)?.slug ?? null, checklist: detail.checklist, showTodos: fromEngine, today, canMove: controlsAvailable && !parked, focusedItem: focusedChecklistItem(d.id) })}</div>${fromEngine ? `<div class="deal-overview-grid">${stepsHtml(`${snapshotHtml}${ownStep ? '' : dealUpdateFormHtml(false, today)}`)}
-      <div data-detail-read="latest">${renderLatestActivity(detail, { planTours, note: activityNoteDraft, canNote: Boolean(state.selfActor), ports: activityPorts })}</div>
+    <div data-detail-read="path">${dealPathHtml({ phases: COLUMNS, current: columnByValue(d.phase)?.slug ?? null, checklist: detail.checklist, showTodos: fromEngine, today, canMove: controlsAvailable && !parked, focusedItem: focusedChecklistItem(d.id) })}</div>${fromEngine ? `<div class="deal-overview-grid">${stepsHtml(`${snapshotHtml}${ownStep ? '' : dealUpdateFormHtml(false)}`)}
+      <div data-detail-read="latest">${renderLatestActivity(detail, { planTours, note: activityNoteDrafts.get(d.id) ?? '', canNote: Boolean(state.selfActor), ports: activityPorts })}</div>
       <div class="deal-overview-side">
         <div data-detail-read="invoice">${dealInvoiceHtml(detail.invoice, dateCaption)}</div>
         <div data-detail-read="vendors">${dealPeopleHtml(d, detail.participants)}</div>
@@ -2087,7 +2484,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
         <div class="deal-park-line" data-detail-read="parking" data-parked="${parked}" data-next-parking="${nextParking}" data-available="${controlsAvailable}">${controlsAvailable && !parked ? parkFormHtml(nextParking) : ''}</div>
       </div></div>` : `${stepsHtml(snapshotHtml)}
     <div data-detail-read="checklist"></div>
-    ${ownStep ? '' : dealUpdateFormHtml(false, today)}
+    ${ownStep ? '' : dealUpdateFormHtml(false)}
     <section id="panelEmailFollowups" aria-label="Email follow-ups"><p role="status">Updating email follow-ups…</p></section>
     ${engineMode ? `${callReviewHtml}\n    ` : ''}${requirementEmailHtml(d)}
     <div data-detail-read="vendors">${renderDealVendors(d.vendors)}</div>${ownerHtml}${prospectHtml}
@@ -2097,7 +2494,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     <section id="workspace-client-portal" role="tabpanel" aria-labelledby="tab-client-portal" hidden>${fromEngine ? `<div data-detail-read="client-website">${clientPortalHtml({ deal: d.id, url: d.client_portal_url, clientName: d.client_name })}</div><div id="deal-client-copy"></div>` : ''}</section>
     <section id="workspace-tours" role="tabpanel" aria-labelledby="tab-tours" hidden>${engineMode ? '<p>Not available yet</p>' : ''}</section>
     <section id="workspace-plan" role="tabpanel" aria-labelledby="tab-plan" hidden></section>
-    <section id="workspace-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Activity</h2></div>${activityPanel(detail, planTours)}` : `<div data-detail-read="events">${workspaceEventsHtml(detail, nextItem)}</div>${renderDealTimeline(detail)}
+    <section id="workspace-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Activity</h2><button class="btn btn-quiet" type="button" data-activity-find>Find in Activity</button></div>${activityPanel(detail, planTours)}` : `<div data-detail-read="events">${workspaceEventsHtml(detail, nextItem)}</div>${renderDealTimeline(detail)}
       <h2>Correspondence &amp; notes</h2>
       <details id="panelEvidenceSection"><summary>Threads &amp; meetings</summary><div id="panelEvidence"></div></details>
       <div data-detail-read="notes">${workspaceNotesHtml(detail)}</div>`}</section>`;
@@ -2106,9 +2503,26 @@ const activityPorts = {
   businessDay, compareInstants, escapeText, emailSubject, calendarDay, changeText, dateCaption,
   importedHistoryEntries, timelineActor, sourceTime, noteText,
 };
+function mountDealSharedNote(detail) {
+  const actor = state.selfActor;
+  if (!sharedNotesOn() || !detail.next_deal_saves || !actor) return;
+  bindDraftActor(actor);
+  const { id } = detail.deal;
+  if (!dealSharedNotes.has(id)) {
+    const note = createSharedNote({ kind: "deal", id }, actor, () => {
+      if (dealSharedNotes.get(id) !== note) return;
+      activityNoteDrafts.delete(id);
+      state.boardSync.requestRefresh("deal-update");
+      if (state.panelDeal === id) void refreshPanel({ changed: true });
+    });
+    dealSharedNotes.set(id, note);
+  }
+  const note = dealSharedNotes.get(id);
+  for (const formId of ["activityNoteForm", "overviewNoteForm"]) note.mount($(formId));
+}
 function activityPanel(detail, planTours) {
   const view = renderDealActivity(detail, {
-    planTours, now: new Date(), fold: foldEmailBody, filter: activityFilter, note: activityNoteDraft,
+    planTours, now: new Date(), fold: foldEmailBody, filter: activityFilter, note: activityNoteDrafts.get(detail.deal.id) ?? '',
     canNote: Boolean(state.selfActor), link: text => linkRecordNames(text, detail.record_links),
     open: activityOpen, emailHtml: id => activityEmailHtml(detail, id), ports: activityPorts,
   });
@@ -2120,6 +2534,31 @@ function activityPanel(detail, planTours) {
 // A filed email's cleaned conversation by deal and email: null while its read runs, 'failed' when it could not be read.
 const activityThreads = new Map();
 let activityOpen = null, activityFullEmails = false, activityAttributionPane = null;
+let closeActivityFind;
+function showActivityFind() {
+  if (!state.panelDetail || closeActivityFind) return;
+  const scroller = pageScroller();
+  const top = scroller.scrollTop;
+  const list = () => $('workspace-activity')?.querySelector('.activity-list');
+  const listTop = list()?.scrollTop ?? 0;
+  closeActivityFind = openActivityFind({
+    deal: state.panelDeal, ports: activityPorts,
+    read: async (path, signal) => {
+      const response = await fetchRead(path, { signal });
+      if (!response.ok) throw new Error('Activity unavailable');
+      return response.json();
+    },
+    onClose: restore => {
+      closeActivityFind = undefined;
+      if (!restore) return;
+      if (document.activeElement === document.body)
+        $('workspace-activity')?.querySelector('[data-activity-find]')?.focus({ preventScroll: true });
+      scroller.scrollTop = top;
+      const activityList = list();
+      if (activityList) activityList.scrollTop = listTop;
+    },
+  });
+}
 const threadKey = (detail, id) => `${detail.deal.id}:${id}`;
 function activityEmailHtml(detail, id) {
   const today = businessDay(new Date());
@@ -2134,9 +2573,12 @@ function activityThreadHtml(thread) {
   if (thread === 'failed') return '<p role="status">The conversation couldn\'t be loaded.</p><button class="btn" type="button" data-activity-retry>Retry</button>';
   if (!thread.length) return '<p>This email\'s text isn\'t in your mailbox.</p>';
   const earlier = thread.some(message => message.earlier.length);
-  return `${thread.map(message => `<article class="activity-message"><p class="deal-suggestion-from">From ${esc(message.sender)} · <time datetime="${esc(message.occurredAt)}">${esc(message.sent)}</time></p>${
-    message.paragraphs.map(text => `<p>${esc(text)}</p>`).join('')}${
-    message.earlier.length ? `<div class="activity-earlier"${activityFullEmails ? '' : ' hidden'}>${message.earlier.map(text => `<p>${esc(text)}</p>`).join('')}</div>` : ''}</article>`).join('')}${
+  return `${thread.map(message => {
+    const mark = filedSendOutcomeHtml(message.sendOutcome, message.id);
+    return `<article class="activity-message"><p class="deal-suggestion-from">From ${esc(message.sender)} · <time datetime="${esc(message.occurredAt)}">${esc(message.sent)}</time>${mark ? ` ${mark}` : ''}</p>${
+      message.paragraphs.map(text => `<p>${esc(text)}</p>`).join('')}${
+      message.earlier.length ? `<div class="activity-earlier"${activityFullEmails ? '' : ' hidden'}>${message.earlier.map(text => `<p>${esc(text)}</p>`).join('')}</div>` : ''}</article>`;
+  }).join('')}${
     earlier ? `<button class="btn btn-quiet" type="button" data-activity-full aria-expanded="${activityFullEmails}">${activityFullEmails ? 'Hide the full emails' : 'Show the full emails'}</button>` : ''}`;
 }
 async function loadActivityThread(detail) {
@@ -2156,6 +2598,7 @@ async function loadActivityThread(detail) {
 }
 function disposeActivityPane() { activityAttributionPane?.dispose(); activityAttributionPane = null; }
 function mountActivityPane(detail) {
+  mountDealSharedNote(detail);
   disposeActivityPane();
   const pane = $('panelBody').querySelector('.activity-pane');
   if (!pane || !isEngineDealDetail(detail)) return;
@@ -2179,11 +2622,11 @@ function showActivityItem(key) {
   if (key) $('activityPaneTitle')?.focus();
   else fresh.querySelector(`[data-activity-open="${CSS.escape(current.querySelector('.activity-open[aria-current]')?.dataset.activityOpen ?? '')}"]`)?.focus();
 }
-function dealUpdateFormHtml(stepEditor, today) {
-  const stepFields = `<div class="deal-next-step-fields"><label for="dealUpdateStep">${stepEditor ? 'Your next step' : 'Next step'}</label><textarea id="dealUpdateStep" name="step" maxlength="10000" autocomplete="off"></textarea><label for="dealUpdateDate">Next date</label><input id="dealUpdateDate" name="date" type="date" min="${today}"><small id="detailUpdateDateHint" hidden>Current next date is overdue.</small></div>`;
+function dealUpdateFormHtml(stepEditor, engine = false) {
+  const stepFields = `<div class="deal-next-step-fields"><label for="dealUpdateStep">${stepEditor ? 'Your next step' : 'Next step'}</label><textarea id="dealUpdateStep" name="step" maxlength="10000" autocomplete="off"></textarea><label for="dealUpdateDate">Next date</label><input id="dealUpdateDate" name="date" type="date" min="${businessDay()}"><small id="detailUpdateDateHint" hidden>Current next date is overdue.</small></div>`;
   const noteField = `<label for="dealUpdate">${stepEditor ? 'Note' : 'Update'}</label><textarea id="dealUpdate" name="text" rows="2" maxlength="10000"${stepEditor ? '' : ' required'}></textarea>`;
   return `<form id="detailUpdateForm" class="deal-update-form" novalidate>
-    ${stepEditor ? `${stepFields}<details id="detailNoteEditor"><summary>Add a note</summary>${noteField}</details>`
+    ${stepEditor ? `${stepFields}${engine ? `<label id="dealStepRepeatLabel" for="dealStepRepeat">Repeat</label><select id="dealStepRepeat" name="cadence">${repeatOptions}</select>` : ''}<details id="detailNoteEditor"><summary>Add a note</summary>${noteField}</details>`
       : `${noteField}<details id="detailNextStepEditor"><summary>Change next step</summary>${stepFields}</details>`}
     <button class="btn btn-primary" type="submit">${stepEditor ? 'Save next step' : 'Add update'}</button>
     <button class="btn" type="button" data-review-update-step hidden>Review current next step</button>
@@ -2208,6 +2651,8 @@ function criticalDateFormHtml() {
 
 async function addCriticalDate(deal, form, values) {
   if (!state.panelDetail?.next_deal_saves) return;
+  const dueOn = resolvedDealDate(form.elements.due_on);
+  if (!dueOn) { form.elements.due_on.reportValidity(); return; }
   const source = String(values.get('source')).trim();
   const status = form.querySelector('[role="status"]');
   if (!source) {
@@ -2221,7 +2666,7 @@ async function addCriticalDate(deal, form, values) {
   try {
     const result = await runFollowUp(`add-critical-date:${deal}`, {
       verb: 'add-critical-date',
-      args: { deal, kind: values.get('kind'), due_on: values.get('due_on'), source, note: note || undefined },
+      args: { deal, kind: values.get('kind'), due_on: dueOn, source, note: note || undefined },
       summary: 'Add critical date',
     });
     if (result?.status !== 'ok') {
@@ -2230,6 +2675,7 @@ async function addCriticalDate(deal, form, values) {
     }
     if (!form.isConnected) return;
     form.reset();
+    setDealDate(form.elements.due_on, '');
     status.textContent = '';
     form.closest('[popover]').hidePopover();
     showToast('Critical date added');
@@ -2290,6 +2736,13 @@ async function readPanel(id) {
     $('tab-plan').hidden = !detail.plan;
     if (!$('panelBody').querySelector('.deal-opening-snapshot') || wasEngineDetail !== isEngineDealDetail(detail) || savesChanged) paintPanel(detail);
     else {
+      if ($('detailUpdateForm')?.elements.cadence && updateDraft && !updateDraft.sending &&
+        !updateDraft.text && !updateDraft.conflict && !updateStepChanged(updateDraft, resolvedDealDate($('detailUpdateForm').elements.date)) &&
+        !pendingCommand(commandState, nextStepKey(id))) {
+        const before = updateDraft.reviewed.currentStep;
+        const after = partnerDealStep(detail, state.selfActor);
+        if (before?.id !== after?.id || before?.change_id !== after?.change_id) discardUpdate(id);
+      }
       if ($('detailOwner') && document.activeElement !== $('detailOwner')) $('detailOwner').value = detail.deal.owner || '';
       syncUpdateForm();
       $('detailReadStatus').textContent = '';
@@ -2305,7 +2758,8 @@ async function readPanel(id) {
         if (fresh.dataset.detailRead === 'parking' && fresh.dataset.parked === 'false'
             && current.dataset.parked === 'false' && current.dataset.nextParking === fresh.dataset.nextParking
             && current.dataset.available === fresh.dataset.available) continue;
-        if (current.innerHTML !== fresh.innerHTML) {
+        if (current.innerHTML !== fresh.innerHTML
+            && !(fresh.dataset.detailRead === 'suggested' && sameSuggestionMarkup(current, fresh))) {
           const expanded = new Set([...current.querySelectorAll('.deal-note details[open]')].map(n => n.closest('.deal-note').dataset.id));
           const focused = current.contains(document.activeElement) ? document.activeElement : null;
           const focusIdentity = focused?.dataset.detailFocus;
@@ -2318,16 +2772,22 @@ async function readPanel(id) {
           const activityScroll = current.querySelector('.activity-list')?.scrollTop ?? null;
           const openTodos = new Set([...current.querySelectorAll('[data-todo] > details[open]')].map(n => n.parentElement.dataset.todo));
           if (fresh.dataset.detailRead === 'suggested') {
-            for (const input of current.querySelectorAll('[data-suggestion-decision] input')) {
-              const replacement = fresh.querySelector(`[data-detail-focus="${CSS.escape(input.dataset.detailFocus)}"]`);
-              if (replacement && replacement.defaultValue === input.defaultValue) replacement.value = input.value;
+            for (const edit of current.querySelectorAll('[data-suggestion-decision] [data-suggestion-edit]:not([hidden])')) {
+              const form = edit.closest('form');
+              const replacement = fresh.querySelector(`[data-suggestion-decision="${CSS.escape(form.dataset.suggestionDecision)}"]`);
+              if (!replacement) continue;
+              if (suggestionFormMarkup.get(form) === replacement.outerHTML) replacement.replaceWith(form);
+              else setSuggestionEdit(replacement, true, false);
             }
-            for (const edit of current.querySelectorAll('[data-suggestion-decision] [data-suggestion-edit]:not([hidden])'))
-              setSuggestionEdit(fresh.querySelector(`[data-suggestion-decision="${CSS.escape(edit.closest('form').dataset.suggestionDecision)}"]`), true, false);
+            for (const input of current.querySelectorAll('[data-suggestion-decision] input[data-detail-focus]')) {
+              const replacement = fresh.querySelector(`[data-detail-focus="${CSS.escape(input.dataset.detailFocus)}"]`);
+              if (replacement && replacement.defaultValue === input.defaultValue) setDealDate(replacement, input.value);
+            }
           }
           if (fresh.dataset.detailRead === 'updates') disposeActivityAttribution();
           if (fresh.dataset.detailRead === 'activity') disposeActivityPane();
           current.replaceWith(fresh);
+          if (fresh.dataset.detailRead === 'add-critical-date') enhanceDealDate($('detailAddDateForm')?.elements.due_on, 'Date');
           if (fresh.dataset.detailRead === 'updates') mountPanelActivityAttribution();
           if (fresh.dataset.detailRead === 'activity') mountActivityPane(detail);
           fresh.scrollLeft = oldScroll;
@@ -2347,7 +2807,8 @@ async function readPanel(id) {
             askDateReason(form, resolution);
             form.elements.reason.value = reason;
           }
-          if (focusIdentity) {
+          if (focused && fresh.contains(focused)) focused.focus({preventScroll:true});
+          else if (focusIdentity) {
             const target = [...fresh.querySelectorAll('[data-detail-focus]')].find(n => n.dataset.detailFocus === focusIdentity);
             if (target) target.focus({preventScroll:true});
             else $('panelBody').querySelector('.deal-freshness [data-refresh-detail]')?.focus();
@@ -2355,9 +2816,10 @@ async function readPanel(id) {
           else if (focused?.id) document.getElementById(focused.id)?.focus({preventScroll:true});
         }
       }
+      mountDealSharedNote(detail);
       mountPanelClientCopy(detail);
       if ($(`tab-${workspaceTab}`).hidden) selectWorkspaceTab('overview');
-      else renderPlan(detail);
+      renderPlan(detail);
       void dealToursPanel?.refresh();
       void dealDocumentsPanel?.refresh();
       void dealCatchUpPanel?.refresh();
@@ -2413,6 +2875,13 @@ function paintPanel(detail) {
   const engineMode = privateSession()?.engineSignIn;
   disposePanelCallReview();
   $('panelBody').innerHTML = workspaceHtml(detail, engineMode);
+  const updateForm = $('detailUpdateForm');
+  enhanceDealDate(updateForm?.elements.date, 'Next date', raw => {
+    if (!updateDraft) return;
+    updateDraft.date = raw;
+    syncUpdateForm();
+  });
+  enhanceDealDate($('detailAddDateForm')?.elements.due_on, 'Date');
   mountPanelClientCopy(detail);
   mountChecklist(detail);
   const catchUp = $('dealCatchUp');
@@ -2581,12 +3050,16 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   const scope = new URLSearchParams(location.search);
   const focusStep = scope.get('deal') === dealId && scope.get('focus') === 'next-step';
   state.panelStepId = focusStep ? scope.get('step') : null;
-  const linkedTab = scope.get('deal') === dealId ? requestedDealTab(scope) : 'overview';
-  const linkedEmail = linkedTab === 'activity' ? scope.get('email') : null;
+  const matchesDeal = scope.get('deal') === dealId;
+  const activity = matchesDeal ? scope.get('activity') : null;
+  const linkedNote = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(activity ?? '') ? activity : null;
+  const linkedTab = linkedNote ? 'activity' : matchesDeal ? requestedDealTab(scope) : 'overview';
+  const linkedEmail = matchesDeal && linkedTab === 'activity' ? scope.get('email') : null;
   timelineType = '';
+  closeActivityFind?.();
   activityFilter = 'all';
-  activityNoteDraft = '';
-  activityOpen = linkedEmail ? `emails:${linkedEmail}` : null;
+  dealSharedNotes.get(state.panelDeal)?.unmount();
+  activityOpen = linkedNote ? `notes:${linkedNote}` : linkedEmail ? `emails:${linkedEmail}` : null;
   activityFullEmails = false;
   ++panelReadSequence;
   automaticPhase.setOpenDeal(dealId);
@@ -2617,6 +3090,7 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   pageScroller().scrollTo({ top: 0, behavior: 'instant' });
   $('panelTitle').focus({preventScroll:true});
   await refreshPanel();
+  if (linkedNote && activityOpen && state.panelDeal === dealId) $('activityPaneTitle')?.focus();
   if (state.panelDeal === dealId && history.state?.doctorcreDocumentText)
     openFiledDocumentText(history.state.doctorcreDocumentText, {fromHistory:true});
   if (linkedEmail && state.panelDeal === dealId) $('activityPaneTitle')?.focus();
@@ -2659,6 +3133,7 @@ async function closeWorkspace({ fromHistory = false } = {}) {
     const origin = dealsPageOrigin('review') || dealsPageOrigin('national');
     if (origin) { returnToDealsPage(origin); return; }
   }
+  closeActivityFind?.();
   selectDocRecord('deal', null);
   pageDocContext?.release('getDeal');
   ++panelReadSequence;
@@ -2676,6 +3151,7 @@ async function closeWorkspace({ fromHistory = false } = {}) {
   document.body.classList.remove('workspace-open');
   document.title = 'Deals · DoctorCRE';
   automaticPhase.setOpenDeal(null);
+  dealSharedNotes.get(state.panelDeal)?.unmount();
   state.panelDeal = null; state.panelStepId = null; state.panelDetail = null;
   pageScroller().scrollTo(0, history.state?.boardScroll ?? boardScroll);
   state.panelReturnTo = null;
@@ -2791,8 +3267,19 @@ function wireBoard() {
     if (!toggle) return;
     const slug = toggle.dataset.collapseStage;
     if (slug === 'parked') { toggleParked(); return; }
-    if (state.collapsedColumns.has(slug)) state.collapsedColumns.delete(slug);
-    else state.collapsedColumns.add(slug);
+    const list = state.view === 'list';
+    const folds = list ? state.list.folds : state.boardFolds;
+    const folded = !folds.has(slug);
+    if (folded) folds.add(slug);
+    else folds.delete(slug);
+    if (list) saveDealListPreferences();
+    else if (state.selfActor) {
+      try {
+        const key = boardFoldKey(state.selfActor, slug);
+        if (folded) localStorage.setItem(key, 'true');
+        else localStorage.removeItem(key);
+      } catch {}
+    }
     renderBoard();
   });
 
@@ -2988,6 +3475,14 @@ function wireOpenDealsDefinition() {
 }
 
 function wire() {
+  const noteEditors = new WeakSet();
+  document.addEventListener('focusin', ({ target }) => {
+    if (!(target instanceof HTMLTextAreaElement) || noteEditors.has(target)) return;
+    if (!target.matches('#addDealNotes, #dealUpdate, #overviewNote, #activityNote, #detailParkForm [name="note"]')) return;
+    bindNoteBullets(target, target.matches('#overviewNote, #activityNote') ? 'Shift+Enter' : 'Enter');
+    noteEditors.add(target);
+  });
+
   wireBoard();
   wireOpenDealsDefinition();
   const repositionPathList = () => {
@@ -3001,11 +3496,7 @@ function wire() {
     const chip = event.target.closest('button[data-filter]');
     if (!chip) return;
     state.personalScope = false; state.filter = chip.dataset.filter;
-    const url = new URL(location.href);
-    if (state.filter === 'all') url.searchParams.delete('owner'); else url.searchParams.set('owner',state.filter);
-    writeWorkspaceHistory({},url);
-    renderChips();
-    renderBoard();
+    writeDealFilters();
   });
 
   document.addEventListener('click', async (event) => {
@@ -3176,6 +3667,15 @@ function wire() {
   $('conflictCancel')?.addEventListener('click', () => $('conflictDialog')?.close());
   $('conflictForm')?.addEventListener('submit', (event) => { event.preventDefault(); resolveConflictChoice(); });
 
+  $('dealListOptions').addEventListener('change', ({ target }) => {
+    if (target === $('dealListGroup') && listGrouping.has(target.value)) state.list.groupBy = target.value;
+    if (target.matches('input[type="checkbox"]') && Object.hasOwn(listColumns, target.value)) {
+      if (target.checked) state.list.columns.add(target.value);
+      else state.list.columns.delete(target.value);
+    }
+    saveDealListPreferences();
+    renderBoard();
+  });
   $('retryRead')?.addEventListener('click', () => loadBoard());
   const changeView = view => {
     state.view = view;
@@ -3203,7 +3703,10 @@ function wire() {
     $(`${view}View`)?.focus();
   });
   $('parkedToggle').addEventListener('click', toggleParked);
-  $('kanban').addEventListener('toggle', e => { if(e.target.classList.contains('parked-lane')) { state.parkedOpen=e.target.open; $('parkedToggle').setAttribute('aria-pressed',String(state.parkedOpen)); } },true);
+  $('kanban').addEventListener('toggle', e => { if (state.view === 'board' && e.target.classList.contains('parked-lane')) {
+    state.parkedOpen = e.target.open;
+    $('parkedToggle').setAttribute('aria-pressed', String(state.parkedOpen));
+  } },true);
   $('panelBody').addEventListener('toggle', event => {
     if (event.target.matches('.deal-path-more') && event.target.open) positionPathList(event.target);
     if (event.target.id === 'panelCallReview') return void openPanelCallReview(event.target);
@@ -3213,6 +3716,7 @@ function wire() {
   showScrollThumbs($('panelBody'), '.activity-list, .activity-pane, .deal-overview-grid > *');
   showScrollThumbs(document.body, '#appMainSlot:has(#workspace-overview:not([hidden]) > .deal-overview-grid)');
   $('panelBody').addEventListener('click', async e => {
+    if (e.target.closest('[data-activity-find]')) return showActivityFind();
     const chip = e.target.closest('[data-activity-filter]');
     if (chip && $('workspace-activity')?.contains(chip)) {
       activityFilter = showActivityFilter($('workspace-activity'), chip.dataset.activityFilter);
@@ -3237,6 +3741,8 @@ function wire() {
     const documentText = e.target.closest('[data-open-document-text]');
     if (documentText) return openFiledDocumentText(documentText.dataset.openDocumentText);
     if (e.target.closest('[data-undo-invoice]')) void undoInvoiceClose();
+    const undoRepeat = e.target.closest('[data-undo-repeat-step]');
+    if (undoRepeat) return undoRepeatStep(undoRepeat);
     const done = e.target.closest('[data-complete-step]');
     if (done) return completeDealStep(done);
     const dateAsk = e.target.closest('[data-date-ask]');
@@ -3256,7 +3762,9 @@ function wire() {
         if (updateDraft !== draft || draftActor !== state.selfActor) return;
         draft.reviewed = reviewedDealStep(detail);
         draft.conflict = false;
-        draft.message = `Current next step: ${noteText(draft.reviewed.next_step) || 'None'} (${formatCalendarDate(draft.reviewed.next_date) || 'no date'}). Retry to replace it.`;
+        const next = noteText(draft.reviewed.next_step) || 'None';
+        const date = formatCalendarDate(draft.reviewed.next_date) || 'no date';
+        draft.message = `Current next step is ${next} (${date}). Review your changes and save again.`;
         syncUpdateForm();
       }).catch(() => { if (updateDraft === draft) $('detailUpdateStatus').textContent = 'Could not read the current next step.'; });
     }
@@ -3320,8 +3828,9 @@ function wire() {
       Object.assign(draft, Object.fromEntries(new FormData($('requirementEmailForm'))));
       requirementDrafts.set(state.panelDeal, draft);
     }
-    if (['activityNote', 'overviewNote'].includes(e.target.id)) activityNoteDraft = e.target.value;
-    if (e.target.closest('#detailUpdateForm') && updateDraft && ['text','step','date'].includes(e.target.name)) {
+    if (state.panelDeal && state.selfActor && ['activityNote', 'overviewNote'].includes(e.target.id) && !e.target.form.dataset.sharedNote)
+      writeActivityNoteDraft(state.panelDeal, e.target.value);
+    if (e.target.closest('#detailUpdateForm') && updateDraft && ['text','step','cadence'].includes(e.target.name)) {
       updateDraft[e.target.name] = e.target.value;
       if (e.target.name === 'text') updateTextDraft(updateDraft.id).write(updateDraft.text);
       syncUpdateForm();
@@ -3359,7 +3868,9 @@ function wire() {
           setSuggestionEdit(e.target, true);
           return;
         }
-        edits = { what, due_on: form.get('due_on') || null };
+        const dueOn = resolvedDealDate(e.target.elements.due_on);
+        if (dueOn === undefined) { e.target.elements.due_on.reportValidity(); return; }
+        edits = { what, due_on: dueOn };
       }
       await runFollowUp(`deal-email:${id}:${proposal}`, {
         verb:'decide-engine-deal-email',
@@ -3525,9 +4036,11 @@ async function boot() {
   }
   if (incomingScope.get('mode') === 'live') $('mondayReviewLink').href = '/deals?view=review&mode=live';
 
-  addDealRequested = takeAddDealRequest();
+  let requestedAdd = takeQuickAdd(incomingScope.get('deal'));
   window.addEventListener('doctorcre-session-invalidated', () => {
-    addDealRequested = false;
+    requestedAdd = null;
+    quickAddDeals.forms = undefined;
+    closeActivityFind?.();
     disposeOverviewPanels();
   }, { once: true });
   try {
@@ -3543,6 +4056,7 @@ async function boot() {
     return;
   }
   mountDock();
+  mountDealListViews();
   wire();
   renderChips();
   mountNotificationBadge(state.client);
@@ -3560,6 +4074,19 @@ async function boot() {
     applyBoard: (board) => { applyBoardSnapshot(board); },
     onStatus: renderStatus,
   });
+  quickAddDeals.forms = {
+    activeRecord: () => state.panelDetail ? dealTarget(state.panelDetail.deal) : null,
+    targets: () => Array.from(state.deals.values(), dealTarget),
+    disabledReason: quickAddDisabledReason,
+    canAdd: (kind, id) => {
+      if (!state.selfActor) return false;
+      if (kind === 'note') return true;
+      if (state.panelDetail?.deal.id === id)
+        return kind === 'step' ? canEditOwnDealStep(state.panelDetail) : canAddDealDate(state.panelDetail);
+      return state.nextDealSaves && Number.isSafeInteger(state.deals.get(id)?.seen);
+    },
+    openForm: openQuickAddForm,
+  };
   $('boardView').setAttribute('aria-pressed',String(state.view === 'board'));
   $('listView').setAttribute('aria-pressed',String(state.view === 'list'));
   $('lostView').setAttribute('aria-pressed',String(state.view === 'lost'));
@@ -3568,8 +4095,20 @@ async function boot() {
   const linkedDeal = incomingScope.get('deal');
   const opening = linkedDeal && openWorkspace(linkedDeal);
   const board = loadBoard();
+  if (requestedAdd && !linkedDeal) void board.then(() => {
+    if (requestedAdd && !openQuickAddForm(requestedAdd) && state.boardRead)
+      showToast(quickAddDisabledReason(requestedAdd.kind) || 'Could not open the form. Try again.', { error: true });
+    requestedAdd = null;
+  });
   if (opening) void opening.then(async () => {
     if (state.panelDeal !== linkedDeal) return;
+    if (requestedAdd) {
+      await board;
+      if (state.panelDeal !== linkedDeal) return;
+      if (requestedAdd && !openQuickAddForm(requestedAdd))
+        showToast('This form is unavailable for the selected deal.', { error: true });
+      requestedAdd = null;
+    }
     if (incomingScope.get('close') === '1') {
       const url = new URL(location.href);
       url.searchParams.delete('close');

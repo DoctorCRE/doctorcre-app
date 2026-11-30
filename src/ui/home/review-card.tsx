@@ -1,23 +1,27 @@
-import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { cardDueLabel } from "../card-due";
 import { centralToday } from "../central-time";
 import { type DocLinkRequest, type DocLinkStatus, readDocLinkStatus } from "../doc-link";
 import { submitOnEnter } from "../keyboard-input";
+import { SendOutcomeBadge } from "../send-outcome-badge";
 import type { DraftEdit, DraftEdits } from "./draft-edits.ts";
 import { DropReason } from "./drop-reason.tsx";
 import { type DropCategory, dropCategoryForKey } from "./drop-reasons.ts";
 import {
   draftReference,
+  type EngineDraftReview,
   type FilingReasonRefusal,
   filingReasonRefusal,
   proposalRefusal,
+  type ReplyEvidence,
+  refusedReplyEvidence,
   type Suggestion,
 } from "./engine-review.ts";
 import { FilingControls, type FilingDestination } from "./filing-controls.tsx";
 import {
+  type CardReview,
   type LinkedReview,
   object,
-  type CardReview as Review,
   type ReviewClient,
   type ReviewItem,
   type ReviewRequest,
@@ -26,6 +30,8 @@ import {
 } from "./inbox";
 import { type Operation, reviewError } from "./review";
 import { sourceExcerptText } from "./source-excerpt.ts";
+
+type Review = CardReview | EngineDraftReview;
 
 type State =
   | { phase: "loading" }
@@ -129,6 +135,105 @@ function DraftReplyWithDoc({ item, proposal }: { item: ReviewItem; proposal: str
   );
 }
 
+function ProposalSource({ proposal }: { proposal: Suggestion }) {
+  return (
+    <>
+      {proposal.source && (
+        <>
+          <p>
+            {proposal.source.from}
+            {proposal.source.occurredAt && (
+              <>
+                {" "}
+                on{" "}
+                <time dateTime={proposal.source.occurredAt}>
+                  {emailDate.format(new Date(proposal.source.occurredAt))}
+                </time>
+              </>
+            )}
+          </p>
+          {proposal.emailLead && proposal.senderAddress && <p>{proposal.senderAddress}</p>}
+          {proposal.source.excerpt && <blockquote>{sourceExcerptText(proposal.source.excerpt)}</blockquote>}
+        </>
+      )}
+      {proposal.reason &&
+        (proposal.source ? (
+          <>
+            <p>{proposal.emailLead ? "Summary" : "Words that prompted this suggestion"}</p>
+            <blockquote>{proposal.reason}</blockquote>
+          </>
+        ) : (
+          <p>{proposal.reason}</p>
+        ))}
+    </>
+  );
+}
+
+function ReviewSource({
+  review,
+  answeredHeading,
+}: {
+  review: Review | null;
+  answeredHeading?: (id: string) => { id?: string; ref?: Ref<HTMLHeadingElement>; tabIndex?: number };
+}) {
+  const thread = review && "thread" in review ? review.thread : undefined;
+  if (thread)
+    return thread.messages.length ? (
+      <section className="home-email-thread" aria-label="Email thread">
+        <h4>Email thread</h4>
+        {thread.subject && <p>{sourceExcerptText(thread.subject)}</p>}
+        {thread.messages.map(({ id, sender, occurredAt, body, folded, sendOutcome }) => (
+          <article key={id}>
+            <h5 {...answeredHeading?.(id)}>
+              From {sender || "unknown sender"} ·{" "}
+              <time dateTime={occurredAt}>{threadDate.format(new Date(occurredAt))}</time>
+            </h5>
+            {sendOutcome && <SendOutcomeBadge outcome={sendOutcome.outcome} />}
+            <p>{sourceExcerptText(body)}</p>
+            {folded !== null && <EarlierText text={folded} />}
+          </article>
+        ))}
+      </section>
+    ) : (
+      <p>The original email is unavailable.</p>
+    );
+  if (review?.kind !== "reply_draft") return null;
+  const { email } = review;
+  return email ? (
+    <section aria-label="Their email">
+      <h4>Their email</h4>
+      {email.sender && <p>From: {email.sender}</p>}
+      {email.occurredAt && (
+        <p>
+          <time dateTime={email.occurredAt}>{emailDate.format(new Date(email.occurredAt))}</time>
+        </p>
+      )}
+      {email.subject && <p>{email.subject}</p>}
+      <blockquote>{sourceExcerptText(email.excerpt)}</blockquote>
+    </section>
+  ) : (
+    <p>The original email is unavailable.</p>
+  );
+}
+
+export function ReviewEvidence({ review }: { review: Review }) {
+  return (
+    <>
+      <ReviewSource review={review} />
+      {"proposals" in review &&
+        review.proposals?.map((proposal) => (
+          <section key={proposal.id} aria-label={proposal.label}>
+            <h4>
+              {proposal.label}
+              {proposal.target && ` · ${proposal.target}`}
+            </h4>
+            <ProposalSource proposal={proposal} />
+          </section>
+        ))}
+    </>
+  );
+}
+
 type Props<Item extends ReviewItem> = {
   item: Item;
   readOnly?: boolean;
@@ -136,6 +241,7 @@ type Props<Item extends ReviewItem> = {
   client: ReviewClient<Item> | undefined;
   drafts: DraftEdits;
   children?: ReactNode;
+  openItem?: (opener: HTMLButtonElement) => void;
   /** The close button's name when the pane covers the list, as on a phone. */
   closeLabel?: string | undefined;
   close(): void;
@@ -175,6 +281,7 @@ export function ReviewCard<Item extends ReviewItem>({
   busy,
   confirmed,
   children,
+  openItem,
 }: Props<Item>) {
   const engineDraftId = item.engine_marks ? draftReference(item)?.id : undefined;
   const legacyDraftId =
@@ -191,6 +298,8 @@ export function ReviewCard<Item extends ReviewItem>({
   }
 
   const [state, setState] = useState<State>({ phase: "loading" });
+  const [refusedEvidence, setRefusedEvidence] = useState<{ version: unknown; evidence: ReplyEvidence } | null>(null);
+  const newerReply = useRef<HTMLQuoteElement>(null);
   const [reason, setReason] = useState("");
   const [drop, setDrop] = useState<{
     title: string;
@@ -203,6 +312,8 @@ export function ReviewCard<Item extends ReviewItem>({
   const lock = useRef(false);
   const alive = useRef(true);
   const host = useRef<HTMLElement>(null);
+  const sourceHeading = useRef<HTMLHeadingElement>(null);
+  const sourceHeadingId = useId();
   const form = useRef<HTMLFormElement>(null);
   const draftSubject = useRef<HTMLInputElement>(null);
   const focusDraftSubject = useRef(false);
@@ -265,26 +376,41 @@ export function ReviewCard<Item extends ReviewItem>({
   const thread = review && "thread" in review ? review.thread : undefined;
   const proposals = review && "proposals" in review ? (review.proposals ?? []) : [];
   const proposalLed = item.item_id.startsWith("suggestion:");
-  const operations = readOnly ? [] : review?.operations;
   const savedDraft = review?.kind === "reply_draft" ? review : null;
+  const delivery = savedDraft?.sendOutcome;
+  const evidence =
+    refusedEvidence && String(refusedEvidence.version) === savedDraft?.reference.source_version
+      ? refusedEvidence.evidence
+      : savedDraft?.reviewEvidence;
+  const operations = readOnly
+    ? []
+    : review?.operations.filter((operation) => !evidence || operation.verb !== "edit-email-draft");
   const engineReply = Boolean(item.engine_marks && savedDraft);
+  const reviewedItem = anchor.current;
+  const sourceActivity = "source_activity" in reviewedItem ? reviewedItem.source_activity : null;
+  const rowSourceId = object(sourceActivity) && sourceActivity.kind === "email" ? sourceActivity.id : null;
+  const draftSourceId = savedDraft && "sourceActivityId" in savedDraft ? savedDraft.sourceActivityId : null;
+  const answeredId =
+    engineReply && reviewedItem.item_id.startsWith("reply_draft:") ? (draftSourceId ?? rowSourceId) : null;
+  const hasAnsweredMessage = thread?.messages.some(({ id }) => id === answeredId);
   const editOperation = savedDraft?.operations.find((op) => op.verb === "edit-email-draft");
-  const canSaveDraft = Boolean(editOperation);
+  const canSaveDraft = Boolean(editOperation && !evidence);
+  const canEditDraft = canSaveDraft || Boolean(evidence && delivery?.outcome !== "failed");
   const staleEdit =
     item.engine_marks &&
-    canSaveDraft &&
+    canEditDraft &&
     draftEdits &&
     savedDraft &&
     draftEdits.baseVersion !== savedDraft.reference.source_version
       ? draftEdits
       : null;
   useEffect(() => {
-    if (savedDraft && engineDraftId && !canSaveDraft) {
+    if (savedDraft && engineDraftId && !canEditDraft && !evidence) {
       drafts.engine.write(engineDraftId, null);
       setDraftEdits(undefined);
     }
-  }, [savedDraft, engineDraftId, canSaveDraft, drafts]);
-  const editingDraft = Boolean(item.engine_marks && canSaveDraft && draftEdits && !staleEdit);
+  }, [savedDraft, engineDraftId, canEditDraft, evidence, drafts]);
+  const editingDraft = Boolean(item.engine_marks && canEditDraft && draftEdits && !staleEdit);
   const draft = (!item.engine_marks || editingDraft ? draftEdits : null) ?? savedDraft;
 
   function editDraft({ subject, body }: Pick<DraftEdit, "subject" | "body">) {
@@ -314,6 +440,7 @@ export function ReviewCard<Item extends ReviewItem>({
       const updated = await client.load(current);
       if (!alive.current) return;
       anchor.current = current;
+      if (updated.kind === "reply_draft" && updated.reviewEvidence) setRefusedEvidence(null);
       await confirmed?.(current);
       if (!alive.current) return;
       setState({ phase: "ready", review: updated });
@@ -337,6 +464,7 @@ export function ReviewCard<Item extends ReviewItem>({
       const result = await client.run(anchor.current, request);
       if (!alive.current) return;
       if (request.verb === "submit-email-draft" || request.verb === "dismiss-email-proposal") updateDraftEdits(null);
+      if (request.verb === "submit-email-draft" || request.verb === "retry-engine-home-draft") setRefusedEvidence(null);
       await confirmed?.(result.item, result.receipt, result.snapshot);
       if (!alive.current) return;
       if (
@@ -398,17 +526,19 @@ export function ReviewCard<Item extends ReviewItem>({
         setState({
           phase: "done",
           message:
-            request.verb === "submit-email-draft"
-              ? item.engine_marks
-                ? "Sending"
-                : "Reply submitted to the existing sender. Delivery is not yet confirmed."
-              : request.verb === "decide-engine-home-proposal"
-                ? result.alreadyResolved
-                  ? "This review is finished."
-                  : reviewDispositionLabel(request.args.decision === "accept" ? "done" : "dropped", false)
-                : request.verb === "dismiss-email-proposal" && item.engine_marks
-                  ? reviewDispositionLabel("dropped", true)
-                  : "This card is confirmed. Its current state is shown in your inbox.",
+            request.verb === "retry-engine-home-draft"
+              ? "Pending"
+              : request.verb === "submit-email-draft"
+                ? item.engine_marks
+                  ? "Pending"
+                  : "Reply submitted to the existing sender. Delivery is not yet confirmed."
+                : request.verb === "decide-engine-home-proposal"
+                  ? result.alreadyResolved
+                    ? "This review is finished."
+                    : reviewDispositionLabel(request.args.decision === "accept" ? "done" : "dropped", false)
+                  : request.verb === "dismiss-email-proposal" && item.engine_marks
+                    ? reviewDispositionLabel("dropped", true)
+                    : "This card is confirmed. Its current state is shown in your inbox.",
         });
         setMessage("");
       }
@@ -427,6 +557,25 @@ export function ReviewCard<Item extends ReviewItem>({
         if (!filing) host.current?.focus();
         return;
       }
+      if (request.verb === "submit-email-draft" || request.verb === "retry-engine-home-draft") {
+        const version = request.args.base_version;
+        const evidence = refusedReplyEvidence(error, version);
+        if (evidence) {
+          setRefusedEvidence({ version, evidence });
+          setState({ phase: "ready", review: detail });
+          setMessage("");
+          return;
+        }
+        if (object(error) && object(error.payload) && error.payload.error === "draft_changed") {
+          setState({
+            phase: "conflict",
+            review: detail,
+            message: "This reply changed. Review the current draft before sending.",
+          });
+          setMessage("");
+          return;
+        }
+      }
       const failure = reviewError(error);
       setMessage("");
       if (failure.kind === "uncertain") setState({ phase: "uncertain", review: detail, request });
@@ -440,6 +589,7 @@ export function ReviewCard<Item extends ReviewItem>({
   function choose(op: Operation, dropReason?: string) {
     if (!review || !editable || lock.current || !form.current) return;
     if (writesDraftText(op.verb) && staleEdit) return;
+    if (op.verb === "submit-email-draft" && evidence && !evidence.activityId) return;
     if (op.verb !== "dismiss-email-proposal" && !form.current.reportValidity()) return;
     let input: Record<string, unknown> = {};
     if (writesDraftText(op.verb) && draft)
@@ -450,6 +600,7 @@ export function ReviewCard<Item extends ReviewItem>({
           review.kind === "reply_draft" && {
             ...(review.attachments && { document_ids: review.attachments.map((row) => row.id) }),
             ...(review.correctRecipients && recipientFields(form.current)),
+            ...(evidence?.activityId && { review_activity_id: evidence.activityId }),
           }),
       };
     if (op.verb === "dismiss-email-proposal") {
@@ -461,6 +612,25 @@ export function ReviewCard<Item extends ReviewItem>({
       input = { reason: explanation };
     }
     void run({ verb: op.verb, args: { ...op.args, ...input, idempotency_key: crypto.randomUUID() } }, review);
+  }
+  function sendAgain() {
+    if (!savedDraft || !delivery?.retry_eligible || !delivery.attempt_id || !editable || readOnly || lock.current)
+      return;
+    if (evidence && !evidence.activityId) return;
+    void run(
+      {
+        verb: "retry-engine-home-draft",
+        args: {
+          proposal_id: delivery.draft_id,
+          base_version: delivery.version,
+          previous_attempt_id: delivery.attempt_id,
+          attempt_id: crypto.randomUUID(),
+          idempotency_key: crypto.randomUUID(),
+          ...(evidence?.activityId && { review_activity_id: evidence.activityId }),
+        },
+      },
+      savedDraft,
+    );
   }
   function decideSuggestion(
     proposal: Suggestion,
@@ -508,33 +678,7 @@ export function ReviewCard<Item extends ReviewItem>({
               {proposal.label}
               {proposal.target ? ` · ${proposal.target}` : ""}
             </h4>
-            {proposal.source && (
-              <>
-                <p>
-                  {proposal.source.from}
-                  {proposal.source.occurredAt && (
-                    <>
-                      {" "}
-                      on{" "}
-                      <time dateTime={proposal.source.occurredAt}>
-                        {emailDate.format(new Date(proposal.source.occurredAt))}
-                      </time>
-                    </>
-                  )}
-                </p>
-                {proposal.emailLead && proposal.senderAddress && <p>{proposal.senderAddress}</p>}
-                {proposal.source.excerpt && <blockquote>{sourceExcerptText(proposal.source.excerpt)}</blockquote>}
-              </>
-            )}
-            {proposal.reason &&
-              (proposal.source ? (
-                <>
-                  <p>{proposal.emailLead ? "Summary" : "Words that prompted this suggestion"}</p>
-                  <blockquote>{proposal.reason}</blockquote>
-                </>
-              ) : (
-                <p>{proposal.reason}</p>
-              ))}
+            <ProposalSource proposal={proposal} />
             {proposal.editable ? (
               <>
                 <label>
@@ -647,43 +791,24 @@ export function ReviewCard<Item extends ReviewItem>({
           {closeLabel ?? (client && item.review_reference?.kind !== "action" ? "Close review" : "Close")}
         </button>
       </header>
+      {openItem && review && (
+        <div className="inbox-actions">
+          <button
+            id={`home-evidence-${item.item_id}`}
+            type="button"
+            aria-haspopup="dialog"
+            disabled={holding}
+            onClick={(event) => openItem(event.currentTarget)}
+          >
+            Open item
+          </button>
+        </div>
+      )}
       {children}
-      {thread &&
-        (thread.messages.length ? (
-          <section className="home-email-thread" aria-label="Email thread">
-            <h4>Email thread</h4>
-            {thread.subject && <p>{sourceExcerptText(thread.subject)}</p>}
-            {thread.messages.map(({ id, sender, occurredAt, body, folded }) => (
-              <article key={id}>
-                <h5>
-                  From {sender || "unknown sender"} ·{" "}
-                  <time dateTime={occurredAt}>{threadDate.format(new Date(occurredAt))}</time>
-                </h5>
-                <p>{sourceExcerptText(body)}</p>
-                {folded !== null && <EarlierText text={folded} />}
-              </article>
-            ))}
-          </section>
-        ) : (
-          <p>The original email is unavailable.</p>
-        ))}
-      {review?.kind === "reply_draft" &&
-        !thread &&
-        (review.email ? (
-          <section aria-label="Their email">
-            <h4>Their email</h4>
-            {review.email.sender && <p>From: {review.email.sender}</p>}
-            {review.email.occurredAt && (
-              <p>
-                <time dateTime={review.email.occurredAt}>{emailDate.format(new Date(review.email.occurredAt))}</time>
-              </p>
-            )}
-            {review.email.subject && <p>{review.email.subject}</p>}
-            <blockquote>{sourceExcerptText(review.email.excerpt)}</blockquote>
-          </section>
-        ) : (
-          <p>The original email is unavailable.</p>
-        ))}
+      <ReviewSource
+        review={review}
+        answeredHeading={(id) => (id === answeredId ? { id: sourceHeadingId, ref: sourceHeading, tabIndex: -1 } : {})}
+      />
       {client && state.phase === "loading" && <p role="status">Loading current evidence…</p>}
       {(state.phase === "refused" || state.phase === "done") && <p role="status">{state.message}</p>}
       {state.phase === "proposal-refused" && !state.filing && <p role="alert">{state.message}</p>}
@@ -717,6 +842,19 @@ export function ReviewCard<Item extends ReviewItem>({
             {proposalLed && !engineReply && suggestionFields}
             {review.kind === "reply_draft" && draft && (
               <>
+                {hasAnsweredMessage && (
+                  <a
+                    className="home-source-jump"
+                    href={`#${sourceHeadingId}`}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      sourceHeading.current?.scrollIntoView({ block: "start" });
+                      sourceHeading.current?.focus({ preventScroll: true });
+                    }}
+                  >
+                    Jump to the source email
+                  </a>
+                )}
                 {review.correctRecipients && review.recipients ? (
                   <>
                     <label>
@@ -741,9 +879,48 @@ export function ReviewCard<Item extends ReviewItem>({
                 ) : (
                   <p>Send recipients are unavailable.</p>
                 )}
-                {review.statusMessage ? (
+                {delivery && (
+                  <p role="status">
+                    <SendOutcomeBadge outcome={delivery.outcome} />
+                    {delivery.failure_reason && <span>{delivery.failure_reason}</span>}
+                  </p>
+                )}
+                {evidence && (
+                  <section aria-label="Reply review required">
+                    <h4>Review reply again</h4>
+                    {evidence.reason === "newer_partner_reply" && (
+                      <p>
+                        A newer partner reply was recorded
+                        {evidence.happenedAt && Number.isFinite(Date.parse(evidence.happenedAt))
+                          ? ` on ${emailDate.format(new Date(evidence.happenedAt))}`
+                          : ""}
+                        .
+                      </p>
+                    )}
+                    {evidence.body !== null && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            newerReply.current?.scrollIntoView({ block: "nearest" });
+                            newerReply.current?.focus({ preventScroll: true });
+                          }}
+                        >
+                          See it
+                        </button>
+                        <blockquote ref={newerReply} tabIndex={-1}>
+                          {sourceExcerptText(evidence.body)}
+                        </blockquote>
+                      </>
+                    )}
+                    {!evidence.activityId && <p>The evidence needed to send this reply is unavailable.</p>}
+                  </section>
+                )}
+                {review.statusMessage && !evidence ? (
                   <p role="status">{review.statusMessage}</p>
                 ) : (
+                  !delivery &&
+                  !evidence &&
                   !review.operations.some((op) => op.verb === "submit-email-draft") && (
                     <p>
                       Sending unavailable:{" "}
@@ -770,7 +947,7 @@ export function ReviewCard<Item extends ReviewItem>({
                       <input
                         ref={draftSubject}
                         value={draft.subject}
-                        disabled={!review.operations.length}
+                        disabled={item.engine_marks ? !canEditDraft : !review.operations.length}
                         onChange={(event) => editDraft({ subject: event.target.value, body: draft.body })}
                         maxLength={998}
                         required
@@ -781,7 +958,7 @@ export function ReviewCard<Item extends ReviewItem>({
                       <textarea
                         aria-label="Message"
                         value={draft.body}
-                        disabled={!review.operations.length}
+                        disabled={item.engine_marks ? !canEditDraft : !review.operations.length}
                         onChange={(event) => editDraft({ subject: draft.subject, body: event.target.value })}
                         rows={8}
                         maxLength={20000}
@@ -820,7 +997,7 @@ export function ReviewCard<Item extends ReviewItem>({
                         </p>
                         <p>{staleEdit.body}</p>
                         <div className="inbox-actions">
-                          {canSaveDraft && (
+                          {canEditDraft && (
                             <button type="button" onClick={() => beginDraftEdit(staleEdit)}>
                               Use my edits
                             </button>
@@ -839,7 +1016,7 @@ export function ReviewCard<Item extends ReviewItem>({
                     )}
                   </div>
                 )}
-                {engineReply && editable && !draftEdits && editOperation && (
+                {engineReply && editable && !draftEdits && canSaveDraft && editOperation && (
                   <TalkToDoc
                     request={docLinkRequest}
                     href={`/doc-chats?${new URLSearchParams({
@@ -864,6 +1041,20 @@ export function ReviewCard<Item extends ReviewItem>({
             )}
           </fieldset>
           <div className="inbox-actions">
+            {!readOnly && evidence && canEditDraft && !editingDraft && !staleEdit && draft && (
+              <button type="button" disabled={!editable} onClick={() => beginDraftEdit(draft)}>
+                Edit
+              </button>
+            )}
+            {!readOnly && delivery?.outcome === "failed" && delivery.retry_eligible && delivery.attempt_id && (
+              <button
+                type="button"
+                disabled={!editable || Boolean(evidence && !evidence.activityId)}
+                onClick={sendAgain}
+              >
+                Send again
+              </button>
+            )}
             {operations?.map((op) => {
               const startDraftEdit = item.engine_marks && op.verb === "edit-email-draft" && !editingDraft && !staleEdit;
               return (
@@ -871,7 +1062,11 @@ export function ReviewCard<Item extends ReviewItem>({
                   type="button"
                   key={op.verb}
                   className={op.verb === "submit-email-draft" ? "inbox-primary" : undefined}
-                  disabled={!editable || Boolean(staleEdit && writesDraftText(op.verb))}
+                  disabled={
+                    !editable ||
+                    Boolean(staleEdit && writesDraftText(op.verb)) ||
+                    (op.verb === "submit-email-draft" && Boolean(evidence && !evidence.activityId))
+                  }
                   onClick={(event) => {
                     if (startDraftEdit && draft) beginDraftEdit(draft);
                     else if (item.engine_marks && op.verb === "dismiss-email-proposal")

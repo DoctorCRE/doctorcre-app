@@ -61,6 +61,24 @@
           <option value="closed">Closed deals</option>
           <option value="lost">Lost deals</option>
         </select>
+        <button class="chip" type="button" id="dealListOptionsOpen" popovertarget="dealListOptions" hidden>List options</button>
+        <div id="dealListOptions" popover>
+          <label>Group by
+            <select id="dealListGroup">
+              <option value="phase">Phase</option>
+              <option value="owner">Owner</option>
+              <option value="market">Market</option>
+              <option value="client">Client</option>
+            </select>
+          </label>
+          <fieldset>
+            <legend>Columns</legend>
+            <label><input type="checkbox" value="critical"> Next critical date</label>
+            <label><input type="checkbox" value="step-date"> Next step date</label>
+            <label><input type="checkbox" value="market"> Market</label>
+            <label><input type="checkbox" value="activity"> Last activity</label>
+          </fieldset>
+        </div>
         <div id="boardTimelineTools" hidden></div>
     </div>
 

@@ -1,5 +1,6 @@
 import { Component, type ReactNode, useState, useSyncExternalStore } from "react";
 import { pageScroller } from "../../../js/touch-layout.js";
+import { draftDelivery, draftReference } from "./engine-review";
 import type { HomeTileName, InboxItem } from "./inbox";
 
 const dayFormat = new Intl.DateTimeFormat("en-CA", {
@@ -42,6 +43,10 @@ export function repeatsTitle(title: string, why: string | undefined) {
 }
 
 export function tileOf(item: InboxItem): HomeTileName {
+  if (item.dashboard_tile === "reminders" && item.section === "inbox" && item.item_id.startsWith("reply_draft:")) {
+    const delivery = draftDelivery(item);
+    if (delivery ? delivery.outcome === "failed" : draftReference(item)?.status === "failed") return "inbox";
+  }
   if (item.dashboard_tile) return item.dashboard_tile;
   if (waitingSections.includes(item.section)) return "waiting";
   return item.action_id && item.presentation?.primaryAction !== "Review completion" ? "reminders" : "inbox";
@@ -98,6 +103,7 @@ export function HomeTile({
   expanded,
   setExpanded,
   preview = tilePreviewCount,
+  action,
 }: {
   title: string;
   count: number;
@@ -106,6 +112,7 @@ export function HomeTile({
   expanded: boolean;
   setExpanded: (expanded: boolean) => void;
   preview?: number;
+  action?: ReactNode;
 }) {
   return (
     <section className="home-slice" aria-label={title}>
@@ -113,6 +120,7 @@ export function HomeTile({
         <h2 tabIndex={-1}>
           {title} <span>{detail ? `${count} · ${detail}` : count}</span>
         </h2>
+        {action}
         {count > preview && (
           <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
             {expanded ? "Show less" : `See all ${count}`}
@@ -163,7 +171,7 @@ export function useTileRows(items: readonly InboxItem[], pinned: InboxItem | nul
   return grouped ? [...visible].sort(byGroup) : visible;
 }
 
-export function CardTile({
+export function CardTile<Item extends InboxItem>({
   title,
   rows,
   count: live,
@@ -171,28 +179,35 @@ export function CardTile({
   current,
   row,
   after = [],
+  waiting = [],
   grouped = false,
+  action,
+  empty,
 }: {
   title: string;
   /** From useTileRows. */
-  rows: readonly InboxItem[];
+  rows: readonly Item[];
   count: number;
   pinned?: InboxItem | null;
   current: string | undefined;
-  row: (item: InboxItem) => ReactNode;
+  row: (item: Item) => ReactNode;
   after?: ReactNode[];
+  waiting?: readonly Item[];
   grouped?: boolean;
+  action?: ReactNode;
+  empty?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [unfolded, setUnfolded] = useState(false);
   const isStacked = useStacked();
-  const preview = isStacked ? phonePreviewCount : Number.POSITIVE_INFINITY;
+  const preview = isStacked ? (title === "Action Queue" ? 3 : phonePreviewCount) : Number.POSITIVE_INFINITY;
   const count = live + after.length;
-  if (!rows.length && !after.length) return null;
+  if (!rows.length && !after.length && !empty) return null;
   const kept = (item: InboxItem) => item.item_id === current || (pinned && cardKey(item) === cardKey(pinned));
   const shown = expanded ? rows : rows.filter((item, index) => index < preview || kept(item));
   const inGroup = (group: ReminderGroup) => shown.filter((item) => grouped && reminderGroup(item) === group);
   const folded = inGroup("folded");
+  const lateLabel = title === "Your Moves" ? "Overdue" : "Late";
   const late = rows.filter((item) => grouped && reminderGroup(item) === "Late").length;
   return (
     <HomeTile
@@ -202,14 +217,18 @@ export function CardTile({
       expanded={expanded}
       setExpanded={setExpanded}
       preview={preview}
+      action={action}
     >
+      {!rows.length && !after.length && <p className="home-tile-status">{empty}</p>}
       {grouped
         ? groups.slice(0, 3).map((group) => {
             const rows = inGroup(group);
             return (
               rows.length > 0 && (
-                <section key={group} aria-label={group}>
-                  <h3 className={group === "Late" ? "home-group home-late" : "home-group"}>{group}</h3>
+                <section key={group} aria-label={group === "Late" ? lateLabel : group}>
+                  <h3 className={group === "Late" ? "home-group home-late" : "home-group"}>
+                    {group === "Late" ? lateLabel : group}
+                  </h3>
                   {rows.map(row)}
                 </section>
               )
@@ -228,13 +247,26 @@ export function CardTile({
           </button>
         ))}
       {expanded ? after : after.slice(0, Math.max(0, preview - live))}
+      {!!waiting.length && (
+        <section className="home-queue-waiting" aria-label="In motion and waiting">
+          <h3 className="home-group">
+            In motion and waiting <span>{waiting.length}</span>
+          </h3>
+          {waiting.map(row)}
+        </section>
+      )}
     </HomeTile>
   );
 }
 
 type Anchor = { node: Element; top: number };
 
-export class HomeGrid extends Component<{ children: ReactNode; snapshot: unknown; calendar?: unknown }> {
+export class HomeGrid extends Component<{
+  children: ReactNode;
+  snapshot: unknown;
+  calendar?: unknown;
+  redesigned?: boolean;
+}> {
   private grid: HTMLDivElement | null = null;
 
   getSnapshotBeforeUpdate(previous: Readonly<typeof this.props>): Anchor[] | null {
@@ -260,7 +292,7 @@ export class HomeGrid extends Component<{ children: ReactNode; snapshot: unknown
   render() {
     return (
       <div
-        className="home-sections"
+        className={this.props.redesigned ? "home-sections home-executive" : "home-sections"}
         ref={(node) => {
           this.grid = node;
         }}

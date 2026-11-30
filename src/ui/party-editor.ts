@@ -1,3 +1,5 @@
+import { mountFormDate } from "./form-date.tsx";
+import { bindNoteBullets } from "./note-bullets.ts";
 // Add, edit and link clients and vendors through the engine's party doors.
 
 import { showToast } from "../../js/toast.js";
@@ -235,6 +237,7 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
     dialog.innerHTML = `<form novalidate><header><h2 id="partyEditorTitle" tabindex="-1">${escapeHtml(title)}</h2><button type="button" class="party-close" data-close aria-label="Close">×</button></header>${body}<div data-candidates></div><p class="party-status" role="status" data-status></p><div class="party-actions"><button type="submit" class="party-submit">${escapeHtml(submit)}</button></div></form>`;
     const form = dialog.querySelector("form");
     if (!form) throw Error("Editor form unavailable");
+    bindNoteBullets(form.querySelector<HTMLTextAreaElement>('textarea[name="offers"]'));
     dialog.querySelector("[data-close]")?.addEventListener("click", () => dialog.close());
     // An edit after an unanswered save is a new change, so it goes under a new key.
     form.addEventListener("input", () => {
@@ -628,14 +631,16 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
   }
 
   function openLink(partyId: string, name: string) {
-    const body = `${field("Link", "kind", select("kind", LINKS, "knows"))}${field("Find a person or company", "query", input("query", "", 'type="search" autocomplete="off" maxlength="100"'))}<div role="radiogroup" aria-label="Who to link" aria-live="polite" data-results></div>${field("Since", "started_on", input("started_on", "", 'type="date"'))}${field("Note", "note", textarea("note"))}`;
+    const body = `${field("Link", "kind", select("kind", LINKS, "knows"))}${field("Find a person or company", "query", input("query", "", 'type="search" autocomplete="off" maxlength="100"'))}<div role="radiogroup" aria-label="Who to link" aria-live="polite" data-results></div><div class="field" data-started-on></div>${field("Note", "note", textarea("note"))}`;
     let other: string | null = null;
+    let since: HTMLInputElement | undefined;
     let searchTimer = 0;
     const form = show(`Link ${name.trim() || "this record"} to someone`, body, "Save link", async (form) => {
       if (!other) {
         form.querySelector<HTMLElement>('[name="query"]')?.focus();
         return status("Choose who to link.");
       }
+      if (since && !since.reportValidity()) return status("Check the link date.");
       const answer = await save("party-links", "link", "link_id", {
         kind: value(form, "kind"),
         party_id: partyId,
@@ -646,6 +651,13 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
       if (!answer.ok) return refuse(form, answer);
       done(partyId);
     });
+    const date = form.querySelector<HTMLElement>("[data-started-on]");
+    if (date) {
+      since = mountFormDate(date, { name: "started_on", label: "Since" });
+      since.id = "party-started_on";
+    }
+    const note = form.querySelector<HTMLTextAreaElement>('textarea[name="note"]');
+    if (note) bindNoteBullets(note);
     const results = form.querySelector<HTMLElement>("[data-results]");
     form.querySelector('[name="query"]')?.addEventListener("input", () => {
       other = null;

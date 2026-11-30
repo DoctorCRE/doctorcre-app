@@ -49,7 +49,7 @@ export const LIST_ROW_KEYS = {
 };
 
 // The engine adds these to vendor rows; an engine without them still answers a valid list.
-const NEW_VENDOR_ROW_KEYS = ["categories", "quiet", "quiet_days", "markets"];
+const NEW_VENDOR_ROW_KEYS = ["categories", "quiet", "quiet_days", "markets", "revision"];
 
 export const RECORD_KEYS = {
   clients: ["id", "ref", "name", "party_kind", "city", "state", "county", "title", "specialty", "npi", "phone",
@@ -486,9 +486,11 @@ function activeDealsValid(deals) {
     typeof deal.name === "string" && deal.name.trim()));
 }
 
+const validRevision = revision => revision === undefined || (typeof revision === "string" && revision.length > 0);
+
 function rowValid(row, dataset) {
   return extendedKeys(row, LIST_ROW_KEYS[dataset], dataset === "vendors" ? ["relationship", "vertical", "deal_type", "last_deal_at", "territory", ...NEW_VENDOR_ROW_KEYS] : ["deal_type", "last_deal_at", "active_deals"]) && typeof row.id === "string" && UUID.test(row.id) &&
-    typeof row.name === "string" && row.name.length > 0 && relationshipValid(row.relationship) && activeDealsValid(row.active_deals) && (row.markets === undefined || validMarkets(row.markets));
+    typeof row.name === "string" && row.name.length > 0 && validRevision(row.revision) && relationshipValid(row.relationship) && activeDealsValid(row.active_deals) && (row.markets === undefined || validMarkets(row.markets));
 }
 
 export function relationshipValid(value) {
@@ -588,7 +590,7 @@ export function validRecordPayload(payload, dataset, id = null, { people = false
   if (payload.partial && payload.partial.count > 1) return false;
   const record = payload.record;
   const withPeople = dataset === 'vendors' && people;
-  if (!extendedKeys(record, [...RECORD_KEYS[dataset], ...(withPeople ? ['people'] : [])], ["party_id", ...(dataset === "vendors" ? ["relationship", "loan_programs", "loan_program_details", "outreach"] : ["deal_type", "last_deal_at", "active_deals", "record_links", "practice_type", "practice_stage"])]) || typeof record.id !== "string" || !UUID.test(record.id)) return false;
+  if (!extendedKeys(record, [...RECORD_KEYS[dataset], ...(withPeople ? ['people'] : [])], ["party_id", ...(dataset === "vendors" ? ["relationship", "loan_programs", "loan_program_details", "revision", "outreach"] : ["deal_type", "last_deal_at", "active_deals", "record_links", "practice_type", "practice_stage"])]) || typeof record.id !== "string" || !UUID.test(record.id)) return false;
   if (record.party_id !== undefined && (typeof record.party_id !== "string" || !UUID.test(record.party_id))) return false;
   if ([record.practice_type, record.practice_stage].some(value => value != null && typeof value !== "string")) return false;
   const programs = record.loan_program_details;
@@ -600,7 +602,7 @@ export function validRecordPayload(payload, dataset, id = null, { people = false
   if (!activeDealsValid(record.active_deals)) return false;
   if (withPeople && !peopleValid(record.people)) return false;
   if (typeof record.name !== "string" || !record.name) return false;
-  if (!relationshipValid(record.relationship) || (record.loan_programs !== undefined && record.loan_programs !== null && (!Array.isArray(record.loan_programs) || !record.loan_programs.every(program => typeof program === 'string')))) return false;
+  if (!validRevision(record.revision) || !relationshipValid(record.relationship) || (record.loan_programs !== undefined && record.loan_programs !== null && (!Array.isArray(record.loan_programs) || !record.loan_programs.every(program => typeof program === 'string')))) return false;
   return id === null || record.id.toLowerCase() === id.toLowerCase();
 }
 

@@ -1,6 +1,13 @@
+import { mountPartyStep } from "./ui-step-repeat.generated.js";
+import { createSharedNote, sharedNoteForm, sharedNotesOn } from "./leads-workspace-app.js";
+import { mountEngineDirectorySelection } from "./ui-directory-selection.generated.js";
+import { quickAddParty } from "./ui-quick-add.generated.js";
+import { privateSession, sessionFetch } from "./private-session.js";
+import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
+import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
 import { directoryTilePlaceholderHtml } from "./ui-page-placeholders.generated.js";
 import { BUSINESS_TIME_ZONE } from './business-date.js';
-import { partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
+import { formatCalendarDate, partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
 import { mountLocalTicker } from './visibility-poll.mjs';
 import { createPageBudget } from './read-budget.mjs';
 import { compareInstants } from './change-receipts.mjs';
@@ -39,7 +46,6 @@ import {
 } from "./workspace-business-model.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountNotificationBadge } from "./shell.js";
-import { privateSession } from "./private-session.js";
 import { pageScroller } from "./touch-layout.js";
 import { emailConversation } from './ui-deal-suggestion-email.generated.js';
 import { activityCopy, activityRequest, activityState } from "./record-activity-model.js";
@@ -100,8 +106,10 @@ phoneWidth.addEventListener("change", event => {
 });
 
 const directoryViews = [...document.querySelectorAll("[data-directory-view]")];
+let savedViewsTrigger;
 function showDirectoryView(name) {
   document.body.dataset.directoryView = name;
+  if (savedViewsTrigger) savedViewsTrigger.hidden = name !== "list";
   if (name === "meetings") renderVendorTerritories();
   for (const button of directoryViews) button.setAttribute("aria-pressed", String(button.dataset.directoryView === name));
 }
@@ -327,6 +335,13 @@ let partyEditor = null;
 let vendorOutreachAction;
 let vendorOutreachSession;
 let openingOutreach = null;
+let vendorSelection = null;
+const vendorSelectionHost = document.createElement("section");
+const vendorTableControls = document.createElement("div");
+vendorTableControls.className = "vendor-table-controls";
+vendorTableControls.setAttribute("role", "none");
+const tableToolbar = document.createElement("div");
+tableToolbar.className = "table-toolbar";
 
 /**
  * The one dealroom client this page builds, for the MCP reads it makes (the
@@ -398,8 +413,11 @@ function rememberScroll() {
  * restored after any focus move. Changing the list itself — a filter, a sort, a
  * page, the other dataset — is a new list and starts at the top.
  */
-function navigate(href, { replace = false } = {}) {
-  if (href === currentHref()) return;
+function navigate(href, { replace = false, relationshipRuling = null } = {}) {
+  if (href === currentHref()) {
+    if (relationshipRuling && view.recordId) void loadRecord(view.recordId, { relationshipRuling });
+    return;
+  }
   const scrollY = Math.round(pageScroller().scrollTop);
   const nextScroll = scrollIntent(view.query, href) === "keep" ? scrollY : 0;
   if (replace) window.history.replaceState({ ...(window.history.state || {}), scrollY: nextScroll }, "", href);
@@ -407,7 +425,7 @@ function navigate(href, { replace = false } = {}) {
     rememberScroll();
     window.history.pushState({ scrollY: nextScroll }, "", href);
   }
-  applyLocation({ reason: "navigate", restoreScroll: nextScroll });
+  applyLocation({ reason: "navigate", restoreScroll: nextScroll, relationshipRuling });
 }
 
 /** Focus that never scrolls; the scroll position is restored deliberately, once. */
@@ -790,7 +808,9 @@ function rowHtml(dataset, row, selectedId) {
     : `<span class="row-name">${escapeHtml(row.name)}</span>`;
   const facts = rowFacts(dataset, row).filter((fact) => fact.known).map((fact) =>
     `<span class="row-fact${fact.unresolved ? " unresolved" : ""}${fact.history ? " history" : ""}" data-fact="${escapeHtml(fact.label)}"><span class="fact-label">${escapeHtml(fact.label)}</span><span class="fact-value">${breakAfterSlashes(fact.value)}</span></span>`).join("");
-  return `<li class="record-item"><a class="record-row${selected ? " selected" : ""}" id="row-${escapeHtml(row.id)}" data-record-id="${escapeHtml(row.id)}" href="${escapeHtml(viewHref(view.query, row.id))}"${selected ? ' aria-current="true"' : ""}><span class="row-head">${name}</span><span class="row-facts">${facts}</span>${vendor ? vendorContactDate(row) : ''}<span class="row-foot">${owner.known ? `<span class="row-owner"><span class="fact-label">Owner: </span>${escapeHtml(owner.text)}</span>` : ""}<span class="row-updated"><span class="fact-label">Updated </span>${escapeHtml(formatMoment(row.updated_at))}</span></span></a>${dataset === "clients" ? dealLinks(row) : ""}</li>`;
+  const checkbox = vendorSelection && row.revision
+    ? `<label class="directory-select"><input type="checkbox" id="select-${escapeHtml(row.id)}" aria-label="Select ${escapeHtml(withoutRecordCodes(row.name))}"></label>` : "";
+  return `<li class="record-item"><a class="record-row${selected ? " selected" : ""}" id="row-${escapeHtml(row.id)}" data-record-id="${escapeHtml(row.id)}" href="${escapeHtml(viewHref(view.query, row.id))}"${selected ? ' aria-current="true"' : ""}><span class="row-head">${name}</span><span class="row-facts">${facts}</span>${vendor ? vendorContactDate(row) : ''}<span class="row-foot">${owner.known ? `<span class="row-owner"><span class="fact-label">Owner: </span>${escapeHtml(owner.text)}</span>` : ""}<span class="row-updated"><span class="fact-label">Updated </span>${escapeHtml(formatMoment(row.updated_at))}</span></span></a>${checkbox}${dataset === "clients" ? dealLinks(row) : ""}<button type="button" id="quick-${escapeHtml(row.id)}" data-quick-menu aria-label="Quick actions"><span aria-hidden="true">⋯</span></button></li>`;
 }
 
 // The columns a heading click can sort, by the engine sort each one asks for.
@@ -840,10 +860,10 @@ function renderVendorTerritories() {
     : query.no_category ? summary?.no_category : summary?.all;
   if (!dom.territories) return;
   dom.territories.hidden = !counts?.markets;
-  if (counts?.markets && dom.territories.nextElementSibling !== dom.tableFilters) {
-    dom.territories.after(dom.tableFilters);
-  } else if (!counts?.markets && dom.territories.nextElementSibling === dom.tableFilters) {
-    document.querySelector(".search-dock .hero-meta").before(dom.tableFilters);
+  if (counts?.markets && dom.territories.nextElementSibling !== tableToolbar) {
+    vendorTableControls.append(tableToolbar);
+  } else if (!counts?.markets && dom.territories.nextElementSibling === tableToolbar) {
+    document.querySelector(".search-dock .hero-meta").before(tableToolbar);
   }
   if (!counts?.markets) return;
   const markets = new Map(counts.markets.map((market) => [market.name, market]));
@@ -888,10 +908,13 @@ function renderTableFilters(payload) {
   dom.list.toggleAttribute("data-in-category", clients ? Boolean(view.query.practice_type || view.query.not_set) : Boolean(view.query.category || view.query.no_category));
   const counts = clients && payload && view.place ? placeCounts(directoryTileCounts(), view.query, view.accounts.list) : null;
   dom.tableFilters.hidden = !payload || (clients && !counts);
-  if (!dom.tableFilters.hidden) dom.tableFilters.innerHTML = clients ? clientFiltersHtml(counts) : vendorFiltersHtml(payload);
+  if (dom.tableFilters.hidden) return;
+  const focusedStatus = document.activeElement?.dataset.statusFilter;
+  dom.tableFilters.innerHTML = clients ? clientFiltersHtml(counts) : vendorFiltersHtml(payload);
+  if (focusedStatus) focusWithoutScrolling(dom.tableFilters.querySelector(`[data-status-filter="${CSS.escape(focusedStatus)}"]`));
 }
 
-/** The opening tiles' counts for this owner, read once when a tile's list was opened from a link. */
+/** Reuse the opening tile counts until the list refreshes. */
 function directoryTileCounts() {
   const key = `${view.dataset}:${view.query.owner}`;
   if (view.tiles.key === key && view.tiles.payload) return view.tiles.payload;
@@ -918,9 +941,14 @@ async function loadPlaceCounts(key) {
   else if (payload && view.list.payload && !showsTiles(view.query)) renderTableFilters(view.list.payload);
 }
 
-function paintList(html, { busy = false } = {}) {
+function paintList(html, { busy = false, rows = [] } = {}) {
+  dismissCardQuickMenu(dom.list);
   const activeId = dom.list?.contains(document.activeElement) ? document.activeElement?.id : null;
   if (dom.list) dom.list.innerHTML = html;
+  vendorSelection?.bind(rows.flatMap(row => {
+    const control = document.getElementById(`select-${row.id}`);
+    return control ? [{ control, record: { id: row.id, revision: row.revision, label: withoutRecordCodes(row.name) } }] : [];
+  }));
   if (dom.listRegion) dom.listRegion.setAttribute("aria-busy", busy ? "true" : "false");
   if (!activeId) return;
   // A repaint must not drop the reader's keyboard place. The same row is
@@ -971,14 +999,36 @@ function paintSummary(status) {
   dom.summary.innerHTML = view.place ? `<span class="summary-place">${escapeHtml(view.place)}</span><span class="summary-count"> · ${escapeHtml(status)}</span>` : escapeHtml(status);
 }
 
+function syncVendorSelection() {
+  // A Clients document carries the shared engine switch; only Vendors carries the selection flag.
+  const enabled = view.dataset === "vendors" && !view.signedOut && initialBootMode.mode === "live"
+    && (partySavesOn() || document.documentElement.hasAttribute("data-directory-selection"));
+  if (!enabled) {
+    vendorSelection?.dispose();
+    vendorSelection = null;
+    vendorSelectionHost.remove();
+    return;
+  }
+  if (vendorSelection) return;
+  tableToolbar.append(vendorSelectionHost);
+  vendorSelection = mountEngineDirectorySelection(vendorSelectionHost, {
+    dataset: "vendors", request: sessionFetch, relationships: RELATIONSHIP_WORDS,
+    refresh: () => {
+      void loadList("background");
+      if (view.recordId) void loadRecord(view.recordId);
+    },
+  });
+}
+
 function renderList() {
   const { dataset, list, query } = view;
+  syncVendorSelection();
   const tiles = showsTiles(query) && !view.signedOut;
   document.body.toggleAttribute("data-tiles", tiles);
   dom.tiles.hidden = !tiles;
   dom.listRegion.hidden = tiles;
   renderVendorTerritories();
-  if (tiles) { renderTableFilters(null); return renderTiles(); }
+  if (tiles) { vendorSelection?.bind([]); renderTableFilters(null); return renderTiles(); }
   const phase = listPhase({ status: list.status, payload: list.payload, query, dataset, signedOut: view.signedOut });
   view.freshnessKey = list.payload ? freshnessSignature(list.payload, dataset) : null;
 
@@ -1027,7 +1077,7 @@ function renderList() {
   if (rows.length === 0) {
     renderEmpty(payload.out_of_range ? "out-of-range" : hasActiveFilters(query) ? "empty-no-matches" : "empty-no-records");
   } else {
-    paintList(headHtml(dataset) + rows.map((row) => rowHtml(dataset, row, view.recordId)).join(""));
+    paintList(headHtml(dataset) + rows.map((row) => rowHtml(dataset, row, view.recordId)).join(""), { rows });
   }
   renderPager(payload);
 }
@@ -1284,12 +1334,14 @@ function recordActionsHtml() {
   return `<div class="party-record-actions">${inner}${copy}</div>`;
 }
 
+const recordLink = (dataset, id) => `${location.origin}/${dataset}?record=${encodeURIComponent(id)}`;
+
 async function copyRecordLink() {
   const dataset = view.dataset;
   const recordId = view.recordId;
   if (!dataset || !recordId) return;
   setPanelStatus("");
-  const url = `${location.origin}/${dataset}?record=${encodeURIComponent(recordId)}`;
+  const url = recordLink(dataset, recordId);
   try {
     await navigator.clipboard.writeText(url);
   } catch {
@@ -1373,7 +1425,7 @@ async function chooseRelationship(choice) {
   setPanelStatus(view.saveNotice.text);
 }
 
-async function loadRole(id) {
+async function loadRole(id, ruling = null) {
   if (!partyEditor || view.dataset !== "vendors" || view.record.status !== "ready") return;
   const sequence = view.record.sequence;
   if (view.role.id === id && !view.role.value) {
@@ -1384,8 +1436,13 @@ async function loadRole(id) {
   if (view.recordId !== id || !acceptsResponse(view.record.sequence, sequence)) return;
   view.role = { id, value };
   renderRecordPanel();
+  if (ruling && value && value.disposition !== ruling) {
+    dom.panelRelationship.querySelector(".rel-button")?.click();
+    showRulingQuestion(ruling);
+  }
 }
 
+let vendorSharedNote;
 function renderRecordPanel() {
   if (!dom.panel) return;
   const { record, dataset } = view;
@@ -1465,10 +1522,34 @@ function renderRecordPanel() {
     }).join("");
   if (dom.panelBody) {
     // docs/screens/vendors.md orders the card: Relationships follows Conversations.
-    dom.panelBody.innerHTML = `${dataset === 'vendors' ? vendorOutreachHtml(payload.record) + vendorContactsHtml(payload.record) + conversationsHtml(payload.record) + '<section id="cardSectionSlot"></section>' + partnershipHtml(payload.record) : '<section id="cardSectionSlot"></section>'}<div class="detail-columns">${sections}</div>${dataset === "clients" ? clientNote(payload.record) : ""}${referenceDetails}${activityHtml(payload.record.id)}<p class="observed">${escapeHtml(updatedLabel(payload.source?.observed_at, BUSINESS_TIME_ZONE))}</p>`;
+    const stepHost = dom.panelBody.querySelector("[data-party-step]");
+    const stepSlot = partySavesOn() && document.documentElement.hasAttribute("data-home-today-from-engine")
+      ? '<section class="record-section" data-step-slot></section>' : "";
+    dom.panelBody.innerHTML = `${stepSlot}${dataset === 'vendors' ? vendorOutreachHtml(payload.record) + vendorContactsHtml(payload.record) + conversationsHtml(payload.record) + '<section id="cardSectionSlot"></section>' + partnershipHtml(payload.record) + (partySavesOn() && sharedNotesOn() ? `<section class="record-section"><h3>Shared note</h3>${sharedNoteForm}</section>` : "") : '<section id="cardSectionSlot"></section>'}<div class="detail-columns">${sections}</div>${dataset === "clients" ? clientNote(payload.record) : ""}${referenceDetails}${activityHtml(payload.record.id)}<p class="observed">${escapeHtml(updatedLabel(payload.source?.observed_at, BUSINESS_TIME_ZONE))}</p>`;
     dom.panelBody.dataset.recordId = payload.record.id;
     dom.panelBody.querySelector("#cardSectionSlot")?.replaceWith(cardSectionHost(dataset, payload.record));
     restorePanelState();
+    const step = dom.panelBody.querySelector("[data-step-slot]");
+    if (step) {
+      if (stepHost?.dataset.partyStep === payload.record.id) step.replaceWith(stepHost);
+      else mountPartyStep(step, payload.record.id, formatCalendarDate);
+    }
+    const form = dom.panelBody.querySelector("form.activity-note");
+    if (form) {
+      form.hidden = true;
+      const record = payload.record;
+      void privateSession()?.verify().then(({ actor }) => {
+        if (!form.isConnected) return;
+        if (vendorSharedNote?.id !== record.id || vendorSharedNote.actor !== actor.slug) {
+          vendorSharedNote = { id: record.id, actor: actor.slug, ...createSharedNote(
+            { kind: "vendor", id: record.id }, actor.slug,
+            () => { if (view.recordId === record.id) void loadActivity(record.id, record); },
+          ) };
+        }
+        vendorSharedNote.mount(form);
+        form.hidden = false;
+      }).catch(() => {});
+    }
     const note = dom.panelBody.querySelector(".client-note > p");
     if (note) note.nextElementSibling.hidden = !note.nextElementSibling.open && note.scrollHeight <= note.clientHeight;
   }
@@ -1550,6 +1631,7 @@ async function loadActivity(id, record) {
  * generations — and repaints as signed out.
  */
 function expireNow() {
+  vendorSharedNote = null;
   clearVendorMeetings();
   clearCardSection();
   pageDocContext?.clear();
@@ -1574,8 +1656,9 @@ async function loadList(reason = "initial") {
   if (accounts || (account && account !== "any")) void loadAccounts();
   if (showsTiles(view.query)) return loadTiles();
   const query = { ...view.query, page: 1, ...(showsVendorTerritories(view.query) && { markets: true }) };
-  if (query.markets && reason === "background" && view.tiles.status !== "loading") {
-    void loadPlaceCounts(`vendors:${query.owner}`);
+  const refreshClientCounts = query.dataset === "clients" && clientPlace(query) && (!account || account === "any");
+  if (reason === "background" && (refreshClientCounts || (query.markets && view.tiles.status !== "loading"))) {
+    void loadPlaceCounts(`${query.dataset}:${query.owner}`);
   }
   const targetPages = reason === 'background' ? Math.max(1, view.loadedPageCount || 1, view.failedPage || 1) : 1;
   view.loadingMore = null;
@@ -1680,7 +1763,7 @@ async function loadVendorEmail(id, email, sequence) {
   if (slot) slot.innerHTML = vendorEmailThreadHtml(thread);
 }
 
-async function loadRecord(id, { focusOnOpen = false } = {}) {
+async function loadRecord(id, { focusOnOpen = false, relationshipRuling = null } = {}) {
   if (view.signedOut || view.recordId !== id) return;
   const sequence = ++view.record.sequence;
   const focusEmail = focusOnOpen || view.record.status === "error";
@@ -1734,7 +1817,7 @@ async function loadRecord(id, { focusOnOpen = false } = {}) {
         if (view.filedEmail) void loadVendorEmail(id, view.filedEmail, sequence);
       }
       loadActivity(id, payload.record);
-      void loadRole(id);
+      void loadRole(id, relationshipRuling);
     }
   } catch {
     settle("error", "DEPENDENCY_UNAVAILABLE");
@@ -1743,7 +1826,7 @@ async function loadRecord(id, { focusOnOpen = false } = {}) {
 
 // ------------------------------------------------------------ orchestration
 
-function applyLocation({ reason = "initial", restoreScroll = null } = {}) {
+function applyLocation({ reason = "initial", restoreScroll = null, relationshipRuling = null } = {}) {
   if (view.signedOut) return;
   const parsed = parseViewState(window.location.pathname, window.location.search);
   if (!parsed) return;
@@ -1805,7 +1888,7 @@ function applyLocation({ reason = "initial", restoreScroll = null } = {}) {
 
   if (recordChanged || (parsed.recordId && emailChanged)) {
     if (parsed.recordId) {
-      loadRecord(parsed.recordId, { focusOnOpen: !hadRecord || Boolean(email) });
+      loadRecord(parsed.recordId, { focusOnOpen: !hadRecord || Boolean(email), relationshipRuling });
     } else {
       view.record = { id: null, status: "idle", payload: null, code: null, sequence: view.record.sequence + 1 };
       renderRecordPanel();
@@ -1912,6 +1995,43 @@ function wireControls() {
     if (chip.classList.contains("chip-reset")) return navigate(viewHref(clearedQuery(), view.recordId));
     updateQuery({ [chip.dataset.chip]: chip.dataset.chipReset ?? "" });
   });
+
+  if (dom.list) {
+    const status = document.createElement("p");
+    status.setAttribute("role", "status");
+    status.hidden = true;
+    dom.list.before(status);
+    bindCardQuickMenu(dom.list, {
+      card: ".record-item",
+      exclude: ".row-name, .client-deals, .directory-select",
+      rowLink: ".record-row",
+      name: row => row.querySelector(".row-name").textContent.trim(),
+      focusTarget: row => row.querySelector("[data-quick-menu]"),
+      actions: row => {
+        const control = row.querySelector("[data-quick-menu]");
+        const record = row.querySelector(".record-row");
+        const id = record.dataset.recordId;
+        const actions = [{ label: "Copy link", control, run: async () => {
+          status.hidden = false;
+          status.textContent = "";
+          try {
+            await navigator.clipboard.writeText(recordLink(view.dataset, id));
+            status.textContent = COPY_LINK_DONE;
+          } catch {
+            status.textContent = "Could not copy link.";
+          }
+        } }];
+        const relationship = row.querySelector(".row-name").dataset.relationship;
+        if (partyEditor && view.dataset === "vendors" && relationship !== "parked") {
+          actions.push({ label: "Park", control, run: () => {
+            view.returnFocusId = control.id;
+            navigate(record.getAttribute("href"), { relationshipRuling: "parked" });
+          } });
+        }
+        return actions;
+      },
+    });
+  }
 
   dom.list?.addEventListener("click", (event) => {
     const column = event.target.closest("[data-column-sort]")?.dataset.columnSort;
@@ -2030,6 +2150,19 @@ function watchExpiry() {
   } });
 }
 
+async function savedPracticeTypes(owner) {
+  if (view.tiles.key === `clients:${owner}` && view.tiles.payload) return view.tiles.payload.practice_types;
+  try {
+    const response = await fetchRead(tilesRequestUrl({ ...defaultQuery("clients"), owner }), { headers: { accept: "application/json" }, cache: "no-store" });
+    if (response.status === 401) return expireNow();
+    const body = await response.json().catch(() => null);
+    if (!response.ok && isSessionExpiry(response.status, body?.error)) return expireNow();
+    return response.ok ? tilesFrom("clients", body)?.practice_types : null;
+  } catch {
+    return null;
+  }
+}
+
 function start() {
   if (!dom.list) return;
   if (!datasetForPath(window.location.pathname)) {
@@ -2039,6 +2172,19 @@ function start() {
     return;
   }
   if ("scrollRestoration" in window.history) window.history.scrollRestoration = "manual";
+  quickAddParty.forms = {
+    activeRecord() {
+      if (view.dataset !== "vendors" || !view.recordId || view.signedOut) return null;
+      const payload = view.record.payload;
+      const partyId = payload?.record.party_id ?? payload?.record.id;
+      const actor = payload?.viewer;
+      const canSave = partySavesOn() && view.record.status === "ready" && payload?.record.id === view.recordId
+        && (actor === "joe" || actor === "dell");
+      return { kind: "vendor", id: partyId ?? view.recordId, label: withoutRecordCodes(payload?.record.name ?? ""),
+        ...(canSave ? { actor } : { disabledReason: partySavesOn() ? "Wait for the vendor to load before adding to it." : "Vendor saves are unavailable on this page." }) };
+    },
+    refresh() { void loadRecord(view.recordId); },
+  };
   if (partySavesOn()) import("./ui-party-editor.generated.js").then((module) => {
     ({ vendorOutreachAction, vendorOutreachSession } = module);
     partyEditor = module.mountPartyEditor({
@@ -2056,8 +2202,47 @@ function start() {
     partyEditor.setDataset(view.dataset);
     if (view.recordId) { renderRecordPanel(); void loadRole(view.recordId); }
   });
+  dom.territories.before(vendorTableControls);
+  vendorTableControls.append(dom.territories);
+  dom.tableFilters.before(tableToolbar);
+  tableToolbar.append(dom.tableFilters);
   wireControls();
   const searchDock = document.querySelector('.search-dock');
+  savedViewsTrigger = mountSavedListViews(document.getElementById("appTabsSlot") || searchDock, {
+    feedbackAfter: dom.notices,
+    list: () => view.dataset,
+    actor: async () => {
+      if (view.signedOut) return null;
+      if (initialBootMode.mode === "fixture") return initialBootMode.options.selfActor || "joe";
+      return (await privateSession().verify()).actor.slug;
+    },
+    capture: () => viewHref({ ...view.query, q: (dom.search?.value || "").trim().slice(0, MAX_QUERY_LENGTH), page: 1 }),
+    apply: async (saved, isCurrent) => {
+      const href = currentHref();
+      const search = saved.split("?")[1] || "";
+      const { query } = parseViewState(DATASET_ROUTE[view.dataset], search);
+      let omitted = viewHref(query) !== saved;
+      if (query.category && view.facets.categories && !view.facets.categories.some(option => option.slug === query.category)) {
+        query.category = "";
+        omitted = true;
+      }
+      if (query.practice_type && view.dataset === "clients") {
+        const practiceTypes = await savedPracticeTypes(query.owner);
+        if (!isCurrent() || view.signedOut || currentHref() !== href) return false;
+        if (!practiceTypes?.some(tile => tile.practice_type.toLowerCase() === query.practice_type.toLowerCase())) {
+          query.practice_type = "";
+          omitted = true;
+        }
+      }
+      if (query.status && view.dataset === "clients" && !CLIENT_STATUS_CHIPS.some(chip => chip.status === query.status)) {
+        query.status = "";
+        omitted = true;
+      }
+      navigate(viewHref(query, view.recordId));
+      return omitted;
+    },
+  });
+
   if (document.documentElement.hasAttribute("data-vendor-territory-tiles")) {
     const wide = matchMedia("(min-width: 1024px) and (pointer: fine)");
     const field = dom.search.closest(".field-search");

@@ -178,6 +178,7 @@ dialog.introduction-review { width: min(620px, calc(100vw - 24px)); }
 .relationship-summary,
 .relationship-entry p { font-size: var(--font-size-1); line-height: 1.6; color: var(--fg-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .relationship-entry { padding: var(--space-4) 0; border-top: 1px solid var(--hairline); }
+.relationship-dialog [data-linked-entry] { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
 .relationship-entry > span,
 .relationship-entry time { display: block; font-size: var(--font-size-1); color: var(--fg-quiet); }
 .relationship-entry > button { display: flex; justify-content: space-between; width: 100%; margin-top: var(--space-2); text-align: left; }

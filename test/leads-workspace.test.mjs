@@ -1,7 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {JSDOM} from 'jsdom';
 import {mountLeadsWorkspace} from '../js/leads-workspace-app.js';import {workspace,detail,id} from './leads-workspace-fixture.mjs';
 import {createLeadBoardClient,validateLeadDetail,validateLeadWorkspace} from '../js/leads-client.js';
-import {settles} from './browser-harness.mjs';
+import {chromium, settles} from './browser-harness.mjs';
+import {routeLeads} from './leads-browser-fixture.mjs';
 const tick=()=>new Promise(r=>setTimeout(r,10));
 async function setup(overrides={},mapFactory=async()=>({update(){},dispose(){}}),configure=()=>{}){
  const dom=new JSDOM(await readFile(new URL('../leads.html',import.meta.url),'utf8'),{url:'https://example.test/leads',pretendToBeVisual:true});const w=dom.window,d=w.document;
@@ -1197,3 +1198,24 @@ test('Doc results and exact job links appear only in their own lead drawer', asy
  await s.app.readDetail(neighbor.id);
  assert.equal(s.d.querySelector('[aria-label="Doc results"]'), null);
 });
+
+for (const width of [390, 1440])
+ for (const theme of ["light", "dark"])
+  test(`Lead correspondence marks only the exact filed sent email at ${width}px in ${theme}`, async (t) => {
+   const delivery = { outcome: "confirmed_sent", email_activity_id: id(130), draft_id: id(131), version: 3, attempt_id: id(132), failure_reason: null, retry_eligible: false };
+   const sample = { kind: "email", occurred_at: "2026-11-25T15:00:00Z", summary: "Identical suite plan subject", send_outcome: delivery };
+   const browser = await chromium.launch();
+   t.after(() => browser.close());
+   const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme: theme });
+   await page.addInitScript((theme) =>
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme })), theme);
+   await routeLeads(page, { getDetail: row => ({
+    ...detail(row),
+    correspondence: [{ ...sample, id: id(130) }, { ...sample, id: id(133) }],
+   }) });
+   await page.goto(`http://localhost/leads?lead=${id(1)}`);
+   const dialog = page.locator("#leadDetail");
+   const row = key => dialog.locator("li").filter({ has: page.locator(`details[data-entry-key="${key}"]`) });
+   await row(id(130)).getByText("Confirmed sent", { exact: true }).waitFor({ timeout: 3000 });
+   assert.equal(await row(id(133)).getByText("Confirmed sent", { exact: true }).count(), 0);
+  });

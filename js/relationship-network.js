@@ -23,6 +23,7 @@ import {
 import { mountRelationshipDialog, preserveRelationshipFocus } from "./relationship-dialog.js";
 
 const DIRECTORY_PAGE = 50;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export function mountRelationshipNetwork({
   document,
@@ -55,8 +56,11 @@ export function mountRelationshipNetwork({
   };
   $("networkSearch").value = currentFilters.q;
   focus = params.get("node");
-  const step = params.get("step");
-  let stepId = focus?.startsWith("party:") && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(step ?? "") ? step : null;
+  const step = params.get("step"), activity = params.get("activity");
+  let linkedEntry = focus?.startsWith("party:")
+    ? step && UUID.test(step) ? { step: step.toLowerCase() }
+      : activity && UUID.test(activity) ? { activity: activity.toLowerCase() } : null
+    : null;
   let openLinkedRecord = Boolean(focus);
   const address = () => {
     const url = new URL(window.location.href);
@@ -67,7 +71,8 @@ export function mountRelationshipNetwork({
           ? "referrals"
           : "",
       node: focus || "",
-      step: stepId || "",
+      step: linkedEntry?.step,
+      activity: linkedEntry?.activity,
     })) {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
@@ -75,7 +80,7 @@ export function mountRelationshipNetwork({
     window.history.replaceState(null, "", url);
   };
   const select = (id) => {
-    if (focus !== id) stepId = null;
+    if (focus !== id) linkedEntry = null;
     focus = id;
     address();
     highlight(id);
@@ -129,7 +134,7 @@ export function mountRelationshipNetwork({
     // A record hidden by the filters stays selected; only a filter change or its removal drops it.
     if (focus && !snapshot.nodes.some(n => n.id === focus)) {
       focus = null;
-      stepId = null;
+      linkedEntry = null;
       address();
     }
     const selected = view.nodes.some((n) => n.id === focus)
@@ -290,7 +295,7 @@ export function mountRelationshipNetwork({
     snapshot = null;
     if (!openLinkedRecord) {
       focus = null;
-      stepId = null;
+      linkedEntry = null;
     }
     positions.clear();
     facets();
@@ -303,7 +308,7 @@ export function mountRelationshipNetwork({
     $("networkRefresh").setAttribute("aria-busy", "true");
     try {
       const next = await readWithDeadline(
-        (s) => client.getRelationshipNetwork({ signal: s, ...(stepId && { step: stepId }) }),
+        (s) => client.getRelationshipNetwork({ signal: s, ...linkedEntry }),
         { signal },
       );
       if (disposed || seq !== epoch) return;
@@ -384,7 +389,7 @@ export function mountRelationshipNetwork({
       && !filterNetwork(snapshot, currentFilters).nodes.some(n => n.id === focus);
     if (filteredOut) {
       focus = null;
-      stepId = null;
+      linkedEntry = null;
     }
     limit = 12;
     listed = DIRECTORY_PAGE;

@@ -158,6 +158,10 @@ dialog::backdrop { background: var(--scrim); }
 .correspondence, .history { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
 .correspondence li { padding-bottom: var(--space-3); border-bottom: var(--hairline-width) solid var(--hairline); }
 .correspondence time, .history time { display: block; margin-bottom: var(--space-1); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.lead-notes { margin-top: var(--space-4); }
+.lead-notes time { display: inline; }
+.lead-notes small { color: var(--fg-muted); }
+.detail-panel [data-linked-entry] { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
 .correspondence details { margin-top: var(--space-2); }
 .correspondence summary { color: var(--fg-muted); cursor: pointer; }
 .correspondence summary:hover { color: var(--fg); }
@@ -269,6 +273,7 @@ dialog::backdrop { background: var(--scrim); }
 
 .leads-workspace .lead-open { min-width: var(--touch); min-height: var(--touch); padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; font-weight: inherit; text-align: left; }
 .lead-open::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-2); }
+.lead-open [data-lead-name] { position: relative; z-index: 1; }
 .lead-card button:not(.lead-open), .drag-handle { position: relative; z-index: 1; }
 .lead-card .drag-handle { position: absolute; }
 .lead-open:focus-visible::after { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
@@ -325,3 +330,42 @@ dialog::backdrop { background: var(--scrim); }
 .lead-doc-results { display: grid; gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
 .lead-doc-results p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lead-doc-results a { display: inline-flex; align-items: center; min-block-size: 44px; }
+
+.party-step-fields { display: grid; min-width: 0; gap: var(--space-2); padding: 0; margin: var(--space-2) 0; border: 0; }
+.party-step-fields > label { display: grid; gap: var(--space-1); }
+[data-party-step] summary { min-height: var(--touch); line-height: var(--touch); cursor: pointer; }
+[data-step-summary] { overflow-wrap: anywhere; }
+[data-step-summary] small { color: var(--fg-muted); }
+
+.directory-selection {
+  position: fixed;
+  z-index: 30;
+  left: 50%;
+  bottom: calc(var(--layout-bottom) + var(--space-2));
+  translate: -50%;
+  max-width: min(32rem, calc(100vw - 2 * var(--space-4)));
+  max-height: min(26rem, 48dvh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--space-2) var(--space-3);
+  border: var(--hairline-width) solid var(--hairline-strong);
+  border-radius: var(--radius-3);
+  background: var(--surface-1);
+  color: var(--fg);
+  box-shadow: var(--shadow-overlay);
+}
+.directory-selection > details > summary { min-height: var(--touch); align-content: center; cursor: pointer; }
+.directory-selection > details > summary:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
+@media (max-width: 767px) {
+  .directory-selection { left: var(--space-2); translate: none; max-width: calc(100vw - 2 * var(--touch) - 3 * var(--space-2)); }
+}
+.directory-selection-results { max-height: min(8rem, 16dvh); overflow-y: auto; }
+.directory-selection form:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.directory-selection-review { width: min(32rem, calc(100vw - 2 * var(--space-4))); max-height: 80dvh; padding: var(--space-4); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-3); background: var(--surface-1); color: var(--fg); }
+.directory-selection-review::backdrop { background: rgb(0 0 0 / .55); }
+.directory-selection-review button + button { margin-inline-start: var(--space-2); }
+.lead-card .directory-select { position: relative; z-index: 1; display: inline-grid; place-items: center; width: var(--touch); height: var(--touch); cursor: pointer; }
+.lead-card .directory-select input { min-height: 0; margin: 0; width: 1rem; height: 1rem; cursor: inherit; }
+@media (hover: hover) and (pointer: fine) {
+  .lead-card:not(:hover, :focus-within) .directory-select:not(:has(:checked)) { opacity: 0; }
+}

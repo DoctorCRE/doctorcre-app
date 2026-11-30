@@ -39,13 +39,17 @@ test('Claim is offered on unclaimed leads across active stages', async t => {
   assert.equal(await page.locator('[data-stage="qualified"] [data-claim]').count(), 2);
   const owned = page.locator('.lead-card').nth(1);
   await owned.getByText('Follow-up late').waitFor();
-  assert.deepEqual(await owned.locator(':scope > *').allTextContents(), [
+  assert.deepEqual(await owned.locator('.work-card-title, .work-card-meta, .work-card-status').allTextContents(), [
     'Dr. Example 2', 'Example-partner', 'Follow-up late',
   ]);
   assert.equal(await page.locator('.lead-card .work-card-status').count(), 1);
-  assert.deepEqual(await page.locator('.lead-card').first().locator(':scope > *').allTextContents(), [
-    'Dr. Example 1', 'Unclaimed', 'Claim',
+  const unclaimed = page.locator('.lead-card').first();
+  assert.deepEqual(await unclaimed.locator('.work-card-title, .work-card-meta').allTextContents(), [
+    'Dr. Example 1', 'Unclaimed',
   ]);
+  assert.equal(await unclaimed.getByRole('button', { name: 'Claim', exact: true }).count(), 1);
+  for (const card of [owned, unclaimed])
+    assert.equal(await card.getByRole('button', { name: 'Quick actions', exact: true }).count(), 1);
   await page.locator('#ownerFilter').selectOption('unclaimed');
   assert.equal(await page.locator('#leadCount').innerText(), '44 leads');
   assert.equal(await page.locator('.lead-card').nth(1).locator('.work-card-meta').innerText(), 'Unclaimed');

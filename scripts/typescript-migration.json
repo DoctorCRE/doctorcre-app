@@ -5,6 +5,7 @@
     "tours/vendor/maplibre-gl-6.4.1/maplibre-gl-worker.mjs"
   ],
   "legacyJavaScript": [
+    ".foreman/app-release-reader.mjs",
     "data/fixtures/deal-documents.mjs",
     "data/fixtures/practice-origination.mjs",
     "docs/statecharts/broker-cheat-sheet/BrokerSheet.map.mjs",

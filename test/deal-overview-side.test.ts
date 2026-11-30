@@ -109,3 +109,15 @@ test("the deal tour renders its exact sources and keeps stop text as plain text"
   assert.match(html, /Rewrite/);
   assert.match(html, /Ask about this/);
 });
+
+test("People keeps both links for distinct parties with the same name and role", () => {
+  const parties = ["sample-one", "sample-two"].map((party_id) => ({
+    party_id,
+    name: "Sample Contact",
+    role: "client_contact",
+  }));
+  assert.deepEqual(
+    dealPeople({}, parties).map(({ href }) => href),
+    parties.map(({ party_id }) => `/relationships?node=party:${party_id}`),
+  );
+});
