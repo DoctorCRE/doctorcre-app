@@ -381,3 +381,36 @@ test("Doc share routes require engine partner sign-in and forward session and CS
     assert.deepEqual(forwarded.at(-1), [method, path, cookie, "fixture-csrf", body ?? ""]);
   }
 });
+
+test("Doc child routes require engine partner sign-in and preserve the exact request", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const child = `/api/engine/doc/child-jobs/${id}`;
+  const enqueue = `/api/engine/doc/conversations/${id}/turns/${id}/child-jobs`;
+  const requests = [
+    [child, undefined],
+    [enqueue, { jobs: [{ idempotency_key: id, lead_id: id, prompt: "Example" }] }],
+    [`${child}/answer`, { question_id: id, answer: "Example" }],
+    [`${child}/retry`, { idempotency_key: id }],
+    [`${child}/cancel`, {}],
+  ];
+  const forwarded = [];
+  const headers = { cookie: "__Host-doctorcre_session=fixture", "x-carr-csrf": "fixture-csrf" };
+  const env = {
+    ...environment(),
+    PARTNER_APP: { async fetch(value) {
+      forwarded.push([value.method, new URL(value.url).pathname, value.headers.get("cookie"),
+        value.headers.get("x-carr-csrf"), await value.text()]);
+      return Response.json({});
+    } },
+    ENGINE: { fetch: async () => new Response("legacy binding") },
+  };
+  for (const [path, command] of requests) {
+    const method = command ? "POST" : "GET";
+    const body = command ? JSON.stringify(command) : undefined;
+    const call = () => request(path, { method, headers, body });
+    assert.equal((await handleDoctorcreRequest(call(), { ...env, PARTNER_SIGN_IN: "carr" })).status, 404, path);
+    assert.equal((await handleDoctorcreRequest(call(), { ...env, PARTNER_SIGN_IN: "engine" })).status, 200, path);
+    assert.deepEqual(forwarded.at(-1), [method, path, headers.cookie, headers["x-carr-csrf"], body ?? ""]);
+  }
+  assert.equal(forwarded.length, requests.length);
+});

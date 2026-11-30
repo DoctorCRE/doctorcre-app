@@ -6135,3 +6135,215 @@ test("A read-only shared Doc copy has no private email draft or send controls", 
   await expect(page.getByText(approvedRecipients[0], { exact: true })).toHaveCount(0);
   assert.deepEqual(requestedDrafts, []);
 });
+
+test("Lead jobs share one Doc chat with independent answers, retry, and cancel", async (t) => {
+  const guid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const leads = Array.from({ length: 5 }, (_, i) => ({
+    ref: { kind: "lead", id: guid(20 + i) },
+    label: i < 2 ? "Example Dental" : `Example Lead ${i + 1}`,
+    city: i === 0 ? "Example North" : "Example South",
+  }));
+  const enqueue = `${detailPath}/turns/${answeredTurn.id}/child-jobs`;
+  const child = (job: string) => `/api/engine/doc/child-jobs/${job}`;
+  const states = ["needs_answer", "ready", "working", "working", "queued"];
+  const answer = { id: guid(40), text: "Which example market?" };
+  const makeJob = ({ ref }: (typeof leads)[number], i: number, retry_of: string | null = null) => ({
+    id: guid(30 + i),
+    conversation_id: id,
+    parent_turn_id: answeredTurn.id,
+    lead_id: ref.id,
+    queue_position: i + 1,
+    prompt: "Review this lead",
+    state: states[i],
+    retry_of,
+    question: i === 0 ? answer : null,
+    result: i === 1 ? { text: "The southern example result.", href: child(guid(31)) } : null,
+  });
+  const jobs = leads.map((lead, i) => makeJob(lead, i));
+  let enqueued = false;
+  let ordinary = false;
+  let retryLost = true;
+  const retries: unknown[] = [];
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path === "/api/engine/doc/conversations")
+      return Response.json({ conversations: [conversation], next_before: null });
+    if (path === "/api/engine/doc/shares") return Response.json({ shares: [] });
+    if (path === "/api/engine/home/today")
+      return Response.json({
+        ok: true,
+        schema_version: "home-today.v1",
+        today: "2026-01-01",
+        viewer: "joe",
+        meetings: { state: "empty", items: [] },
+      });
+    if (path === detailPath)
+      return Response.json({
+        conversation,
+        child_jobs: enqueued ? jobs : [],
+        turns: ordinary
+          ? [answered, { ...queuedTurn, id: guid(45), position: 2, question: "Check ordinary chat" }]
+          : [answered],
+      });
+    if (path === "/api/engine/doc/link") return Response.json({ status: "mac_off" });
+    if (path === "/api/engine/doc/records") return Response.json({ records: leads });
+    if (path === "/api/engine/doc/turns") {
+      assert.equal((await request.json()).question, "Check ordinary chat");
+      ordinary = true;
+      return Response.json(
+        {
+          conversation_id: id,
+          turn: { ...queuedTurn, id: guid(45), position: 2, question: "Check ordinary chat" },
+        },
+        { status: 202 },
+      );
+    }
+    if (path === enqueue) {
+      const batch = (await request.json()).jobs;
+      assert.deepEqual(
+        batch.map(({ lead_id, prompt }: { lead_id: string; prompt: string }) => ({ lead_id, prompt })),
+        leads.map(({ ref }) => ({ lead_id: ref.id, prompt: "Review this lead" })),
+      );
+      assert.equal(new Set(batch.map(({ idempotency_key }: { idempotency_key: string }) => idempotency_key)).size, 5);
+      enqueued = true;
+      return Response.json({ child_jobs: jobs }, { status: 202 });
+    }
+    const [jobId, action] = path.split("/").slice(5);
+    const job = jobs.find(({ id }) => id === jobId);
+    if (job && !action) return Response.json(job);
+    if (job && action === "answer") {
+      assert.equal(job.id, guid(30));
+      assert.deepEqual(await request.json(), { question_id: answer.id, answer: "North" });
+      job.state = "queued";
+      job.question = null;
+      return Response.json(job, { status: 202 });
+    }
+    if (job && action === "retry") {
+      assert.equal(job.id, guid(32));
+      retries.push(await request.json());
+      if (retryLost) {
+        retryLost = false;
+        jobs.push({ ...job, id: guid(35), state: "queued", queue_position: 6, retry_of: job.id });
+        return new Response(null, { status: 503 });
+      }
+      return Response.json(jobs.at(-1), { status: 202 });
+    }
+    if (job && action === "cancel") {
+      assert.equal(job.id, guid(34));
+      assert.deepEqual(await request.json(), {});
+      job.state = "cancelled";
+      return Response.json(job);
+    }
+    return Response.json({}, { status: 404 });
+  });
+  const errors: string[] = [];
+  await page.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("response", (response) => {
+    if (response.status() === 404) errors.push(response.url());
+  });
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    if (message.location().url === `${origin}${child(guid(32))}/retry` && message.text().includes("503")) return;
+    errors.push(message.text());
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "doctorcre.visual-preferences",
+      JSON.stringify({
+        theme: new URLSearchParams(location.search).get("fixtureTheme") ?? "light",
+        walkthroughSeen: { joe: true },
+      }),
+    );
+  });
+  page.setDefaultTimeout(4000);
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  await page.getByRole("button", { name: "Add lead jobs" }).click();
+  const queue = page.getByRole("complementary", { name: "Lead jobs" });
+  await queue.getByLabel("Instructions for each lead").fill("Review this lead");
+  for (const [i, { label, city }] of leads.entries()) {
+    await queue.getByRole("button", { name: "Pick a lead" }).click();
+    await page.getByRole("searchbox", { name: "Find a lead" }).fill("Example");
+    const button = page
+      .getByRole("list", { name: "Matching records" })
+      .getByRole("button", { name: new RegExp(`${label}.*${city}`) });
+    await button.click();
+    if (i === 4) await expect(queue.getByRole("button", { name: "Pick a lead" })).toBeDisabled();
+  }
+  await queue.getByRole("button", { name: "Queue lead jobs" }).click();
+  const rows = queue.getByRole("list", { name: "Job queue" }).getByRole("listitem");
+  await expect(rows).toHaveCount(5);
+  for (const [index, status] of ["Needs answer", "Ready", "Working", "Working", "Queued"].entries()) {
+    await expect(rows.nth(index)).toContainText(`#${index + 1}`);
+    await expect(rows.nth(index)).toContainText(status);
+    await expect(rows.nth(index).getByRole("link", { name: "Open lead" })).toHaveAttribute(
+      "href",
+      `/leads?lead=${leads[index]?.ref.id}`,
+    );
+  }
+  await rows.nth(1).getByRole("button", { name: "View result" }).click();
+  await expect(queue.getByText("The southern example result.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Conversation" }).getByText(answeredTurn.answer.text)).toBeVisible();
+  await rows.nth(0).getByRole("button", { name: "Open question" }).click();
+  await expect(queue.getByText(answer.text)).toBeVisible();
+  await queue.getByRole("textbox", { name: "Answer for Doc" }).fill("North");
+  await queue.getByRole("button", { name: "Send answer" }).click();
+  await expect(rows.nth(0)).toContainText("Queued");
+
+  const expiring = jobs[2];
+  assert.ok(expiring);
+  expiring.state = "failed";
+  await expect(rows.nth(2)).toContainText("Failed", { timeout: 8000 });
+
+  const composer = page.getByRole("textbox", { name: "Question for Doc" });
+  await composer.fill("Check ordinary chat");
+  await composer.press("Meta+Enter");
+  await expect(composer).toHaveValue("");
+  await expect(composer).toBeFocused();
+  await expect(page.getByText("Check ordinary chat", { exact: true })).toBeVisible();
+  await rows.nth(2).getByRole("button", { name: "Retry" }).click();
+  await expect(queue.getByRole("alert")).toContainText("Try again");
+  await rows.nth(2).getByRole("button", { name: "Retry" }).click();
+  await expect(rows).toHaveCount(6);
+  assert.equal(retries.length, 2);
+  assert.deepEqual(retries[0], retries[1]);
+  await rows.nth(4).getByRole("button", { name: "Cancel" }).click();
+  await expect(rows.nth(4)).toContainText("Cancelled");
+  await expect(rows.nth(3)).toContainText("Working");
+  await expect(page.getByText("Check ordinary chat", { exact: true })).toBeVisible();
+  assert.equal(ordinary, true);
+
+  for (const width of [1440, 1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const theme of ["light", "dark"]) {
+      await page.goto(`${origin}/doc-chats?mode=live&job=${guid(31)}&fixtureTheme=${theme}`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(queue.getByText("The southern example result.")).toBeVisible();
+      await expect(
+        page.getByRole("region", { name: "Conversation" }).getByText(answeredTurn.answer.text),
+      ).toBeVisible();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.ok(await queue.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+      if (width === 390) {
+        const actions = await queue.locator("button:visible, a:visible").all();
+        for (const action of actions) {
+          const box = await action.boundingBox();
+          assert.ok(box && box.height >= 44 && box.width >= 44, (await action.textContent()) ?? "lead job action");
+        }
+      }
+    }
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("Cmd+Enter sends and focuses an empty Doc composer", async (t) => {
+  const { page, origin } = await questionDraftFixture(t);
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  const composer = page.getByRole("textbox", { name: "Question for Doc" });
+  await composer.fill("A shortcut question");
+  await composer.press("Meta+Enter");
+  await expect(composer).toHaveValue("", { timeout: 2000 });
+  await expect(composer).toBeFocused();
+  await expect(page.getByText("A shortcut question", { exact: true })).toBeVisible();
+});

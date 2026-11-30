@@ -28,7 +28,7 @@ import {
 } from "./doc-link";
 import { ApprovalDetails, type ApprovalScope, approvalScope } from "./doc-link-settings";
 import { DocModelPicker, SecondOpinionPicker, secondOpinionProviders } from "./doc-model-picker";
-import { submitOnEnter } from "./keyboard-input";
+import { isTextEntry, submitOnEnter } from "./keyboard-input";
 import { refreshWhileVisible } from "./visible-refresh";
 
 // The app's Content Security Policy blocks dynamic code evaluation.
@@ -338,7 +338,26 @@ const chatTurn = z
   }));
 const conversationList = z.object({ conversations: z.array(conversation), next_before: z.guid().nullable() });
 const forkOrigin = z.object({ conversation_id: z.guid(), turn_id: z.guid(), revised_turn_id: z.guid() });
-const conversationDetail = z.object({ conversation, turns: z.array(chatTurn), forked_from: forkOrigin.nullish() });
+const childJob = z.object({
+  id: z.guid(),
+  conversation_id: z.guid(),
+  parent_turn_id: z.guid(),
+  lead_id: z.guid(),
+  queue_position: z.int().positive(),
+  prompt: z.string(),
+  state: z.enum(["queued", "working", "ready", "needs_answer", "failed", "cancelled"]),
+  // eslint-disable-next-line no-restricted-syntax -- The wire field only identifies the prior failed attempt.
+  retry_of: z.guid().nullable(),
+  question: z.object({ id: z.guid(), text: z.string() }).nullable(),
+  result: z.object({ text: z.string(), href: z.string() }).nullable(),
+});
+const childBatch = z.object({ child_jobs: z.array(childJob) });
+const conversationDetail = z.object({
+  conversation,
+  turns: z.array(chatTurn),
+  child_jobs: childBatch.shape.child_jobs.default([]),
+  forked_from: forkOrigin.nullish(),
+});
 const shareSummary = z.object({ share_id: z.guid(), created_at: conversation.shape.created_at });
 const incomingShares = z.object({ shares: z.array(shareSummary) });
 const outgoingShares = incomingShares.extend({
@@ -394,10 +413,11 @@ type PickerRecord = z.infer<typeof pickerRecord>;
 type RecordPicks = [] | [PickerRecord] | [PickerRecord, PickerRecord];
 type ComparisonPicks = z.infer<typeof comparison>["records"];
 type Turn = z.infer<typeof chatTurn>;
+type ChildJob = z.infer<typeof childJob>;
 type Proposal = z.infer<typeof proposal>;
 type Confirmation = z.infer<typeof confirmation>;
 type ProposalDraft = z.infer<typeof proposalDraft>;
-type DraftField = "doc-question" | "doc-proposal" | "doc-second-opinion" | "doc-email-action";
+type DraftField = "doc-question" | "doc-proposal" | "doc-second-opinion" | "doc-email-action" | "doc-child-retry";
 type Ask = Pick<Turn, "question" | "idempotency_key"> & {
   conversation_id?: string;
   context?:
@@ -445,6 +465,7 @@ const legacyPath = /^\/doc\/conversations\/([^/]+)\/turns\/([^/]+)$/.exec(locati
 const legacyLink = params.has("id") || Boolean(legacyPath);
 const initialShare = params.get("share");
 const initialId = initialShare === null ? (legacyPath?.[1] ?? params.get("id") ?? params.get("chat")) : null;
+const initialJob = initialShare === null ? z.guid().safeParse(params.get("job")).data : undefined;
 const initialDraft = initialId
   ? undefined
   : draftRequest.safeParse({
@@ -536,6 +557,7 @@ function useNow(ticking: boolean) {
 function chatHref(id: string | null, shareId?: string) {
   const query = new URLSearchParams(location.search);
   query.delete("id");
+  query.delete("job");
   query.delete("draft");
   query.delete("version");
   query.delete("invoice");
@@ -631,6 +653,10 @@ function draftReviewHref(id: string) {
 
 function conversationPath(id: string) {
   return `/conversations/${encodeURIComponent(id)}`;
+}
+
+function childPath(id: string) {
+  return `/child-jobs/${encodeURIComponent(id)}`;
 }
 
 function sharePath(id: string) {
@@ -772,10 +798,14 @@ type PickerResult = { term: string; records: PickerRecord[] | null };
 
 function DocRecordPicker({
   firstPick,
+  leadOnly = false,
+  picked = [],
   onClose,
   onPick,
 }: {
-  firstPick: PickerRecord | undefined;
+  firstPick?: PickerRecord | undefined;
+  leadOnly?: boolean;
+  picked?: string[];
   onClose: () => void;
   onPick: (record: PickerRecord) => void;
 }) {
@@ -786,7 +816,8 @@ function DocRecordPicker({
   const term = query.trim();
   const records = result?.term === term ? result.records : undefined;
   const choices = records
-    ?.map((record) => ({
+    ?.filter(({ ref }) => !leadOnly || (ref.kind === "lead" && !picked.includes(ref.id)))
+    .map((record) => ({
       record,
       details: [
         pickerKind[record.ref.kind],
@@ -798,7 +829,7 @@ function DocRecordPicker({
     }))
     .map((choice, _, choices) => {
       const { record, details } = choice;
-      if (record.ref.kind !== "deal") return choice;
+      if (record.ref.kind !== "deal" && !leadOnly) return choice;
       const alike = choices.filter((other) => other.record.label === record.label && other.details === details);
       return alike.length > 1 ? { record, details: `${details} · Option ${alike.indexOf(choice) + 1}` } : choice;
     });
@@ -834,7 +865,7 @@ function DocRecordPicker({
     <dialog ref={dialog} className="doc-chat__picker" aria-labelledby="docPickerTitle" onClose={onClose}>
       <header>
         <label id="docPickerTitle" htmlFor="docPickerQuery">
-          Find a deal, lead or client
+          {leadOnly ? "Find a lead" : "Find a deal, lead or client"}
         </label>
         <button
           type="button"
@@ -2937,6 +2968,282 @@ function EditQuestion({ chatId, turn, onClose }: { chatId: string; turn: Turn; o
   );
 }
 
+const childStatus = {
+  queued: "Queued",
+  working: "Working",
+  ready: "Ready",
+  needs_answer: "Needs answer",
+  failed: "Failed",
+  cancelled: "Cancelled",
+} satisfies Record<ChildJob["state"], string>;
+
+function activeChild({ state }: ChildJob) {
+  return state === "queued" || state === "working" || state === "needs_answer";
+}
+
+type ChildAction = { kind: "answer"; question_id: string; answer: string } | { kind: "retry" } | { kind: "cancel" };
+
+function LeadJobAnswer({
+  question,
+  busy,
+  onAnswer,
+}: {
+  question: NonNullable<ChildJob["question"]>;
+  busy: boolean;
+  onAnswer(answer: string): void;
+}) {
+  const [answer, setAnswer] = useState("");
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!busy && validQuestion(answer)) onAnswer(answer.trim());
+      }}
+    >
+      <p>{question.text}</p>
+      <label>
+        Answer for Doc
+        <textarea value={answer} rows={2} onChange={(event) => setAnswer(event.currentTarget.value)} />
+      </label>
+      <button className="btn btn-primary" type="submit" disabled={busy || !validQuestion(answer)}>
+        Send answer
+      </button>
+    </form>
+  );
+}
+
+function LeadJobs({
+  chatId,
+  parent,
+  jobs,
+  onCloseAdd,
+  onJobs,
+  childKeyStorage,
+}: {
+  chatId: string;
+  parent: string | undefined;
+  jobs: ChildJob[];
+  onCloseAdd(): void;
+  onJobs(jobs: ChildJob[]): void;
+  childKeyStorage(jobId: string): TextDraft | undefined;
+}) {
+  const [selected, setSelected] = useState(initialJob);
+  const [picking, setPicking] = useState(false);
+  const [leads, setLeads] = useState<PickerRecord[]>([]);
+  const [prompt, setPrompt] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController>(null);
+  const usedKeys = useRef(new Map<string, string>());
+  const batch = useRef<{ signature: string; jobs: { idempotency_key: string; lead_id: string; prompt: string }[] }>(
+    null,
+  );
+  const opened = jobs.find(({ id }) => id === selected);
+  const retried = new Set(jobs.map((job) => job.retry_of));
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function write(work: (signal: AbortSignal) => Promise<ChildJob[]>, after?: () => void) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    setBusy(true);
+    setNotice("");
+    try {
+      const updated = await work(signal);
+      if (signal.aborted) return;
+      if (updated.some((job) => job.conversation_id !== chatId)) throw Error("Job belongs to a different conversation");
+      onJobs(updated);
+      after?.();
+    } catch (error) {
+      if (signal.aborted) return;
+      const full =
+        error instanceof DocRequestFailed &&
+        z.object({ reason: z.string() }).safeParse(error.payload).data?.reason === "child_queue_full";
+      setNotice(
+        full
+          ? "Your lead job queue is full. Try again when a slot opens."
+          : "Couldn’t confirm this lead job change. Try again.",
+      );
+    } finally {
+      request.current = null;
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
+  function queueJobs() {
+    if (!parent || !leads.length || !validQuestion(prompt)) return;
+    const signature = JSON.stringify([parent, prompt.trim(), ...leads.map(({ ref }) => ref.id)]);
+    if (batch.current?.signature !== signature) {
+      batch.current = {
+        signature,
+        jobs: leads.map(({ ref }) => ({
+          idempotency_key: crypto.randomUUID(),
+          lead_id: ref.id,
+          prompt: prompt.trim(),
+        })),
+      };
+    }
+    const body = { jobs: batch.current.jobs };
+    void write(
+      async (signal) =>
+        (await docFetch(`${conversationPath(chatId)}/turns/${parent}/child-jobs`, childBatch, { body, signal }))
+          .child_jobs,
+      () => {
+        batch.current = null;
+        setLeads([]);
+        setPrompt("");
+        onCloseAdd();
+      },
+    );
+  }
+
+  function change(job: ChildJob, { kind, ...fields }: ChildAction) {
+    void write(async (signal) => {
+      const storage = kind === "retry" ? childKeyStorage(job.id) : undefined;
+      let body: object = fields;
+      if (kind === "retry") {
+        const key = usedKeys.current.get(job.id) ?? z.guid().safeParse(storage?.read()).data ?? crypto.randomUUID();
+        usedKeys.current.set(job.id, key);
+        storage?.write(key);
+        body = { idempotency_key: key };
+      }
+      const updated = await docFetch(`${childPath(job.id)}/${kind}`, childJob, { body, signal });
+      if (kind === "retry" ? updated.retry_of !== job.id : updated.id !== job.id)
+        throw Error("Unexpected lead job receipt");
+      return [updated];
+    });
+  }
+
+  if (!parent && !jobs.length) return null;
+
+  return (
+    <aside className="doc-chat__lead-jobs" aria-label="Lead jobs">
+      <h2>Lead jobs</h2>
+      {notice && <p role="alert">{notice}</p>}
+      {parent && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            queueJobs();
+          }}
+        >
+          <p>Up to five active lead jobs across your chats. Doc works on two at a time.</p>
+          <label>
+            Instructions for each lead
+            <textarea
+              rows={2}
+              value={prompt}
+              disabled={busy}
+              onChange={(event) => setPrompt(event.currentTarget.value)}
+            />
+          </label>
+          {leads.length > 0 && (
+            <ul aria-label="Selected leads">
+              {leads.map(({ ref, label, city }) => (
+                <li key={ref.id}>
+                  <span>{[label, city].filter(Boolean).join(" · ")}</span>
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-label={`Remove ${label}`}
+                    disabled={busy}
+                    onClick={() => setLeads((rows) => rows.filter((row) => row.ref.id !== ref.id))}
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="doc-chat__job-actions">
+            <button type="button" className="btn" disabled={busy || leads.length >= 5} onClick={() => setPicking(true)}>
+              Pick a lead
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={busy || !leads.length || !validQuestion(prompt)}
+            >
+              Queue lead jobs
+            </button>
+          </div>
+        </form>
+      )}
+      {picking && (
+        <DocRecordPicker
+          leadOnly
+          picked={leads.map(({ ref }) => ref.id)}
+          onClose={() => setPicking(false)}
+          onPick={(record) => setLeads((rows) => [...rows, record])}
+        />
+      )}
+      {opened && (opened.question || opened.result) && (
+        <section className="doc-chat__job-detail" aria-label={`Job #${opened.queue_position}`}>
+          <div className="doc-chat__job-heading">
+            <h3>Job #{opened.queue_position}</h3>
+            <button className="btn" type="button" onClick={() => setSelected(undefined)}>
+              Close job
+            </button>
+          </div>
+          {opened.question && (
+            <LeadJobAnswer
+              key={opened.question.id}
+              question={opened.question}
+              busy={busy}
+              onAnswer={(answer) => {
+                if (opened.question) change(opened, { kind: "answer", question_id: opened.question.id, answer });
+              }}
+            />
+          )}
+          {opened.result && <DocReply text={opened.result.text} />}
+        </section>
+      )}
+      {jobs.length > 0 && (
+        <ol aria-label="Job queue" className="doc-chat__job-queue">
+          {jobs.map((job) => (
+            <li key={job.id}>
+              <div className="doc-chat__job-heading">
+                <strong>#{job.queue_position}</strong>
+                <span className="doc-chat__job-state" data-state={job.state}>
+                  {childStatus[job.state]}
+                </span>
+              </div>
+              <p>{job.prompt}</p>
+              <div className="doc-chat__job-actions">
+                <a className="doc-chat__action" href={`/leads?lead=${job.lead_id}`}>
+                  Open lead
+                </a>
+                {(job.question || job.result) && (
+                  <button
+                    className="btn"
+                    type="button"
+                    aria-expanded={opened === job}
+                    onClick={() => setSelected(opened === job ? undefined : job.id)}
+                  >
+                    {job.question ? "Open question" : "View result"}
+                  </button>
+                )}
+                {job.state === "failed" && !retried.has(job.id) && (
+                  <button className="btn" type="button" disabled={busy} onClick={() => change(job, { kind: "retry" })}>
+                    Retry
+                  </button>
+                )}
+                {activeChild(job) && (
+                  <button className="btn" type="button" disabled={busy} onClick={() => change(job, { kind: "cancel" })}>
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </aside>
+  );
+}
+
 function DocChat() {
   const [id, setId] = useState(initialId);
   const [recent, setRecent] = useState<Conversation[]>([]);
@@ -2954,6 +3261,9 @@ function DocChat() {
     .join(",");
   const [olderFailed, setOlderFailed] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [jobs, setJobs] = useState<ChildJob[]>([]);
+  const [addingJobsFor, setAddingJobsFor] = useState<string>();
+  const childGeneration = useRef(0);
   const [forkedFrom, setForkedFrom] = useState<z.infer<typeof forkOrigin> | null>(null);
   const [edit, setEdit] = useState<Turn | null>(null);
   const [opinionSource, setOpinionSource] = useState<Turn | null>(null);
@@ -3034,6 +3344,10 @@ function DocChat() {
   const revised = latest && forkedFrom?.revised_turn_id === latest.id ? forkedFrom : null;
   // The fork's revised turn is its first owned turn. Earlier positions come from ancestor chats.
   const firstOwnPosition = forkedFrom ? turns.find((turn) => turn.id === forkedFrom.revised_turn_id)?.position : 1;
+  const childParent = turns
+    .filter((turn) => firstOwnPosition !== undefined && turn.position >= firstOwnPosition && turn.state !== "waiting")
+    .at(-1)?.id;
+  const pendingChildren = jobs.some(activeChild);
   const getWaitingReason = useEffectEvent(() => activeTurn?.waiting_reason);
   const [macStatus, setMacStatus] = useState<DocLink | null>();
   const modelPicker = macStatus?.picker;
@@ -3091,6 +3405,8 @@ function DocChat() {
   const showUnavailable = useCallback(() => {
     clearFiledDocuments();
     setTurns([]);
+    setJobs([]);
+    setAddingJobsFor(undefined);
     setReady(false);
     setStatus(legacyLink ? "older" : "unavailable");
   }, [clearFiledDocuments]);
@@ -3128,8 +3444,17 @@ function DocChat() {
         if (retired.current) return;
         setRecent(conversations);
         setNextBefore(next_before);
+        if (!chatId && initialJob) {
+          const job = await docFetch(childPath(initialJob), childJob).catch((error: unknown) => {
+            if (error instanceof DocRequestFailed && error.status === 404) throw new ConversationUnavailable();
+            throw error;
+          });
+          if (job.id !== initialJob) throw new ConversationUnavailable();
+          chatId = job.conversation_id;
+        }
         const detail = chatId ? await docFetch(conversationPath(chatId), conversationDetail) : null;
         if (retired.current) return;
+        if (initialJob && !detail?.child_jobs.some((job) => job.id === initialJob)) throw new ConversationUnavailable();
         const { privateSession, privateTextDraft } = await sessionModule();
         const session = await privateSession()?.verify({ fresh: false });
         if (retired.current || !session) return;
@@ -3139,7 +3464,9 @@ function DocChat() {
         const storage = (field: DraftField, id: string | null) =>
           field === "doc-question" ? docQuestionDraft(actor, id) : privateTextDraft(window, actor, field, id);
         privateDraft.current = storage;
+        setId(chatId);
         setTurns(detail?.turns ?? []);
+        setJobs(detail?.child_jobs ?? []);
         setForkedFrom(detail?.forked_from ?? null);
         setTitle(detail?.conversation.title ?? "");
         const draft = storage("doc-question", chatId ?? composerId);
@@ -3178,6 +3505,8 @@ function DocChat() {
       setSharing(false);
       setNextBefore(null);
       setTurns([]);
+      setJobs([]);
+      setAddingJobsFor(undefined);
       setForkedFrom(null);
       setEdit(null);
       setOpinionSource(null);
@@ -3245,20 +3574,24 @@ function DocChat() {
   }, [turns]);
 
   useEffect(() => {
-    if (!id || !pendingTurnId || busy || retired.current) return;
+    if (!id || (!pendingTurnId && !pendingChildren) || retired.current || (busy && !pendingChildren)) return;
     let waitingReason = getWaitingReason();
     const stop = refreshWhileVisible(
       async (signal) => {
         const generation = saveGeneration.current;
+        const childRead = childGeneration.current;
         try {
-          const { turns: saved } = await docFetch(conversationPath(id), conversationDetail, {
+          const { turns: saved, child_jobs: children } = await docFetch(conversationPath(id), conversationDetail, {
             signal,
             boundRead: true,
           });
-          if (signal.aborted || retired.current || active.current || generation !== saveGeneration.current) return;
+          if (signal.aborted || retired.current) return;
+          if (childRead === childGeneration.current) setJobs(children);
+          if (active.current || generation !== saveGeneration.current) return;
           waitingReason = currentTurn(saved)?.waiting_reason;
           setTurns(saved);
-          if (!saved.some(isPendingTurn)) return "stop";
+          if (childRead === childGeneration.current && !saved.some(isPendingTurn) && !children.some(activeChild))
+            return "stop";
         } catch (error) {
           if (!(error instanceof ConversationUnavailable) || signal.aborted || retired.current) return;
           showUnavailable();
@@ -3268,7 +3601,7 @@ function DocChat() {
       {
         immediate: false,
         delay(visibleMs) {
-          if (visibleMs < 60_000) return 5_000;
+          if (pendingChildren || visibleMs < 60_000) return 5_000;
           return waitingReason === docLinkMessages.mac_off ||
             ([null, "claude", "codex"] as const).some(
               (backend) => waitingReason === docLinkMessage("plan_limited", backend),
@@ -3283,7 +3616,7 @@ function DocChat() {
       window.removeEventListener("doctorcre-session-invalidated", stop);
       stop();
     };
-  }, [id, pendingTurnId, busy, showUnavailable]);
+  }, [id, pendingTurnId, pendingChildren, busy, showUnavailable]);
 
   useEffect(() => {
     if (!ready || !otherWorkingChats) return;
@@ -3468,7 +3801,7 @@ function DocChat() {
     questionBox.current?.focus();
   }
 
-  function send(ask: Ask) {
+  function send(ask: Ask, focusComposer = false) {
     if (upload.current) return;
     void run("sendFailed", async () => {
       setPendingAsk(ask);
@@ -3536,6 +3869,7 @@ function DocChat() {
       }
       if (latest?.idempotency_key !== ask.idempotency_key) {
         privateDraft.current?.("doc-question", id ?? composerId).write("");
+        restoreCaret.current = focusComposer;
         setQuestion("");
         setPickedRecords([]);
         setRejectedComparison(undefined);
@@ -3630,12 +3964,42 @@ function DocChat() {
     </a>
   );
 
+  function sendQuestion(focusComposer = false) {
+    if (!canSend) return;
+    const context: Ask["context"] =
+      emailRevision?.context ??
+      (filingRecord && documents.length
+        ? { ...filingRecord, documents }
+        : pickedRecords.length === 2
+          ? { kind: "comparison", records: [pickedRecords[0].ref, pickedRecords[1].ref] }
+          : (firstPick?.ref ?? (!id ? initialContext : undefined)));
+    send(
+      {
+        question,
+        idempotency_key: crypto.randomUUID(),
+        ...(id && { conversation_id: id }),
+        ...(context && { context }),
+      },
+      focusComposer,
+    );
+  }
+
   function renderOwnedChat() {
     return (
       <>
         <section aria-label="Conversation">
           {ready && id && (
             <div className="doc-chat__actions">
+              {childParent && (
+                <button
+                  className="btn"
+                  type="button"
+                  aria-expanded={!!addingJobsFor}
+                  onClick={() => setAddingJobsFor(addingJobsFor ? undefined : childParent)}
+                >
+                  {addingJobsFor ? "Close lead job form" : "Add lead jobs"}
+                </button>
+              )}
               <button className="btn" type="button" aria-haspopup="dialog" onClick={() => setSharing(true)}>
                 Share read-only copy
               </button>
@@ -3828,6 +4192,25 @@ function DocChat() {
             )}
           </div>
         </section>
+        {ready && id && (
+          <LeadJobs
+            key={id}
+            chatId={id}
+            parent={addingJobsFor}
+            jobs={jobs}
+            onCloseAdd={() => setAddingJobsFor(undefined)}
+            childKeyStorage={(jobId) => privateDraft.current?.("doc-child-retry", jobId)}
+            onJobs={(updated) => {
+              if (retired.current) return;
+              childGeneration.current += 1;
+              setJobs((rows) =>
+                [...new Map([...rows, ...updated].map((job) => [job.id, job])).values()].sort(
+                  (left, right) => left.queue_position - right.queue_position,
+                ),
+              );
+            }}
+          />
+        )}
         <div className="doc-chat__dock">
           <form
             className="doc-chat__composer"
@@ -3853,20 +4236,7 @@ function DocChat() {
             }}
             onSubmit={(event) => {
               event.preventDefault();
-              if (!canSend) return;
-              const context: Ask["context"] =
-                emailRevision?.context ??
-                (filingRecord && documents.length
-                  ? { ...filingRecord, documents }
-                  : pickedRecords.length === 2
-                    ? { kind: "comparison", records: [pickedRecords[0].ref, pickedRecords[1].ref] }
-                    : (firstPick?.ref ?? (!id ? initialContext : undefined)));
-              send({
-                question,
-                idempotency_key: crypto.randomUUID(),
-                ...(id && { conversation_id: id }),
-                ...(context && { context }),
-              });
+              sendQuestion();
             }}
           >
             {ready && !id && initialTourAsk && (
@@ -4004,6 +4374,18 @@ function DocChat() {
                   privateDraft.current?.("doc-question", id ?? composerId).write(latestQuestion.question);
                   restoreCaret.current = true;
                   setQuestion(latestQuestion.question);
+                }
+                if (
+                  event.key === "Enter" &&
+                  event.metaKey &&
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  !event.ctrlKey &&
+                  !isTextEntry(event.nativeEvent)
+                ) {
+                  event.preventDefault();
+                  if (!event.repeat) sendQuestion(true);
+                  return;
                 }
                 submitOnEnter(event.nativeEvent, () => event.currentTarget.form?.requestSubmit());
               }}

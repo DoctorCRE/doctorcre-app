@@ -1253,7 +1253,7 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
   if (pathname.startsWith('/api/engine/')) {
     const tourPlanner = /^\/api\/engine\/deals\/[^/]+\/tours(?:\/|$)/.test(pathname) || pathname === '/api/engine/properties/search';
     if (tourPlanner && !await switchedOn(env, DEAL_TOURS)) return json({ error: 'not_found' }, 404);
-    if (/^\/api\/engine\/doc\/(turns|conversations|shares)(?:\/|$)/.test(pathname) && !engineSignIn(env))
+    if (/^\/api\/engine\/doc\/(turns|conversations|shares|child-jobs)(?:\/|$)/.test(pathname) && !engineSignIn(env))
       return json({ error: 'not_found' }, 404);
     const fileUpload = /^\/api\/engine\/files\/[a-f0-9]{64}$/.test(pathname);
     const documentRecord = /^\/api\/engine\/(deals|leads)\/[^/]+\/documents$/.exec(pathname)?.[1];

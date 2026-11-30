@@ -321,3 +321,7 @@ dialog::backdrop { background: var(--scrim); }
 
 .skip:not(:focus) { clip-path: inset(50%); }
 .skip:focus { min-width: var(--touch); min-height: var(--touch); align-content: center; }
+
+.lead-doc-results { display: grid; gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
+.lead-doc-results p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lead-doc-results a { display: inline-flex; align-items: center; min-block-size: 44px; }

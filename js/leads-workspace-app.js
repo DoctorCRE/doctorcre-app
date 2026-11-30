@@ -507,6 +507,16 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     const label = state.historyRequest?.kind === kind ? "Loading…" : kind === "correspondence" ? "Load older correspondence" : "Load older stage changes";
     return `${counts}${unavailable}<button type="button" id="load-${kind}" data-load-history="${kind}"${state.historyRequest ? " disabled" : ""}>${label}</button>`;
   }
+  function docResults(results) {
+    if (!Array.isArray(results)) return "";
+    const entries = results.filter(entry => entry && typeof entry.text === "string" &&
+      typeof entry.job_id === "string" && /^[0-9a-f-]{36}$/i.test(entry.job_id) &&
+      entry.href === `/api/engine/doc/child-jobs/${entry.job_id}`);
+    if (!entries.length) return "";
+    return `<section class="detail-panel" aria-label="Doc results"><h3>Doc results</h3><ul class="lead-doc-results">${entries.map(({ job_id, text }) =>
+      `<li><p>${esc(text)}</p><a href="/doc-chats?job=${job_id}">Open in Doc chat</a></li>`).join("")}</ul></section>`;
+  }
+
   function paintDetail(detail, intent = null) {
     const active = doc.activeElement;
     const focusedEntry = active?.matches("summary") ? active.closest("#detailBody details")?.dataset.entryKey : null;
@@ -545,6 +555,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       ${plan || leaseDate ? `<section class="detail-panel"><h3>Plans</h3>${plan ? `<p>${linkRecordNames(plan, detail.record_links)}</p>` : ""}${planDetails.length ? `<details class="plan-details" data-entry-key="plans"><summary>More about these plans</summary><div class="original-entry">${linkRecordNames(planDetails.join("\n\n"), detail.record_links)}</div></details>` : ""}${leaseDate ? `<dl class="plan-window"><dt>Estimated lease date</dt><dd><time datetime="${esc(leaseDate)}">${esc(shortDate(leaseDate, true))}</time></dd></dl>` : ""}</section>` : ""}
       </div>
       ${source ? `<section class="detail-panel"><h3>Source email</h3><time>${stamp(source.occurred_at)}</time>${sourceExcerpt ? `<p>${esc(sourceExcerpt)}</p>` : ""}${source.detail?.trim() ? `<details data-entry-key="source-email"><summary>Details</summary><div class="original-entry">${esc(source.detail)}</div></details>` : ""}</section>` : ""}
+      ${docResults(detail.doc_results)}
       ${timingMarkup(detail.opportunity_timing, true, !!leaseDate)}
       <div id="leadGuidance"></div>
       <div id="leadResearch"></div>

@@ -1169,3 +1169,31 @@ test('a lead the app cannot read is counted on the board and named in the consol
   assert.match(errors.mock.calls[0].arguments[0],/market, score/);
  }finally{s.close()}
 });
+
+test('Doc results and exact job links appear only in their own lead drawer', async (t) => {
+ const board = workspace();
+ board.leads[1].name = board.leads[0].name;
+ const [first, second, neighbor] = board.leads;
+ neighbor.name = first.name;
+ const saved = [
+  { job_id: id(61), text: 'One example result <with tags>', href: `/api/engine/doc/child-jobs/${id(61)}` },
+  { job_id: id(62), text: 'Another example result', href: `/api/engine/doc/child-jobs/${id(62)}` },
+ ];
+ const byLead = new Map([[first.id, saved.slice(0, 1)], [second.id, saved.slice(1)]]);
+ const s = await setup({
+  getWorkspace: async () => structuredClone(board),
+  getLeadDetail: async ({ id }) => ({ detail: { ...detail(board.leads.find(lead => lead.id === id)), doc_results: byLead.get(id) ?? [] } }),
+ });
+ t.after(s.close);
+ for (const [index, lead] of [first, second].entries()) {
+  await s.app.readDetail(lead.id);
+  const results = s.d.querySelector('[aria-label="Doc results"]');
+  assert.ok(results);
+  assert.match(results.textContent, new RegExp(saved[index].text));
+  assert.equal(results.querySelector('a').getAttribute('href'), `/doc-chats?job=${saved[index].job_id}`);
+  assert.equal(results.querySelectorAll('a').length, 1);
+  s.d.getElementById('closeDetail').click();
+ }
+ await s.app.readDetail(neighbor.id);
+ assert.equal(s.d.querySelector('[aria-label="Doc results"]'), null);
+});
