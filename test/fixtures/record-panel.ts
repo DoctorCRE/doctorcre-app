@@ -153,6 +153,9 @@ const fixture = {
   discard() {
     keep = false;
   },
+  unmanageHost() {
+    history.replaceState({ host: true }, "");
+  },
   refuseSave() {
     saving = false;
     const outcome = document.querySelector("#save-outcome");

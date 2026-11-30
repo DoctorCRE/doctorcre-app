@@ -284,9 +284,16 @@ export function mountRecordPanel(options: Options) {
 
   function restoreFocus(returnKey: string | null) {
     const { control, row, heading } = options.focusTargets(returnKey);
-    [control, row, heading]
-      .find((element) => element?.isConnected && element.getClientRects().length)
-      ?.focus({ preventScroll: true });
+    for (const element of [control, row, heading]) {
+      if (
+        !element?.isConnected ||
+        !element.getClientRects().length ||
+        element.matches(":disabled, [inert] *, [aria-disabled='true']")
+      )
+        continue;
+      element.focus({ preventScroll: true });
+      if (document.activeElement === element) return;
+    }
   }
 
   function show(next: Entry, restore: Origin | null = null) {
@@ -410,7 +417,7 @@ export function mountRecordPanel(options: Options) {
       if (revision !== popVersion || entry !== from || leaving) return;
       const offset = target ? entry.index - target.index : 0;
       if (offset) go(entry, "restore", offset);
-      else store(entry, "replaceState");
+      else store(entry, "pushState");
       return;
     }
     if (revision !== popVersion || entry !== from || leaving) return;
@@ -422,9 +429,15 @@ export function mountRecordPanel(options: Options) {
       show(target, restore);
       return;
     }
-    const next = fresh(partner, incoming ? pathOf(fallback(path)) : path);
+    const previous = entry.previous;
+    const restoreHost = !incoming && restore && previous?.path === path;
+    // Keep the known host in this history scope so Forward can reopen the record.
+    const next = restoreHost
+      ? { ...entry, ...previous, previous: null, origin: null, beside: null }
+      : fresh(partner, incoming ? pathOf(fallback(path)) : path);
+    if (restoreHost) rememberClose(path);
     store(next, "replaceState");
-    show(next);
+    show(next, restoreHost ? restore : null);
   }
 
   function openBeside(exact: PanelSelection, returnKey: string | null) {

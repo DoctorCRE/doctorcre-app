@@ -138,6 +138,31 @@ for (const width of [390, 1440]) {
     await expect(page.locator("#host-title")).toBeFocused();
   });
 
+  for (const attribute of ["disabled", "aria-disabled", "hidden"]) {
+    test(`${width}px returns focus to the row when the opener has ${attribute}`, async (t) => {
+      const page = await open(t, width);
+      await click(page, "deal");
+      await expect(title(page)).toHaveText("Example deal");
+      await page.locator("#deal").evaluate((control, attribute) => control.setAttribute(attribute, "true"), attribute);
+      await close(page);
+      await expect(page.locator("#deal-row")).toBeFocused();
+    });
+  }
+
+  test(`${width}px returns focus to the row when the opener becomes a non-focusable element`, async (t) => {
+    const page = await open(t, width);
+    await click(page, "deal");
+    await expect(title(page)).toHaveText("Example deal");
+    await page.locator("#deal").evaluate((control) => {
+      const replacement = document.createElement("span");
+      replacement.id = control.id;
+      replacement.textContent = control.textContent;
+      control.replaceWith(replacement);
+    });
+    await close(page);
+    await expect(page.locator("#deal-row")).toBeFocused();
+  });
+
   test(`${width}px uses exact readers, native precedence, and refusal or retry without stale content`, async (t) => {
     const page = await open(t, width, leads);
     await click(page, "lead");
@@ -196,6 +221,31 @@ for (const width of [390, 1440]) {
     await expect(page).toHaveURL(origin + board);
     await expect(page.locator("#draft")).toBeFocused();
     await expect(page.locator("#draft")).toHaveValue("Keep this host edit");
+  });
+
+  test(`${width}px preserves an unmanaged host entry after cancelling dirty Back`, async (t) => {
+    const page = await open(t, width);
+    await fixture(page, "unmanageHost");
+    await click(page, "deal");
+    const beside = page.url();
+    const recordDraft = page.getByRole("textbox", { name: "Record draft" });
+    await recordDraft.fill("Keep this edit");
+
+    await page.goBack();
+    await expect(page).toHaveURL(beside);
+    await expect(recordDraft).toBeFocused();
+    await expect(recordDraft).toHaveValue("Keep this edit");
+    await fixture(page, "discard");
+    await page.goBack();
+    await expect(page).toHaveURL(origin + board);
+    await expect(page.locator("#deal")).toBeFocused();
+    await page.goForward();
+    await expect(page).toHaveURL(beside);
+    await expect(title(page)).toHaveText("Example deal");
+    await expect(recordDraft).toHaveValue("");
+    await page.goBack();
+    await expect(page).toHaveURL(origin + board);
+    await expect(page.locator("#deal")).toBeFocused();
   });
 
   test(`${width}px reopens only eligible closes and rereads each host under current access`, async (t) => {
