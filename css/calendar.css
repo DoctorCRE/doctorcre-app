@@ -277,3 +277,34 @@
 #calStepMatches button { display: grid; text-align: start; }
 #calStepMatches small { color: var(--fg-muted); }
 .cal-step-cancel { padding: 0 var(--space-4) var(--space-4); }
+
+/* --------------------------------------------------------------------- list */
+#calGrid[hidden], .cal-icon[hidden], .cal-notices[hidden] { display: none; }
+.cal-list-layout:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--space-3); }
+.cal-list-layout:has(> dialog[open]:not(:modal)) { grid-template-columns: minmax(0, 1fr) auto; }
+#calListPane { min-width: 0; }
+.cal-list-filters, .cal-list-footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.cal-list-filters { margin-block-end: var(--space-2); }
+.cal-list-filters .cal-segments { border: var(--hairline-width) solid var(--hairline); border-radius: var(--radius-2); }
+.cal-list-filters .cal-segments button { width: auto; padding-inline: var(--space-3); }
+.cal-list { max-block-size: min(65dvh, calc(100dvh - 13rem)); overflow: auto; overscroll-behavior: contain; }
+.cal-list h3 { margin: var(--space-3) 0 var(--space-1); font-size: var(--font-size-2); }
+.cal-list section:first-child h3 { margin-block-start: var(--space-1); }
+.cal-list ul { margin: 0; padding: 0; list-style: none; }
+.cal-list li { border-block-end: var(--hairline-width) solid var(--hairline); }
+.cal-list-row { box-sizing: border-box; display: grid; gap: var(--space-1); inline-size: 100%; min-block-size: var(--touch); padding: var(--space-2) var(--space-3); border: 0; background: var(--surface-1); color: var(--fg); text-align: start; text-decoration: none; font: inherit; overflow-wrap: anywhere; }
+.cal-list-row span { color: var(--fg-muted); font-size: var(--font-size-1); }
+:is(button, a).cal-list-row { cursor: pointer; }
+:is(button, a).cal-list-row:hover { background: var(--surface-2); }
+.cal-list-row:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
+.cal-list-footer { margin-block-start: var(--space-2); }
+#calListStatus { margin: 0; color: var(--fg-muted); }
+#calListStatus:empty { display: none; }
+#calListMore[hidden], #calReopenRecord[hidden] { display: none; }
+#calListMore[aria-disabled="true"] { opacity: 0.6; }
+#calListRecord { min-width: 0; background: var(--surface-1); color: var(--fg); border: var(--hairline-width) solid var(--hairline); }
+#calListRecord:not(:modal) { inline-size: clamp(18rem, 28vw, 26rem); max-block-size: 70dvh; }
+#calListRecord > header { border-block-end: var(--hairline-width) solid var(--hairline); }
+#calListRecord h1 { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+#calListRecord .shared-record-panel-body { display: grid; gap: var(--space-3); overflow-wrap: anywhere; }
+#calListRecord .shared-record-panel-body > * { margin: 0; }

@@ -3,7 +3,8 @@ import { createLiveClient } from "./live-client.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountNotificationBadge, mountPrefs } from "./shell.js";
 import { formatCalendarDate } from "./visual-system.js";
-import { mountAutoRefresh, updatedLabel } from "./auto-refresh.mjs";
+import { fetchRead, mountAutoRefresh, updatedLabel } from "./auto-refresh.mjs";
+import { privateSession } from "./private-session.js";
 import { buildFindArguments, queryIsSendable, validSearchRecords } from "./search-model.js";
 import {
   addDays, approach, calendarHref, calendarLayout, calendarPhase, centralMinutes, entriesByDay, entryWhen, isCalendarDay, localToday, motionDirection,
@@ -45,6 +46,8 @@ const view = {
 };
 
 let client = null;
+let calendarList = null;
+let mountingList = null;
 
 /** The OS setting or the in-app toggle; either one stops programmatic motion. */
 function motionReduced() {
@@ -204,7 +207,6 @@ function paintGrid(layout) {
   if (period) period.textContent = layout.title;
   $("calPrev")?.setAttribute("aria-label", `Previous ${state.view}`);
   $("calNext")?.setAttribute("aria-label", `Next ${state.view}`);
-  document.querySelectorAll("#calViewSwitch [data-view]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === state.view)));
 }
 
 function paintSelection() {
@@ -364,7 +366,53 @@ function focusAddress(node) {
   return scope && keys.length ? `#${scope.id} ${node.localName}${keys.join("")}` : null;
 }
 
+function showList() {
+  if (calendarList || mountingList) return mountingList;
+  const status = $("calListStatus");
+  status.textContent = "Reading Calendar List…";
+  mountingList = (async () => {
+    const session = privateSession();
+    const [identity, { mountCalendarList }] = await Promise.all([
+      session?.verify(), import("./ui-calendar-side-panel.generated.js"),
+    ]);
+    if (view.state.view !== "list") return;
+    if (!identity || session.revoked) throw new Error("Calendar List unavailable");
+    calendarList = mountCalendarList({
+      partner: identity.actor.slug,
+      formatDay: formatCalendarDate,
+      request: fetchRead,
+      updated: asOf => {
+        view.today = asOf;
+        $("calAsOf").textContent = updatedLabel(new Date().toISOString());
+      },
+    });
+  })().catch(() => {
+    if (view.state.view === "list") status.textContent = "Calendar List could not load. Refresh to try again.";
+  }).finally(() => { mountingList = null; });
+  return mountingList;
+}
+
 function render() {
+  const list = view.state.view === "list";
+  $("calListLayout").hidden = !list;
+  for (const id of ["calPrev", "calNext", "calGrid", "calState", "calNotices"]) $(id).hidden = list;
+  document.querySelectorAll("#calViewSwitch [data-view]").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.view === view.state.view));
+  });
+  if (list) {
+    $("calGrid").dataset.view = "list";
+    $("calPeriod").textContent = "Calendar List";
+    $("calCount").textContent = "";
+    $("calUndated").hidden = $("calComing").hidden = true;
+    paintSheet();
+    if (!calendarList) $("calAsOf").textContent = "";
+    void showList();
+    return;
+  }
+  if (calendarList) {
+    calendarList.dispose();
+    calendarList = null;
+  }
   const focused = focusAddress(document.activeElement);
   const phase = calendarPhase(view.result);
   const layout = calendarLayout(view.state);
@@ -421,7 +469,7 @@ function stepDateCommand(kind, id, version, dueOn, priorDay) {
     path: `${STEP_PATH}/${encodeURIComponent(id)}/changes`,
     id,
     priorDay,
-    fields: { due_on: dueOn, seen_change_id: version, strict_version: true },
+    fields: { due_on: dueOn, seen_change_id: version, strict_version: true, ...(kind === "undo" ? { undo_move: true } : {}) },
   };
 }
 
@@ -675,12 +723,20 @@ function go(target, { push = true } = {}) {
   }
   const moved = !before || before.view !== next.view || before.anchor !== next.anchor;
   if (moved) {
-    void loadMeetings();
-    render();
+    showView();
   }
   else paintSelection();
   const periodText = $("calPeriod")?.textContent || "";
   if (moved) announce(`${periodText}. ${next.view[0].toUpperCase()}${next.view.slice(1)} view.`);
+}
+
+function showView() {
+  if (view.state.view === "list") render();
+  else if (client && view.result.status === "loading") void load();
+  else {
+    void loadMeetings();
+    render();
+  }
 }
 
 const inPeriod = day => settleOpenDay({ ...view.state, day }).day === day;
@@ -781,6 +837,7 @@ function wire() {
   });
   PHONE_SHEET.addEventListener("change", paintSheet);
   new ResizeObserver(() => {
+    if (view.state.view === "list") return;
     const timeline = $("calGrid").querySelector(".cal-timeline");
     if (timeline) { fitBlockNames(timeline); return; }
     const lines = measureMonthLines();
@@ -814,8 +871,7 @@ function wire() {
   window.addEventListener("popstate", () => {
     view.state = parseCalendarState(location.search, view.today);
     view.opener = null;
-    void loadMeetings();
-    render();
+    showView();
   });
 }
 
@@ -834,6 +890,11 @@ async function loadMeetings() {
 }
 
 async function load() {
+  if (view.state.view === "list") {
+    if (calendarList) return calendarList.refresh();
+    await showList();
+    return Boolean(calendarList);
+  }
   const sequence = ++view.sequence;
   const showingResults = ["ready", "partial"].includes(view.result.status);
   // Every load reads the shown period's meetings alongside the dates, so the page paints once.
@@ -881,12 +942,15 @@ async function boot() {
   mountPrefs();
 
   view.state = parseCalendarState(location.search, view.today);
-  history.replaceState({ calendar: true }, "", calendarHref(view.state));
+  if (view.state.view !== "list") history.replaceState({ calendar: true }, "", calendarHref(view.state));
   wire();
   render();
   client = resolved.mode === "live" ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
   mountNotificationBadge(client);
-  mountAutoRefresh({ document, window: globalThis.window, refresh: load });
+  mountAutoRefresh({
+    document, window: globalThis.window, refresh: load,
+    shouldRefresh: () => view.state.view !== "list" || view.today !== localToday(),
+  });
   await load();
 }
 

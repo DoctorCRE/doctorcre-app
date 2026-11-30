@@ -22,6 +22,7 @@ export const UI_ENTRIES = {
   'ui-doc-link-settings': 'doc-link-settings',
   'ui-sign-ins': 'sign-ins',
   'ui-updates-side-panel': 'updates-side-panel',
+  'ui-calendar-side-panel': 'calendar-side-panel',
   'ui-action-session-return': 'action-session-return',
   'ui-watches': 'watches/control',
   'ui-relationship-kind-filter': 'relationship-kind-filter',

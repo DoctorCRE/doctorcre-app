@@ -128,7 +128,8 @@ function dayStrip(anchor) {
 /** The view the address names; anything unrecognised falls back, never errors. */
 export function parseCalendarState(search, today) {
   const params = new URLSearchParams(search || "");
-  const view = CALENDAR_VIEWS.includes(params.get("view")) ? params.get("view") : "month";
+  const requested = params.get("view");
+  const view = requested === "list" || CALENDAR_VIEWS.includes(requested) ? requested : "month";
   const day = params.get("day") === UNDATED ? UNDATED : toDay(params.get("day"));
   const anchor = toDay(params.get("d")) || toDay(day) || today;
   return settleOpenDay({ view, anchor, day });
@@ -145,6 +146,7 @@ export function calendarLayout({ view, anchor }) {
 
 /** A move that leaves the open day outside the shown period closes it, so the sheet never shows a day the grid does not. */
 export function settleOpenDay(state) {
+  if (state.view === "list") return { ...state, day: null };
   const shown = calendarLayout(state).days.some(cell => cell.inMonth && cell.day === state.day);
   return state.day && state.day !== UNDATED && !shown ? { ...state, day: null } : state;
 }

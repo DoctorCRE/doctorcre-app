@@ -203,11 +203,17 @@ test("Calendar moves and adds exact open steps", async (t) => {
         const changed = "2026-10-23";
         const movingChip = (day: string) => chip(day, moving.what);
         const undo = () => page.getByRole("button", { name: "Undo", exact: true }).click();
-        const assertChange = (index: number, day: string, version: number) => {
+        const assertChange = (index: number, day: string, version: number, undo = false) => {
           assert.equal(writes.length, index + 1);
           assert.deepEqual(
             { ...writes[index]?.body, idempotency_key: undefined },
-            { due_on: day, seen_change_id: version, strict_version: true, idempotency_key: undefined },
+            {
+              due_on: day,
+              seen_change_id: version,
+              strict_version: true,
+              idempotency_key: undefined,
+              ...(undo ? { undo_move: true } : {}),
+            },
           );
         };
         async function editDate(from: string, to: string, what = moving.what) {
@@ -262,7 +268,7 @@ test("Calendar moves and adds exact open steps", async (t) => {
         await undo();
         await expect(movingChip(today)).toHaveCount(1);
         await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
-        assertChange(1, today, 11);
+        assertChange(1, today, 11, true);
         await closeDay();
 
         await page.getByRole("button", { name: "Week", exact: true }).click();
@@ -277,7 +283,7 @@ test("Calendar moves and adds exact open steps", async (t) => {
         await expect(page.getByText(/step changed.*Oct 23/i)).toBeVisible();
         await expect(movingChip(changed)).toHaveCount(1);
         await expect(movingChip(today)).toHaveCount(0);
-        assertChange(3, today, 13);
+        assertChange(3, today, 13, true);
         await closeDay();
 
         await page.getByRole("button", { name: "Month", exact: true }).click();
