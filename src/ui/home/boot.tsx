@@ -45,15 +45,19 @@ export async function bootInbox(host: HTMLElement) {
     let rpc: Rpc = fixtureInboxRpc();
     let privateDraft: PrivateReplyDraft | undefined;
     let docLinkRequest: DocLinkRequest | undefined;
-    if (resolveDealroomBoot(location).mode === "live") {
+    const boot = resolveDealroomBoot(location);
+    let actor: "joe" | "dell" | null = null;
+    if (boot.mode === "fixture") actor = boot.options?.selfActor === "dell" ? "dell" : "joe";
+    if (boot.mode === "live") {
       const [{ privateSession }, { createMcpRequests }] = await Promise.all([
         sibling("./private-session.js"),
         sibling("./mcp-requests.mjs"),
       ]);
       const session = privateSession();
       const verified = await session.verify();
-      const actor = typeof verified?.actor?.slug === "string" ? verified.actor.slug : "";
-      privateDraft = (id) => deviceTextDraft(session.revoked ? "" : actor, "home-reply", id);
+      const slug: unknown = verified?.actor?.slug;
+      actor = slug === "joe" || slug === "dell" ? slug : null;
+      privateDraft = (id) => deviceTextDraft(session.revoked || typeof slug !== "string" ? "" : slug, "home-reply", id);
       if (session.engineSignIn) docLinkRequest = session.fetch;
       const request = createMcpRequests();
       rpc = async (name, args, signal) => {
@@ -77,7 +81,7 @@ export async function bootInbox(host: HTMLElement) {
       };
     }
     if (location.pathname === "/") await sibling("./app-shell.js");
-    mountInbox(host, createInboxClient(rpc), docLinkRequest, privateDraft);
+    mountInbox(host, createInboxClient(rpc), docLinkRequest, privateDraft, actor);
   } catch {
     host.replaceChildren();
     const notice = document.createElement("p");

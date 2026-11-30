@@ -3,9 +3,11 @@ import { createLiveClient } from "./live-client.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountNotificationBadge, mountPrefs } from "./shell.js";
 import { formatCalendarDate } from "./visual-system.js";
-import { mountAutoRefresh, updatedLabel } from "./auto-refresh.mjs";
+import { fetchRead, mountAutoRefresh, updatedLabel } from "./auto-refresh.mjs";
+import { privateSession } from "./private-session.js";
+import { buildFindArguments, queryIsSendable, validSearchRecords } from "./search-model.js";
 import {
-  addDays, approach, calendarHref, calendarLayout, calendarPhase, centralMinutes, entriesByDay, entryWhen, localToday, motionDirection,
+  addDays, approach, calendarHref, calendarLayout, calendarPhase, centralMinutes, entriesByDay, entryWhen, isCalendarDay, localToday, motionDirection,
   ownerNames, parseCalendarState, readCalendar, readMeetings, recordsFor, settleOpenDay, shortDay, stepAnchor, timelineBlocks, UNDATED, visibleRange,
 } from "./calendar-model.js";
 
@@ -23,6 +25,7 @@ const view = {
   today: localToday(),
   /** `state.day` is the open day and the only thing that opens the sheet. */
   state: null,
+  listSearch: "",
   painted: null,
   focusEntry: null,
   /** The day holding the grid's tab stop while no day is open. */
@@ -39,9 +42,13 @@ const view = {
   late: [],
   sequence: 0,
   refreshFailed: false,
+  stepNotice: null,
+  stepSaving: false,
 };
 
 let client = null;
+let calendarList = null;
+let mountingList = null;
 
 /** The OS setting or the in-app toggle; either one stops programmatic motion. */
 function motionReduced() {
@@ -62,7 +69,8 @@ const KINDS = [
 ];
 const typeLabel = entry => KINDS.find(kind => kind.type === entry.type).label;
 const entryTime = entry => entry.type === "meeting" ? entryWhen(entry, view.today) : "";
-const entryText = entry => [entryTime(entry), entry.label].filter(Boolean).join(" ");
+const entryLabel = entry => entry.status === "proposed" ? `Proposed · ${entry.label}` : entry.label;
+const entryText = entry => [entryTime(entry), entryLabel(entry)].filter(Boolean).join(" ");
 
 /** "Deal Example lease", the template's for-line as plain text. */
 function forText(entry) {
@@ -82,7 +90,8 @@ function chipHtml(entry, { withDeal, overflow, place, day = entry.day }) {
   const near = approach(entry, view.today);
   const byline = [forText(entry), ownerNames(entry)].filter(Boolean).join(" · ");
   const text = [typeLabel(entry), entryText(entry), byline, near.label].filter(Boolean).join(" · ");
-  return `<li${overflow ? ' data-overflow="true"' : ""}${place ? ` data-place="${place}"` : ""}><button class="cal-chip" type="button" data-entry="${escapeHtml(entry.key)}" data-day="${escapeHtml(day)}" data-kind="${entry.type}" data-band="${near.band}" aria-label="${escapeHtml(text)}" title="${escapeHtml(entryText(entry))}">`
+  const draggable = entry.step && view.state.view !== "day" ? ' draggable="true"' : "";
+  return `<li${overflow ? ' data-overflow="true"' : ""}${place ? ` data-place="${place}"` : ""}><button class="cal-chip" type="button"${draggable} data-entry="${escapeHtml(entry.key)}" data-day="${escapeHtml(day)}" data-kind="${entry.type}" data-band="${near.band}" aria-label="${escapeHtml(text)}" title="${escapeHtml(entryText(entry))}">`
     + `<span class="cal-mark" data-kind="${entry.type}" aria-hidden="true"></span>`
     + `<span class="cal-chip-label">${escapeHtml(entryText(entry))}</span>`
     + (withDeal && byline ? `<span class="cal-chip-deal">${escapeHtml(byline)}</span>` : "")
@@ -100,10 +109,11 @@ const HOURS = Array.from({ length: 24 }, (_, hour) => `<li data-hour="${hour}"><
 /** Day view: untimed items in a band over an hour-by-hour timeline, meetings placed by start and length. */
 function timelineHtml(day, rows) {
   const timed = timelineBlocks(rows);
+  const slot = Math.min(30, ...timed.map(({ start, end }) => end - start));
   const blocks = timed.map(({ entry, start, end, column, columns }) =>
     chipHtml(entry, { withDeal: true, place: [start, end, column, columns].join(" ") })).join("");
   const now = day === view.today ? `<div class="cal-now" aria-hidden="true"></div>` : "";
-  return `<div class="cal-timeline"><ol class="cal-hours" aria-hidden="true">${HOURS}</ol><ul class="cal-blocks">${blocks}</ul>${now}</div>`;
+  return `<div class="cal-timeline" data-slot="${slot}"><ol class="cal-hours" aria-hidden="true">${HOURS}</ol><ul class="cal-blocks">${blocks}</ul>${now}</div>`;
 }
 
 /** A month cell shows the chips that fit and "+N more"; the rest stay for the phone agenda. A week shows every chip; a day puts timed ones on its timeline. */
@@ -142,27 +152,29 @@ function fitBlockNames(timeline) {
 
 /**
  * Places each meeting and the now-line, ends each meeting's name on its last
- * whole line, then scrolls: a day opens at 7 AM, or two hours before now when
- * now would be off screen; a repaint of the same day keeps its scroll unless the
- * timeline changed height. Positions go through CSSOM because the Worker's CSP
- * refuses a `style` attribute in markup.
+ * whole line, then scrolls: a day opens near 7 AM, or up to 135 minutes before
+ * Now. A repaint of the same day keeps its scroll unless the timeline changed
+ * height or scale. Positions go through CSSOM because the Worker's CSP refuses
+ * a `style` attribute in markup.
  */
 function placeTimeline(grid, kept) {
   const timeline = grid.querySelector(".cal-timeline");
   if (!timeline) return;
+  timeline.closest(".cal-day").style.setProperty("--cal-slot", timeline.dataset.slot);
   for (const block of timeline.querySelectorAll("[data-place]")) {
     const [start, end, column, columns] = block.dataset.place.split(" ");
     Object.entries({ start, end, col: column, cols: columns }).forEach(([name, value]) => block.style.setProperty(`--${name}`, value));
   }
   fitBlockNames(timeline);
   placeNow();
-  if (kept?.height === timeline.clientHeight) { timeline.scrollTop = kept.top; return; }
+  if (kept?.height === timeline.clientHeight && kept.slot === timeline.dataset.slot) { timeline.scrollTop = kept.top; return; }
   const perMinute = timeline.querySelector(".cal-hours").offsetHeight / (24 * 60);
   const now = view.state.anchor === view.today ? centralMinutes(Date.now()) : null;
   const shown = timeline.clientHeight / perMinute;
-  const minute = now !== null && (now < 7 * 60 || now > 7 * 60 + shown - 60) ? Math.max(0, now - 120) : 7 * 60;
-  // A quarter hour of headroom keeps the first hour's label on screen.
-  timeline.scrollTop = Math.max(0, minute - 15) * perMinute;
+  // Leave room below Now for a meeting that starts there.
+  const lookBack = Math.min(135, Math.max(0, shown - 15));
+  const start = now !== null && (now < 7 * 60 || now > 7 * 60 + shown - 60) ? now - lookBack : 7 * 60 - 15;
+  timeline.scrollTop = Math.max(0, start) * perMinute;
 }
 
 function paintGrid(layout) {
@@ -179,9 +191,11 @@ function paintGrid(layout) {
   const direction = motionDirection(view.painted, state);
   const shownDay = grid.dataset.view === "day" && grid.querySelector(".cal-day")?.dataset.day;
   const timeline = shownDay === state.anchor && state.view === "day" && grid.querySelector(".cal-timeline");
-  const kept = timeline ? { top: timeline.scrollTop, height: timeline.clientHeight } : null;
+  const kept = timeline ? { top: timeline.scrollTop, height: timeline.clientHeight, slot: timeline.dataset.slot } : null;
   grid.dataset.view = state.view;
   grid.innerHTML = header + weeks.join("");
+  const period = $("calPeriod");
+  if (period) period.textContent = layout.title;
   placeTimeline(grid, kept);
   // Restart the transition on every paint: removing the attribute and reading
   // layout lets the same direction play twice in a row.
@@ -192,11 +206,8 @@ function paintGrid(layout) {
   }
   view.painted = { ...state };
 
-  const period = $("calPeriod");
-  if (period) period.textContent = layout.title;
   $("calPrev")?.setAttribute("aria-label", `Previous ${state.view}`);
   $("calNext")?.setAttribute("aria-label", `Next ${state.view}`);
-  document.querySelectorAll("#calViewSwitch [data-view]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === state.view)));
 }
 
 function paintSelection() {
@@ -256,10 +267,13 @@ function dayList(rows) {
     const whenHtml = entry.type === "meeting" ? `<time datetime="${escapeHtml(entry.at)}">${escapeHtml(when)}</time>` : escapeHtml(when);
     return `<li class="cal-day-entry" data-focus="${entry.key === view.focusEntry}" data-band="${near.band}">
       <small><span class="cal-pulse" data-pulse="${near.pulse}" aria-hidden="true"></span> ${[typeLabel(entry), owner].filter(Boolean).join(" · ")}</small>
-      <h3>${escapeHtml(entry.label)}</h3>
+      <h3>${escapeHtml(entryLabel(entry))}</h3>
       ${entry.why ? `<p>${escapeHtml(entry.why)}</p>` : ""}
       ${record ? `<p class="cal-entry-for">${record}</p>` : ""}
-      ${when ? `<p class="cal-entry-when">${whenHtml}</p>` : ""}</li>`;
+      ${when ? `<p class="cal-entry-when">${whenHtml}</p>` : ""}
+      ${entry.step && view.state.view !== "day"
+        ? `<button class="btn cal-move-step" type="button" data-entry="${escapeHtml(entry.key)}">Move step</button>`
+        : ""}</li>`;
   }).join("")}</ol>`;
 }
 
@@ -269,6 +283,7 @@ function paintDayPanel(day) {
   $("dayPanelTitle").textContent = day === UNDATED ? "Without a date" : day ? formatCalendarDate(day) : "Choose a day";
   const body = $("dayPanelBody");
   const phase = calendarPhase(view.result);
+  paintStepActions(day, phase);
   if (day === UNDATED) {
     body.innerHTML = `<ul class="cal-undated" id="calUndatedList">${(view.result.undated || []).map(entry =>
       `<li><b>${escapeHtml(entry.label)}</b> · ${forHtml(entry)} · Date unavailable</li>`).join("")}</ul>`;
@@ -352,7 +367,54 @@ function focusAddress(node) {
   return scope && keys.length ? `#${scope.id} ${node.localName}${keys.join("")}` : null;
 }
 
+function showList() {
+  if (calendarList || mountingList) return mountingList;
+  const status = $("calListStatus");
+  status.textContent = "Reading Calendar List…";
+  mountingList = (async () => {
+    const session = privateSession();
+    const [identity, { mountCalendarList }] = await Promise.all([
+      session?.verify(), import("./ui-calendar-side-panel.generated.js"),
+    ]);
+    if (view.state.view !== "list") return;
+    if (!identity || session.revoked) throw new Error("Calendar List unavailable");
+    calendarList = mountCalendarList({
+      partner: identity.actor.slug,
+      formatDay: formatCalendarDate,
+      request: fetchRead,
+      onHistoryWrite: rememberListSearch,
+      updated: asOf => {
+        view.today = asOf;
+        $("calAsOf").textContent = updatedLabel(new Date().toISOString());
+      },
+    });
+  })().catch(() => {
+    if (view.state.view === "list") status.textContent = "Calendar List could not load. Refresh to try again.";
+  }).finally(() => { mountingList = null; });
+  return mountingList;
+}
+
 function render() {
+  const list = view.state.view === "list";
+  $("calListLayout").hidden = !list;
+  for (const id of ["calPrev", "calNext", "calGrid", "calState", "calNotices"]) $(id).hidden = list;
+  document.querySelectorAll("#calViewSwitch [data-view]").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.view === view.state.view));
+  });
+  if (list) {
+    $("calGrid").dataset.view = "list";
+    $("calPeriod").textContent = "Calendar List";
+    $("calCount").textContent = "";
+    $("calUndated").hidden = $("calComing").hidden = true;
+    paintSheet();
+    if (!calendarList) $("calAsOf").textContent = "";
+    void showList();
+    return;
+  }
+  if (calendarList) {
+    calendarList.dispose();
+    calendarList = null;
+  }
   const focused = focusAddress(document.activeElement);
   const phase = calendarPhase(view.result);
   const layout = calendarLayout(view.state);
@@ -370,6 +432,8 @@ function render() {
   const total = ["ready", "partial", "empty"].includes(phase) ? itemCount(periodRows) : "";
   if (count.textContent !== total) count.textContent = total;
   paintState(phase, periodRows);
+  paintComingUp();
+  $("calAsOf").textContent = ["ready", "partial"].includes(view.result.status) ? updatedLabel(view.updatedAt) : "";
   const gridNode = $("calGrid");
   gridNode.setAttribute("aria-busy", String(phase === "loading" || phase === "reading"));
   if (phase === "unauthorized" || phase === "unavailable") {
@@ -378,34 +442,311 @@ function render() {
   } else {
     paintGrid(layout);
   }
-  paintComingUp();
   paintSelection();
   if (focused) document.querySelector(focused)?.focus({ preventScroll: true });
+}
 
-  const asOf = $("calAsOf");
-  if (["ready", "partial"].includes(view.result.status)) asOf.textContent = updatedLabel(view.updatedAt);
-  else asOf.textContent = "";
+/* -------------------------------------------------------------- step actions */
+
+const STEP_PATH = "/api/engine/next-steps";
+const RECORD_CHOICES = { deal: "Deal", lead: "Lead", vendor: "Vendor" };
+const entryByKey = key => view.result.entries?.find(entry => entry.key === key);
+const STEP_DRAG_TYPE = "application/x-doctorcre-calendar-step";
+
+function paintStepActions(day, phase) {
+  const canAdd = isCalendarDay(day) && view.result.stepActions && client?.savePartnerRecord;
+  $("calAddStep").hidden = !canAdd;
+  const { message, undo, unconfirmed } = phase === "unauthorized" ? {} : view.stepNotice || {};
+  $("calStepStatus").textContent = message || "";
+  $("calUndoStep").hidden = !undo;
+  $("calCheckStep").hidden = !unconfirmed;
+}
+
+function stepDateCommand(kind, id, version, dueOn, priorDay) {
+  return {
+    kind,
+    path: `${STEP_PATH}/${encodeURIComponent(id)}/changes`,
+    id,
+    priorDay,
+    fields: { due_on: dueOn, seen_change_id: version, strict_version: true, ...(kind === "undo" ? { undo_move: true } : {}) },
+  };
+}
+
+function moveStep(entry, day) {
+  if (!entry?.step || !isCalendarDay(day) || view.stepSaving || view.stepNotice?.unconfirmed) return;
+  if (entry.day === day) {
+    $("calStepEditor").close();
+    return;
+  }
+  const { id, version } = entry.step;
+  void saveStep(stepDateCommand("move", id, version, day, entry.day));
+}
+
+async function saveStep(command, checkingOutcome = false) {
+  if (view.stepSaving || (view.stepNotice?.unconfirmed && !checkingOutcome)) return;
+  view.stepSaving = true;
+  const editor = $("calStepEditor");
+  const fieldset = editor.querySelector("fieldset");
+  const cancel = editor.querySelector(".cal-step-cancel button");
+  if (fieldset) fieldset.disabled = true;
+  if (cancel) cancel.disabled = true;
+  const result = await client.savePartnerRecord(
+    command.path, "calendar-step", "next_step_id", checkingOutcome ? undefined : command.fields,
+  );
+  const problem = result.problem;
+  const conflict = problem?.error === "version_conflict";
+  const duplicate = problem?.error === "open_step_exists";
+  if (!result.ok && !conflict && !duplicate && !result.pending && editor.open) {
+    view.stepSaving = false;
+    fieldset.disabled = false;
+    cancel.disabled = false;
+    editor.querySelector("[role=alert]").textContent = "Could not save the next step. Try again.";
+    return;
+  }
+
+  const id = result.ok ? result.data.next_step_id : duplicate ? problem.next_step_id : command.id;
+  const version = result.data?.write_change_id ?? result.data?.change_id;
+  const confirmed = result.ok && (!command.id || command.id === id) && Number.isSafeInteger(version) && version >= 0;
+  if (view.state.view === "list") {
+    ++view.sequence;
+    view.result = { status: "loading" };
+  }
+  const previous = view.result;
+  await load();
+  const entry = view.result !== previous && id ? entryByKey(`step:${id}`) : null;
+  const target = command.fields.deal_id ?? command.fields.party_id;
+  const readBack = target && entry?.records[0]?.id !== target ? null : entry;
+  const current = readBack ? ` It is due ${formatCalendarDate(readBack.day)}.` : "";
+  const day = command.fields.due_on;
+  let notice;
+  if (conflict) {
+    const action = command.kind === "undo" ? "Undo could not restore the date." : "The move could not be saved.";
+    notice = { message: `This step changed. ${action}${current}` };
+  } else if (duplicate) {
+    notice = { message: `You already have an open step for this record.${current}` };
+  } else if (result.pending) {
+    notice = { message: `The save could not be confirmed.${current}`, unconfirmed: command };
+  } else if (!confirmed) {
+    notice = { message: `The save could not be confirmed.${current}` };
+  } else if (readBack && readBack.day !== day) {
+    notice = { message: `The next step changed after the save.${current}` };
+  } else {
+    const action = { add: "Added next step for", move: "Moved next step to", undo: "Restored next step to" }[command.kind];
+    notice = { message: `${action} ${formatCalendarDate(day)}.` };
+    if (!readBack) notice.message += " Refresh to see the saved step.";
+    if (command.kind === "move") notice.undo = stepDateCommand("undo", id, version, command.priorDay);
+  }
+  view.stepNotice = notice;
+  view.stepSaving = false;
+  if (editor.open) editor.close();
+  if (view.state.view === "list") return;
+  if (calendarPhase(view.result) === "unauthorized") {
+    view.stepNotice = null;
+    closeDay();
+    return;
+  }
+  const destination = readBack?.day || (confirmed ? day : view.state.day || day);
+  openDay(destination, { entry: readBack?.key });
+  const status = notice.undo ? $("calUndoStep") : $("calStepStatus");
+  status.focus();
+}
+
+function editStep(day, entry) {
+  if (view.stepSaving || view.stepNotice?.unconfirmed) return;
+  const editor = $("calStepEditor");
+  const moving = Boolean(entry);
+  editor.innerHTML = `
+    <header><h2 id="calStepTitle">${moving ? "Move step" : "Add step"}</h2></header>
+    ${moving ? "" : `<form class="cal-step-form" id="calStepSearch">
+      <label>Record type<select name="kind">${Object.entries(RECORD_CHOICES).map(([kind, label]) =>
+        `<option value="${kind}">${label}</option>`).join("")}</select></label>
+      <label>Record name<input name="query" required maxlength="200"></label>
+      <button class="btn" type="submit">Search</button>
+      <p role="status"></p>
+      <div id="calStepMatches"></div>
+    </form>`}
+    <form class="cal-step-form" id="calStepForm"${moving ? "" : " hidden"}>
+      <fieldset>
+        <p id="calStepSubject">${entry ? escapeHtml(entry.label) : ""}</p>
+        ${moving ? "" : '<label>Next step<textarea name="what" required maxlength="10000"></textarea></label>'}
+        <label>Due date<input name="due" type="date" required value="${day}"></label>
+        <p role="alert"></p>
+        <button class="btn btn-primary" type="submit">${moving ? "Save date" : "Save next step"}</button>
+      </fieldset>
+    </form>
+    <form method="dialog" class="cal-step-cancel"><button class="btn" type="submit">Cancel</button></form>`;
+  const form = $("calStepForm");
+  let picked = null;
+  if (!moving) wireRecordPicker(record => {
+    picked = record;
+    $("calStepSubject").textContent = record.name;
+    $("calStepSearch").hidden = true;
+    form.hidden = false;
+    form.elements.what.focus();
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const dueOn = data.get("due");
+    if (!isCalendarDay(dueOn)) return;
+    if (moving) {
+      moveStep(entry, dueOn);
+      return;
+    }
+    const what = data.get("what")?.trim();
+    if (picked && what) {
+      const target = picked.kind === "deal" ? "deal_id" : "party_id";
+      void saveStep({ kind: "add", path: STEP_PATH, fields: { [target]: picked.id, what, due_on: dueOn } });
+    }
+  });
+  editor.showModal();
+  if (moving) form.elements.due.focus();
+}
+
+function wireRecordPicker(pick) {
+  const form = $("calStepSearch");
+  const matches = $("calStepMatches");
+  const status = form.querySelector("[role=status]");
+  let search = 0;
+  form.addEventListener("input", () => {
+    search += 1;
+    matches.replaceChildren();
+    status.textContent = "";
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const kind = form.elements.kind.value;
+    const query = form.elements.query.value.trim();
+    if (!queryIsSendable(query)) return;
+    const sequence = ++search;
+    matches.replaceChildren();
+    status.textContent = "Searching…";
+    try {
+      const data = await client.find(buildFindArguments(query), { searchRecords: true });
+      if (sequence !== search || !form.isConnected) return;
+      if (!validSearchRecords(data)) throw Error("Record search unavailable");
+      const rows = kind === "deal" ? data.deals : data.parties.filter(row => row.roles.includes(kind));
+      for (const row of rows) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn";
+        button.textContent = row.name;
+        const detail = row.city || [row.phase, row.owner && ownerNames(row)].filter(Boolean).join(" · ");
+        if (detail) {
+          const note = document.createElement("small");
+          note.textContent = detail;
+          button.append(note);
+        }
+        button.addEventListener("click", () => pick({ id: row.id, name: row.name, kind }));
+        matches.append(button);
+      }
+      status.textContent = rows.length ? "" : "No matching records.";
+    } catch {
+      if (sequence === search) status.textContent = "Records could not be loaded. Try again.";
+    }
+  });
+}
+
+function wireStepActions(sheet) {
+  sheet.querySelector("header").insertAdjacentHTML("afterend", `
+    <div class="cal-step-actions">
+      <p id="calStepStatus" role="status" tabindex="-1"></p>
+      <button class="btn" type="button" id="calUndoStep" hidden>Undo</button>
+      <button class="btn" type="button" id="calCheckStep" hidden>Check outcome</button>
+      <button class="btn" type="button" id="calAddStep" hidden>Add step</button>
+    </div>`);
+  $("main").insertAdjacentHTML("beforeend",
+    '<dialog class="dialog cal-step-editor" id="calStepEditor" aria-labelledby="calStepTitle"></dialog>');
+  $("calStepEditor").addEventListener("cancel", event => {
+    if (view.stepSaving) event.preventDefault();
+  });
+  $("calAddStep").addEventListener("click", () => editStep(view.state.day));
+  $("calUndoStep").addEventListener("click", () => {
+    if (view.stepNotice?.undo) void saveStep(view.stepNotice.undo);
+  });
+  $("calCheckStep").addEventListener("click", () => {
+    if (view.stepNotice?.unconfirmed) void saveStep(view.stepNotice.unconfirmed, true);
+  });
+  $("dayPanelBody").addEventListener("click", event => {
+    const button = event.target.closest(".cal-move-step");
+    const entry = button && entryByKey(button.dataset.entry);
+    if (entry?.step) editStep(entry.day, entry);
+  });
+
+  const grid = $("calGrid");
+  let dragged = null;
+  const cellAt = event => event.target.closest('.cal-day[data-out-month="false"]');
+  const dropDay = event => dragged && event.dataTransfer.types.includes(STEP_DRAG_TYPE) && cellAt(event);
+  const clearTarget = () => grid.querySelector("[data-drop-step]")?.removeAttribute("data-drop-step");
+  grid.addEventListener("dragstart", event => {
+    const chip = event.target.closest('.cal-chip[draggable="true"]');
+    const entry = chip && entryByKey(chip.dataset.entry);
+    if (!entry?.step || view.stepSaving || view.stepNotice?.unconfirmed) return;
+    dragged = entry;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(STEP_DRAG_TYPE, "step");
+  });
+  grid.addEventListener("dragover", event => {
+    const cell = dropDay(event);
+    if (!cell) return;
+    event.preventDefault();
+    if (!cell.hasAttribute("data-drop-step")) {
+      clearTarget();
+      cell.setAttribute("data-drop-step", "");
+    }
+    event.dataTransfer.dropEffect = "move";
+  });
+  grid.addEventListener("dragleave", event => {
+    const cell = cellAt(event);
+    if (cell && !cell.contains(event.relatedTarget)) cell.removeAttribute("data-drop-step");
+  });
+  grid.addEventListener("drop", event => {
+    const cell = dropDay(event);
+    if (!cell) return;
+    event.preventDefault();
+    moveStep(dragged, cell.dataset.day);
+    dragged = null;
+    clearTarget();
+  });
+  grid.addEventListener("dragend", () => {
+    dragged = null;
+    clearTarget();
+  });
 }
 
 /* -------------------------------------------------------------- navigation */
 
+function rememberListSearch() {
+  if (view.state?.view === "list") view.listSearch = location.search;
+}
+
 function go(target, { push = true } = {}) {
   const before = view.state;
   const next = settleOpenDay(target);
+  rememberListSearch();
   view.state = next;
-  const href = calendarHref(next);
+  const href = calendarHref(next, view.listSearch);
   if (`${location.pathname}${location.search}` !== href) {
     if (push) history.pushState({ calendar: true }, "", href);
     else history.replaceState({ calendar: true }, "", href);
+    rememberListSearch();
   }
   const moved = !before || before.view !== next.view || before.anchor !== next.anchor;
   if (moved) {
-    void loadMeetings();
-    render();
+    showView();
   }
   else paintSelection();
   const periodText = $("calPeriod")?.textContent || "";
   if (moved) announce(`${periodText}. ${next.view[0].toUpperCase()}${next.view.slice(1)} view.`);
+}
+
+function showView() {
+  if (view.state.view === "list") render();
+  else if (client && view.result.status === "loading") void load();
+  else {
+    void loadMeetings();
+    render();
+  }
 }
 
 const inPeriod = day => settleOpenDay({ ...view.state, day }).day === day;
@@ -492,12 +833,13 @@ function wire() {
   $("calRefresh")?.addEventListener("click", () => load());
   const sheet = $("dayPanel");
   $("dayPanelClose")?.addEventListener("click", closeDay);
+  wireStepActions(sheet);
   // A phone's back gesture asks the modal sheet to close; the open day decides, so the dialog never closes itself.
   sheet.addEventListener("cancel", (event) => { event.preventDefault(); closeDay(); });
   sheet.addEventListener("click", (event) => { if (event.target === sheet) closeDay(); });
   // Escape inside the page, or with nothing focused, closes the open day and goes no further, so a menu outside it keeps its own Escape.
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || event.defaultPrevented || !view.state.day) return;
+    if (event.key !== "Escape" || event.defaultPrevented || !view.state.day || $("calStepEditor").open) return;
     if (event.target !== document.body && !$("main").contains(event.target)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -505,6 +847,7 @@ function wire() {
   });
   PHONE_SHEET.addEventListener("change", paintSheet);
   new ResizeObserver(() => {
+    if (view.state.view === "list") return;
     const timeline = $("calGrid").querySelector(".cal-timeline");
     if (timeline) { fitBlockNames(timeline); return; }
     const lines = measureMonthLines();
@@ -537,9 +880,9 @@ function wire() {
 
   window.addEventListener("popstate", () => {
     view.state = parseCalendarState(location.search, view.today);
+    rememberListSearch();
     view.opener = null;
-    void loadMeetings();
-    render();
+    showView();
   });
 }
 
@@ -558,6 +901,11 @@ async function loadMeetings() {
 }
 
 async function load() {
+  if (view.state.view === "list") {
+    if (calendarList) return calendarList.refresh();
+    await showList();
+    return Boolean(calendarList);
+  }
   const sequence = ++view.sequence;
   const showingResults = ["ready", "partial"].includes(view.result.status);
   // Every load reads the shown period's meetings alongside the dates, so the page paints once.
@@ -590,6 +938,7 @@ async function load() {
   }
   view.refreshFailed = meetingsFailed;
   view.result = result;
+  if (result.status === "unauthorized") view.stepNotice = null;
   const selected = pageDocContext?.snapshot().selected;
   if(selected?.kind === "deal" && result.status === "ready") void client.getDeal(selected.id).catch(() => {});
   if (["ready", "partial"].includes(result.status) && !meetingsFailed) view.updatedAt = new Date().toISOString();
@@ -604,12 +953,16 @@ async function boot() {
   mountPrefs();
 
   view.state = parseCalendarState(location.search, view.today);
-  history.replaceState({ calendar: true }, "", calendarHref(view.state));
+  rememberListSearch();
+  if (view.state.view !== "list") history.replaceState({ calendar: true }, "", calendarHref(view.state));
   wire();
   render();
   client = resolved.mode === "live" ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
   mountNotificationBadge(client);
-  mountAutoRefresh({ document, window: globalThis.window, refresh: load });
+  mountAutoRefresh({
+    document, window: globalThis.window, refresh: load,
+    shouldRefresh: () => view.state.view !== "list" || view.today !== localToday(),
+  });
   await load();
 }
 

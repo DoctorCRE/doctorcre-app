@@ -1,22 +1,54 @@
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Link, Route, Routes, useLocation, useParams } from "react-router";
+import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { showToast } from "../../../js/toast.js";
 import type { DocLinkRequest } from "../doc-link";
+import type { mountRecordPanel } from "../record-panel";
+import { SendOutcomeBadge } from "../send-outcome-badge";
 import { HomeWatchDetail } from "../watches/home-detail.tsx";
+import { HomeActions, inQueue, type QueueFilter, QueueFilters } from "./actions";
 import { ComingUpTile } from "./coming-up-tile";
-import { readDashboard } from "./dashboard-read";
-import { DealsTile } from "./deals-tile";
+import {
+  type AskAction,
+  readCoveredDashboard,
+  readDashboard,
+  readPartnerAskCard,
+  savePartnerAsk,
+  type TakeRequest,
+  takeCoveredStep,
+  undoAutomaticCompletion,
+} from "./dashboard-read";
+import { DealsAttention, PipelinePulse, useHomeDeals } from "./deals-tile";
 import { createDraftEdits, type DraftEdits, type PrivateReplyDraft } from "./draft-edits.ts";
 import { DropReason } from "./drop-reason.tsx";
 import { dropCategoryForItem } from "./drop-reasons.ts";
 import { type MarkUndo, markTarget, restoreMark } from "./engine-marks.ts";
-import { draftCardStatus, draftReference, hasEngineReview, openStepRefusal } from "./engine-review.ts";
+import {
+  draftCardStatus,
+  draftDelivery,
+  draftReference,
+  draftRequiresReview,
+  hasEngineReview,
+  openStepRefusal,
+} from "./engine-review.ts";
 import {
   type Action,
+  askRecordUrl,
+  askResultUrl,
+  askStepUrl,
   type Command,
   type Cover,
+  type CoveredCard,
   command,
   coverCommand,
   dropCommand,
@@ -31,9 +63,9 @@ import {
   type TaskReceipt,
   taskCommand,
 } from "./inbox";
-import { LeadsLine } from "./leads-line.tsx";
+import { LeadPulse } from "./leads-line.tsx";
 import { MeetingReview, readMeetings, useMeetingOutcomes } from "./meetings";
-import { ReviewCard, reviewDispositionLabel } from "./review-card";
+import { ReviewCard, ReviewEvidence, reviewDispositionLabel } from "./review-card";
 import { recordPages, recordRoutes } from "./routes";
 import {
   CardTile,
@@ -78,7 +110,8 @@ const snoozeDate = new Intl.DateTimeFormat("en-US", {
   timeStyle: "short",
 });
 const isWaitingCard = (item: InboxItem) =>
-  item.engine_marks === true && ["working", "held", "snoozed"].includes(item.section);
+  item.engine_marks === true &&
+  (item.section === "held" || item.section === "snoozed" || (item.section === "working" && !draftRequiresReview(item)));
 
 // A click that did not come from focusing the button itself, such as the E/S
 // shortcut, returns focus to what the partner had focused in the row.
@@ -154,7 +187,7 @@ function undoable(entry: Undo, items: readonly InboxItem[]) {
 }
 
 const cardTitle = ":is(h3 a, h3[tabindex])";
-const rowButtons = ":scope > button.home-done, :scope > .inbox-actions > button";
+const rowControls = ":scope > button.home-done, :scope > .home-done > input, :scope > .inbox-actions > button";
 const visibleRow = (node: HTMLElement) => !node.closest("details:not([open])") && node.getClientRects().length > 0;
 const isEngineStep = (item: InboxItem) => item.engine_marks && item.source_type === "next_action";
 const isDoneStep = (item: InboxItem) =>
@@ -216,11 +249,229 @@ type InboxProps = {
   client: InboxClient;
   docLinkRequest: DocLinkRequest | undefined;
   drafts: DraftEdits;
+  actor?: "joe" | "dell" | null | undefined;
 };
-function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
+function PartnerAskCard({
+  itemId,
+  save,
+  updated,
+  openRecord,
+}: {
+  itemId: string;
+  save: (busy: boolean) => void;
+  updated: (remove: boolean) => void;
+  openRecord?: ((opener: HTMLButtonElement) => void) | undefined;
+}) {
+  const exact = useQuery({
+    queryKey: ["partner-ask", itemId],
+    queryFn: ({ signal }) => readPartnerAskCard(itemId, signal),
+  });
+  const [editing, edit] = useState<"reply" | "make-step" | null>(null);
+  const [error, setError] = useState("");
+  const [existingStep, setExistingStep] = useState<string | null>(null);
+  const [answer, setAnswer] = useState<Awaited<ReturnType<typeof savePartnerAsk>> | null>(null);
+  const [saving, setSaving] = useState(false);
+  const attempt = useRef<{ fingerprint: string; key: string } | null>(null);
+  const writing = useRef(false);
+  if (exact.isPending) return <p role="status">Loading ask…</p>;
+  if (exact.isError)
+    return (
+      <div className="inbox-actions">
+        <p role="alert">{message(exact.error)}</p>
+        <button type="button" onClick={() => void exact.refetch()}>
+          Retry
+        </button>
+      </div>
+    );
+  const { item, ask, author } = exact.data;
+  const note = ask.source.kind === "note";
+  const resolved = answer?.kind === "resolved" ? answer : null;
+  const resolution = resolved?.receipt.resolution ?? ask.resolution;
+  const hasRead = answer?.kind === "read" || ask.first_read_at !== null || resolution !== null;
+  const record = askRecordUrl(ask.target);
+
+  async function submit(action: AskAction) {
+    if (writing.current || resolution || !navigator.onLine) return;
+    writing.current = true;
+    setSaving(true);
+    save(true);
+    setError("");
+    setExistingStep(null);
+    const fingerprint = JSON.stringify(action);
+    if (attempt.current?.fingerprint !== fingerprint) attempt.current = { fingerprint, key: crypto.randomUUID() };
+    try {
+      const result = await savePartnerAsk(ask, action, attempt.current.key);
+      attempt.current = null;
+      if (result.kind === "open-step") {
+        setError("You already have an open step on this record.");
+        setExistingStep(result.nextStepId);
+        return;
+      }
+      setAnswer(result);
+      if (result.kind === "resolved") edit(null);
+      updated(result.kind === "read" && !note);
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      writing.current = false;
+      setSaving(false);
+      save(false);
+    }
+  }
+
+  function submitEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const text = String(fields.get("text") ?? "").trim();
+    if (!editing || !text) {
+      setError("Enter the words you want to save.");
+      return;
+    }
+    void submit(
+      editing === "reply"
+        ? { kind: "reply", summary: text }
+        : { kind: "make-step", what: text, due_on: String(fields.get("due_on") ?? "") },
+    );
+  }
+
+  return (
+    <div className="home-partner-ask">
+      <p>{note ? `Note from ${author}` : `Step assigned by ${author}`}</p>
+      {openRecord && (
+        <button
+          id={`home-evidence-${itemId}`}
+          type="button"
+          aria-haspopup="dialog"
+          disabled={saving}
+          onClick={(event) => openRecord(event.currentTarget)}
+        >
+          Open record
+        </button>
+      )}
+      <p>
+        <a className="inbox-source" href={record}>
+          {item.context_label ?? "Open record"}
+        </a>
+        {" · "}
+        <a className="inbox-source" href={askResultUrl(ask.target, ask.source)}>
+          {note ? "Open source note" : "Open assigned step"}
+        </a>
+      </p>
+      {resolution ? (
+        <p role="status">
+          {resolved?.alreadyDecided
+            ? resolution.kind === "reply"
+              ? "A reply was already saved."
+              : "A step was already saved."
+            : resolution.kind === "reply"
+              ? "Reply saved."
+              : "Step saved."}{" "}
+          <a className="inbox-source" href={askResultUrl(ask.target, resolution)}>
+            {resolution.kind === "reply" ? "Open reply" : "Open step"}
+          </a>
+        </p>
+      ) : (
+        <div className="inbox-actions">
+          {!hasRead && (
+            <button type="button" disabled={saving} onClick={() => void submit({ kind: "read" })}>
+              Mark read
+            </button>
+          )}
+          {note && !editing && (
+            <>
+              <button type="button" disabled={saving} onClick={() => edit("reply")}>
+                Reply
+              </button>
+              <button type="button" disabled={saving} onClick={() => edit("make-step")}>
+                Make it my step
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {editing && (
+        <form onSubmit={submitEdit}>
+          <fieldset disabled={saving}>
+            <label>
+              {editing === "reply" ? "Reply" : "Step"}
+              <textarea name="text" required maxLength={10_000} rows={3} />
+            </label>
+            {editing === "make-step" && (
+              <label>
+                Due date <input type="date" name="due_on" required />
+              </label>
+            )}
+            <div className="inbox-actions">
+              <button type="submit" className="inbox-primary">
+                {editing === "reply" ? "Save reply" : "Save step"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  edit(null);
+                  setError("");
+                  setExistingStep(null);
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </fieldset>
+        </form>
+      )}
+      {saving && <p role="status">Saving…</p>}
+      {error && (
+        <p role="alert">
+          {error}{" "}
+          {existingStep && (
+            <a className="inbox-source" href={askStepUrl(ask.target, existingStep)}>
+              Open existing step
+            </a>
+          )}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Inbox({
+  client,
+  docLinkRequest,
+  drafts,
+  coverPartner,
+  actor,
+}: InboxProps & { coverPartner?: (() => void) | undefined }) {
   const route = useLocation();
   const home = route.pathname === "/";
   const engineHome = document.documentElement.hasAttribute("data-home-today-from-engine");
+  const redesigned = home && engineHome;
+  const partner = actor === "joe" ? "Dell" : actor === "dell" ? "Joe" : "partner";
+  const [filter, setFilter] = useState<QueueFilter>("all");
+  const recordPanel = useRef<ReturnType<typeof mountRecordPanel>>(null);
+  const readHomeEvidence = useCallback(
+    async (itemId: string, signal: AbortSignal) => {
+      if (itemId.startsWith("partner_ask:")) {
+        const { item, ask, author } = await readPartnerAskCard(itemId, signal);
+        const note = ask.source.kind === "note";
+        return {
+          title: item.context_label ?? item.title,
+          content: (
+            <>
+              <p>{note ? `Note from ${author}` : `Step assigned by ${author}`}</p>
+              <blockquote>{sourceExcerptText(item.title)}</blockquote>
+              <a href={askResultUrl(ask.target, ask.source)}>{note ? "Open source note" : "Open assigned step"}</a>
+              <a href={askRecordUrl(ask.target)}>Open record</a>
+            </>
+          ),
+        };
+      }
+      const result = await client.linkedReview.read(itemId, signal);
+      if (result.state !== "active") return null;
+      const review = await client.linkedReview.client.load(result.item, signal);
+      return { title: result.item.title, content: <ReviewEvidence review={review} /> };
+    },
+    [client],
+  );
   const { item_id: inboxItemId } = useParams();
   const item_id = home ? new URLSearchParams(route.search).get("card") || undefined : inboxItemId;
   const cache = useQueryClient();
@@ -243,6 +494,7 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
     refetchInterval: () => (navigator.onLine && document.visibilityState === "visible" ? 60_000 : false),
   });
   const [meetingDay, setMeetingDay] = useState(() => day(new Date()));
+  const deals = useHomeDeals(redesigned, meetingDay);
   const [handledMeetings, setHandledMeetings] = useState<ReadonlySet<string>>(() => new Set());
   const finishMeeting = useCallback((key: string, message: string) => {
     setHandledMeetings((handled) => new Set([...handled, key]));
@@ -280,7 +532,9 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
       setReviewing(null);
       return null;
     }
-    const live = dashboardCards(cache.getQueryData<Snapshot>(queryKey)?.items ?? [], day(new Date()))[tileOf(saved)];
+    const snapshot = dashboardCards(cache.getQueryData<Snapshot>(queryKey)?.items ?? [], day(new Date()));
+    const group = tileOf(saved);
+    const live = snapshot[group].filter((item) => !redesigned || group !== "inbox" || inQueue(item, filter));
     const kept = live.find((item) => cardKey(item) === cardKey(saved));
     const at = queue.findIndex((item) => cardKey(item) === cardKey(saved));
     const following = [...queue.slice(at + 1), ...queue.slice(0, Math.max(at, 0)).reverse()];
@@ -315,10 +569,10 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
       ? opener
       : (links.find((link) => !preceding.has(link)) ??
         links.at(-1) ??
-        tile?.querySelector<HTMLElement>("h2") ??
         Array.from(root.current?.querySelectorAll<HTMLElement>(`[data-inbox-row] ${cardTitle}`) ?? []).find(
           visibleRow,
         ) ??
+        tile?.querySelector<HTMLElement>("h2") ??
         root.current?.querySelector<HTMLElement>(".home-slice h2"));
     (target || root.current)?.focus({ preventScroll: true });
     if (covering) scrollTo({ top: focus.scrollY });
@@ -346,6 +600,29 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
   }, []);
   const [failures, setFailures] = useState<ItemResult[]>([]);
   const [undo, setUndo] = useState<Undo[]>([]);
+  const automaticUndoKeys = useRef(new Map<string, string>());
+  async function undoAutomatic(item: InboxItem) {
+    if (!item.automaticResolution || inFlight.current.size) return;
+    const key = automaticUndoKeys.current.get(item.item_id) ?? crypto.randomUUID();
+    automaticUndoKeys.current.set(item.item_id, key);
+    blockSwitching(true);
+    await beginSave("review");
+    try {
+      const result = await undoAutomaticCompletion(item.automaticResolution, key);
+      automaticUndoKeys.current.delete(item.item_id);
+      setReviewing(null);
+      await query.refetch();
+      showNotice(
+        result === "open" ? "Step reopened." : "This completion changed. Check the latest steps.",
+        result === "changed",
+      );
+    } catch {
+      showNotice("Could not confirm Undo. Check outcome.", true);
+    } finally {
+      endSave("review");
+      blockSwitching(false);
+    }
+  }
   const [dropping, setDropping] = useState<{ item: InboxItem; opener: HTMLButtonElement } | null>(null);
   function saveCovers(item: InboxItem, change: Parameters<typeof coverCommand>[1]) {
     if (pending) return showNotice("Resolve or dismiss the previous request before starting another.");
@@ -379,15 +656,20 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
           name: (row) => row.querySelector("h3")?.textContent ?? "",
           actions: (row) => {
             // Only the row's own buttons: an open review card has actions of its own.
-            const buttons = Array.from(row.querySelectorAll<HTMLButtonElement>(rowButtons))
+            const buttons = Array.from(row.querySelectorAll<HTMLInputElement | HTMLButtonElement>(rowControls))
               .filter((button) => !button.disabled)
-              .map((button) => ({ label: button.textContent?.trim() ?? "", control: button }));
+              .map((button) => ({
+                label: button.getAttribute("aria-label") ?? button.textContent?.trim() ?? "",
+                control: button,
+              }));
             const title = row.querySelector<HTMLElement>("h3 a");
             return buttons.length || !title ? buttons : [{ label: "Open", control: title }];
           },
           focusTarget: (row) =>
             row.querySelector<HTMLElement>("h3 a") ??
-            Array.from(row.querySelectorAll<HTMLButtonElement>(rowButtons)).find((button) => !button.disabled) ??
+            Array.from(row.querySelectorAll<HTMLInputElement | HTMLButtonElement>(rowControls)).find(
+              (button) => !button.disabled,
+            ) ??
             null,
         });
       })
@@ -718,7 +1000,10 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
   const homeLoaded = query.data != null;
   useHomeTabBadge(home, homeLoaded ? tiles.reminders.length + tiles.inbox.length : null);
   // The open item's tile as drawn, which Next and moving on after a save walk.
-  const queue = pinnedTile ? drawn[pinnedTile] : [];
+  const triage = drawn.inbox.filter((item) => inQueue(item, filter));
+  const queue = pinnedTile
+    ? drawn[pinnedTile].filter((item) => !redesigned || pinnedTile !== "inbox" || inQueue(item, filter))
+    : [];
   function position(open: InboxItem) {
     const at = queue.findIndex((item) => cardKey(item) === cardKey(open));
     if (at < 0) return undefined;
@@ -840,11 +1125,15 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
         ? (item.days_late ?? lateDays(item.due_on, today))
         : 0;
     const dueCaption = daysLate ? `${daysLate} day${daysLate === 1 ? "" : "s"} late` : due && <>Due {due}</>;
-    const cue = home ? homeCardCue(item) : null;
+    const delivery = draftDelivery(item);
+    const reviewCue = draftRequiresReview(item) ? "Review reply again" : null;
+    const cue = home && !delivery && !reviewCue ? homeCardCue(item) : null;
+    const deliveryMark = delivery && <SendOutcomeBadge outcome={delivery.outcome} />;
     const legacyFailedReply =
       !item.engine_marks && item.source_type === "email_proposal" && item.source_state === "failed";
     const detail =
       snoozeLabel(item) ||
+      reviewCue ||
       draftCardStatus(item) ||
       (item.section === "done" || (!item.engine_marks && item.auto_settled)
         ? completionLabel(item)
@@ -897,7 +1186,12 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
         aria-current={item_id === item.item_id ? "true" : undefined}
         aria-expanded={directUrl ? undefined : open}
         aria-disabled={openingLocked}
-        to={directUrl ?? recordRoutes.card(item.item_id)}
+        to={
+          directUrl ??
+          (item.partnerAsk || item.automaticResolution
+            ? `/?card=${encodeURIComponent(item.item_id)}`
+            : recordRoutes.card(item.item_id))
+        }
         reloadDocument={Boolean(directUrl)}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -932,6 +1226,8 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
       </button>
     );
     const tile = home ? tileOf(item) : null;
+    const openEvidence = (opener: HTMLButtonElement) =>
+      void recordPanel.current?.openBeside({ parent: { kind: "home_item", id: item.item_id } }, opener.id);
     // The pane's Mark done is the same save as the row's circle; a loaded review offers its own.
     const paneDone = tile === "reminders" && completable && !tourDone && !reviewClient && (
       <button type="button" className="inbox-primary" disabled={busy} onClick={() => finish(item, "complete")}>
@@ -948,13 +1244,18 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
     const repeats = tile === "reminders" && repeatsTitle(item.title, presentation?.why);
     const line =
       tile === "waiting"
-        ? [snoozeLabel(item) || hold || waitingOn || detail, returns, item.knowledgeReviewUrl && presentation?.why]
+        ? [
+            snoozeLabel(item) || hold || reviewCue || waitingOn || detail,
+            returns,
+            item.knowledgeReviewUrl && presentation?.why,
+          ]
         : [
+            item.repeatMark,
             covered ? null : item.context_label,
             cue,
             item.covers && `Covers ${item.covers.length} reminders`,
             covered,
-            repeats ? detail : presentation?.why || detail,
+            repeats || reviewCue ? detail : presentation?.why || detail,
             emailAt && `Received ${snoozeDate.format(new Date(emailAt))}`,
           ];
     const deepLinked = item_id === item.item_id && !open && (
@@ -966,7 +1267,13 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
     );
     const titleId = `home-title-${item.item_id}`;
     const reasonId = `home-reason-${item.item_id}`;
-    const previewReason = line.filter(Boolean).join(" · ");
+    const previewReason = (
+      delivery?.failure_reason
+        ? [delivery.failure_reason, ...line.filter((entry) => entry !== delivery.failure_reason)]
+        : line
+    )
+      .filter(Boolean)
+      .join(" · ");
     const openedReason =
       tile === "reminders" || feedbackReview || isDoneStep(item) ? presentation?.why || previewReason : previewReason;
     return (
@@ -1005,14 +1312,27 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
           <>
             {tile === "reminders" &&
               (completable || tourDone ? (
-                <button
-                  type="button"
-                  className="home-done"
-                  disabled={busy || open}
-                  onClick={() => finish(item, tourDone ? "done" : "complete")}
-                >
-                  <span className="sr-only">Mark done</span>
-                </button>
+                redesigned ? (
+                  <label className="home-done">
+                    <input
+                      type="checkbox"
+                      aria-label="Mark done"
+                      aria-describedby={titleId}
+                      checked={false}
+                      disabled={busy || open}
+                      onChange={() => finish(item, tourDone ? "done" : "complete")}
+                    />
+                  </label>
+                ) : (
+                  <button
+                    type="button"
+                    className="home-done"
+                    disabled={busy || open}
+                    onClick={() => finish(item, tourDone ? "done" : "complete")}
+                  >
+                    <span className="sr-only">Mark done</span>
+                  </button>
+                )
               ) : (
                 <span className="home-done" />
               ))}
@@ -1021,6 +1341,7 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
                 {titleLink}
               </h3>
               <p id={reasonId} className="inbox-why">
+                {deliveryMark}
                 {previewReason}
               </p>
               {item.knowledgeReviewUrl && due && <p className="inbox-context">Due {due}</p>}
@@ -1098,9 +1419,16 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
                   Received <time dateTime={emailAt}>{snoozeDate.format(new Date(emailAt))}</time>
                 </p>
               )}
-              {(detail || hold || waitingOn || returns || item.section === "held") && (
+              {(delivery || detail || hold || waitingOn || returns || item.section === "held") && (
                 <p className="inbox-detail">
-                  {[waitingOn, detail, returns, hold || (item.section === "held" && "On hold")]
+                  {deliveryMark}
+                  {[
+                    delivery?.failure_reason,
+                    waitingOn,
+                    detail,
+                    returns,
+                    hold || (item.section === "held" && "On hold"),
+                  ]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>
@@ -1186,11 +1514,18 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
             item={reviewing}
             docLinkRequest={docLinkRequest}
             readOnly={waitingCard || finishedElsewhere}
+            {...(redesigned &&
+              tile === "inbox" &&
+              (item.item_id.startsWith("reply_draft:") || item.item_id.startsWith("suggestion:")) && {
+                openItem: openEvidence,
+              })}
             client={reviewClient}
             drafts={drafts}
             blockSwitching={blockSwitching}
             closeLabel={covering ? "Back" : undefined}
-            close={() => setReviewing(null)}
+            close={() => {
+              if (!switchingBlocked) setReviewing(null);
+            }}
             finished={() => moveOn(reviewing)}
             position={home ? position(reviewing) : undefined}
             busy={(value) => (value ? void beginSave("review") : endSave("review"))}
@@ -1206,71 +1541,110 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
                 confirmSave(savedMessage(SAVED.complete, [current]), { action: "reopen", items: [current], receipt });
             }}
           >
-            {finishedElsewhere && <p role="status">This card was finished elsewhere.</p>}
-            {home && reviewClient && <p>{reviewing.title}</p>}
-            {home && !waitingCard && !finishedElsewhere && (paneDone || snoozeButton || dropButton) && (
-              <div className="inbox-actions">
-                {paneDone}
-                {snoozeButton}
-                {/* A loaded review offers its own Drop for each decision. */}
-                {!reviewClient && dropButton}
-              </div>
-            )}
-            {!finishedElsewhere && !item.engine_marks && due && <p>Due {due}</p>}
-            {home
-              ? openedReason && <p>{openedReason}</p>
-              : presentation && (feedbackReview || isDoneStep(item)) && <p>{presentation.why}</p>}
-            {home && item.covers && <p>{coveredSummary(item.covers)}</p>}
-            {isDoneStep(item) && <p>{completionLabel(item)}</p>}
-            {linkedRecord}
-            {!finishedElsewhere && tourDone && (
-              <div className="inbox-actions">
-                <button
-                  type="button"
-                  className="inbox-primary"
-                  disabled={openingLocked}
-                  onClick={() => {
-                    setReviewing(null);
-                    act("done", [item]);
-                  }}
-                >
-                  Done
-                </button>
-              </div>
-            )}
-            {activity && !reviewClient && (
+            {item.partnerAsk ? (
+              <PartnerAskCard
+                itemId={item.item_id}
+                openRecord={redesigned ? openEvidence : undefined}
+                save={(busy) => {
+                  blockSwitching(busy);
+                  if (busy) void beginSave("review");
+                  else endSave("review");
+                }}
+                updated={(remove) => {
+                  if (remove) setReviewing(null);
+                  void query.refetch();
+                }}
+              />
+            ) : (
               <>
-                {typeof activity.contact === "string" && <p>Call with {activity.contact}</p>}
-                {activityAt && (
+                {finishedElsewhere && <p role="status">This card was finished elsewhere.</p>}
+                {home && reviewClient && <p>{reviewing.title}</p>}
+                {home && !waitingCard && !finishedElsewhere && (paneDone || snoozeButton || dropButton) && (
+                  <div className="inbox-actions">
+                    {paneDone}
+                    {snoozeButton}
+                    {/* A loaded review offers its own Drop for each decision. */}
+                    {!reviewClient && dropButton}
+                  </div>
+                )}
+                {!finishedElsewhere && !item.engine_marks && due && <p>Due {due}</p>}
+                {home
+                  ? openedReason && <p>{openedReason}</p>
+                  : presentation && (feedbackReview || isDoneStep(item)) && <p>{presentation.why}</p>}
+                {home && item.covers && <p>{coveredSummary(item.covers)}</p>}
+                {item.repeatMark && <p>{item.repeatMark}</p>}
+                {!finishedElsewhere && item.automaticResolution && (
+                  <div className="inbox-actions">
+                    <button
+                      type="button"
+                      disabled={saving.has("review") || !online}
+                      onClick={() => void undoAutomatic(item)}
+                    >
+                      {saving.has("review")
+                        ? "Saving…"
+                        : automaticUndoKeys.current.has(item.item_id)
+                          ? "Check outcome"
+                          : "Undo"}
+                    </button>
+                  </div>
+                )}
+                {isDoneStep(item) && <p>{completionLabel(item)}</p>}
+                {linkedRecord}
+                {!finishedElsewhere && tourDone && (
+                  <div className="inbox-actions">
+                    <button
+                      type="button"
+                      className="inbox-primary"
+                      disabled={openingLocked}
+                      onClick={() => {
+                        setReviewing(null);
+                        act("done", [item]);
+                      }}
+                    >
+                      Done
+                    </button>
+                  </div>
+                )}
+                {activity && !reviewClient && (
+                  <>
+                    {typeof activity.contact === "string" && <p>Call with {activity.contact}</p>}
+                    {activityAt && (
+                      <p>
+                        <time dateTime={activityAt}>{snoozeDate.format(new Date(activityAt))}</time>
+                      </p>
+                    )}
+                    {typeof activity.summary === "string" && <p>{sourceExcerptText(activity.summary)}</p>}
+                    {typeof activity.quote === "string" && <blockquote>{sourceExcerptText(activity.quote)}</blockquote>}
+                  </>
+                )}
+                {deal && sourcePage !== "deal" && (
                   <p>
-                    <time dateTime={activityAt}>{snoozeDate.format(new Date(activityAt))}</time>
+                    <a className="inbox-source" href={deal}>
+                      {sourcePage === "call" && item.context_label ? item.context_label : "Open deal"}
+                    </a>
                   </p>
                 )}
-                {typeof activity.summary === "string" && <p>{sourceExcerptText(activity.summary)}</p>}
-                {typeof activity.quote === "string" && <blockquote>{sourceExcerptText(activity.quote)}</blockquote>}
+                {!source && item.source_type !== "email_proposal" && <p>No linked record.</p>}
+                {item.source_type === "email_proposal" && !reviewClient && (
+                  <p>The email and draft are unavailable for this card.</p>
+                )}
+                {item.source_type === "notification" && <HomeWatchDetail open_url={item.open_url} />}
               </>
             )}
-            {deal && sourcePage !== "deal" && (
-              <p>
-                <a className="inbox-source" href={deal}>
-                  {sourcePage === "call" && item.context_label ? item.context_label : "Open deal"}
-                </a>
-              </p>
-            )}
-            {!source && item.source_type !== "email_proposal" && <p>No linked record.</p>}
-            {item.source_type === "email_proposal" && !reviewClient && (
-              <p>The email and draft are unavailable for this card.</p>
-            )}
-            {item.source_type === "notification" && <HomeWatchDetail open_url={item.open_url} />}
           </ReviewCard>
         )}
       </article>
     );
   }
+  const coverButton = coverPartner && (
+    <button className="home-cover-entry" type="button" disabled={openingLocked || !!reviewing} onClick={coverPartner}>
+      Cover {partner}
+    </button>
+  );
   return (
     <section
       aria-label="Inbox cards"
-      className={home ? "home-inbox" : undefined}
+      className={redesigned ? "home-inbox home-redesigned" : home ? "home-inbox" : undefined}
       ref={root}
       tabIndex={home ? -1 : undefined}
       onKeyDown={(event) => {
@@ -1291,6 +1665,8 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
         }
       }}
     >
+      {redesigned && <HomeActions today={meetingDay} cover={coverButton} />}
+      {home && !redesigned && <h1 className="sr-only">Home</h1>}
       {!home && (
         <header className="inbox-header">
           <div>
@@ -1435,8 +1811,91 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
           )}
         </>
       )}
-      {home && (
-        <HomeGrid snapshot={query.data} calendar={meetings.data}>
+      {redesigned && (
+        <HomeGrid redesigned snapshot={query.data} calendar={meetings.data}>
+          <section className="home-overview" aria-label="Home overview">
+            {meetings.data ? (
+              <TodayMeetings data={meetings.data} today={meetingDay} />
+            ) : meetings.isPending ? (
+              <PlaceholderTile />
+            ) : (
+              <section className="home-slice" aria-label="Today's Schedule">
+                <header>
+                  <h2>Today's Schedule</h2>
+                </header>
+                <p className="home-tile-status" role="status">
+                  Meetings unavailable.
+                </p>
+              </section>
+            )}
+            <ComingUpTile today={meetingDay} />
+            <PipelinePulse data={deals.data} unavailable={deals.isError} leads={<LeadPulse />} />
+          </section>
+          <div className="home-workspace">
+            <CardTile
+              title="Action Queue"
+              rows={triage}
+              count={triage.length}
+              waiting={drawn.waiting}
+              pinned={pinnedTile === "inbox" ? reviewing : null}
+              current={reviewing?.item_id || item_id}
+              empty={
+                query.isPending
+                  ? "Loading the queue…"
+                  : query.isError && !query.data
+                    ? "Action Queue unavailable."
+                    : "Nothing to review."
+              }
+              action={
+                <QueueFilters
+                  active={filter}
+                  partner={partner}
+                  select={(next) => {
+                    if (openingLocked || next === filter) return;
+                    reviewFocus.current = null;
+                    setReviewing(null);
+                    setFilter(next);
+                  }}
+                />
+              }
+              after={
+                filter === "all" || filter === "doc"
+                  ? meetingOutcomes.map((review) => (
+                      <MeetingReview key={review.key} data={meetings.data} review={review} finish={finishMeeting} />
+                    ))
+                  : []
+              }
+              row={row}
+            />
+            <div className="home-moves-column">
+              <CardTile
+                title="Your Moves"
+                grouped
+                rows={drawn.reminders}
+                count={tiles.reminders.length}
+                pinned={pinnedTile === "reminders" ? reviewing : null}
+                current={reviewing?.item_id || item_id}
+                empty={
+                  query.isPending
+                    ? "Loading your steps…"
+                    : query.isError && !query.data
+                      ? "Steps unavailable."
+                      : "No steps due."
+                }
+                row={row}
+              />
+              <DealsAttention
+                data={deals.data}
+                partner={actor ?? null}
+                controller={recordPanel}
+                readItem={readHomeEvidence}
+              />
+            </div>
+          </div>
+        </HomeGrid>
+      )}
+      {home && !redesigned && (
+        <HomeGrid snapshot={query.data}>
           <div className="home-column">
             {query.isPending && <PlaceholderTile />}
             <CardTile
@@ -1457,9 +1916,6 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
               count={tiles.inbox.length}
               pinned={pinnedTile === "inbox" ? reviewing : null}
               current={reviewing?.item_id || item_id}
-              after={meetingOutcomes.map((review) => (
-                <MeetingReview key={review.key} data={meetings.data} review={review} finish={finishMeeting} />
-              ))}
               row={row}
             />
             <CardTile
@@ -1471,16 +1927,9 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
               row={row}
             />
           </div>
-          <div className="home-column home-side">
-            {engineHome && meetings.isPending && <PlaceholderTile />}
-            {meetings.data && <TodayMeetings data={meetings.data} today={meetingDay} />}
-            {engineHome && <DealsTile />}
-            {engineHome && <ComingUpTile />}
-            {engineHome && <LeadsLine />}
-          </div>
         </HomeGrid>
       )}
-      {home && meetings.isError && (
+      {redesigned && meetings.isError && meetings.data && (
         <p className="home-read-status" role="status">
           Meetings unavailable.
         </p>
@@ -1574,6 +2023,180 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
     </section>
   );
 }
+function CoveredHome({
+  search,
+  itemId,
+  returnHome,
+}: {
+  search: string;
+  itemId: string | null;
+  returnHome: () => void;
+}) {
+  const cache = useQueryClient();
+  const covered = useQuery({
+    queryKey: ["covered-home", itemId],
+    queryFn: ({ signal }) => readCoveredDashboard(signal, itemId),
+    gcTime: 0,
+    staleTime: 0,
+  });
+  const inFlight = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<TakeRequest | null>(null);
+  const [notice, setNotice] = useState<{ text: string; conflict?: true } | null>(null);
+  const ready = !covered.isPending;
+  useEffect(() => {
+    const host = document.getElementById("homeRoot");
+    if (ready && host) markHomeReady(host);
+  }, [ready]);
+
+  async function take(request: TakeRequest) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const refusal = await takeCoveredStep(request);
+      setPending(null);
+      if (!refusal) void cache.invalidateQueries({ queryKey });
+      await covered.refetch();
+      setNotice(refusal ? { text: refusal, conflict: true } : { text: "Step moved to your Home." });
+    } catch (error) {
+      setPending(request);
+      setNotice({ text: message(error), conflict: true });
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }
+
+  function row(card: CoveredCard) {
+    const exact = new URLSearchParams(search);
+    exact.set("card", card.item_id);
+    return (
+      <article className="inbox-row" key={cardKey(card)}>
+        <div className="inbox-copy">
+          <h3>
+            {itemId ? (
+              card.title
+            ) : (
+              <Link to={`?${exact}`} replace>
+                {card.title}
+              </Link>
+            )}
+          </h3>
+          {card.waiting_reason && <p className="inbox-why">{card.waiting_reason}</p>}
+          {!repeatsTitle(card.title, card.presentation?.why) && <p className="inbox-why">{card.presentation?.why}</p>}
+          {card.takeable.map((step) => {
+            const record = step.record_name ?? (step.action_id === card.action_id ? card.context_label : null);
+            return (
+              <div className="home-covered-step" key={step.action_id}>
+                {record && <span>{record}</span>}
+                <button
+                  type="button"
+                  aria-label={record ? `Take this for ${record}` : undefined}
+                  disabled={saving || !!pending || covered.isError || covered.isFetching}
+                  onClick={() => void take({ step, idempotencyKey: crypto.randomUUID() })}
+                >
+                  Take this
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </article>
+    );
+  }
+
+  const data = covered.data;
+  const all = new URLSearchParams(search);
+  all.delete("card");
+  return (
+    <section className="home-inbox home-covered" aria-label="Covered Home">
+      <HomeActions today={day(new Date())} restricted />
+      <header className="home-cover-toolbar">
+        <h2>{data ? `Covering ${data.partner}’s shared work` : "Covered Home"}</h2>
+        <button type="button" disabled={saving} onClick={returnHome}>
+          Return to my Home
+        </button>
+      </header>
+      {itemId && (
+        <Link to={`?${all}`} replace>
+          Back to shared work
+        </Link>
+      )}
+      {notice && (
+        <div role={notice.conflict ? "alert" : "status"} className="home-cover-notice">
+          <p>{notice.text}</p>
+          {pending && (
+            <button type="button" disabled={saving} onClick={() => void take(pending)}>
+              Retry same request
+            </button>
+          )}
+        </div>
+      )}
+      {covered.isPending && <p role="status">Loading shared work…</p>}
+      {covered.isError && (
+        <p role="alert">
+          Shared work could not be loaded.{" "}
+          <button type="button" disabled={covered.isFetching || saving} onClick={() => void covered.refetch()}>
+            Retry
+          </button>
+        </p>
+      )}
+      {data?.missing && <p role="status">This shared step is unavailable.</p>}
+      {data && !data.missing && !data.reminders.length && !data.waiting.length && (
+        <p role="status">No shared steps to cover.</p>
+      )}
+      {data && (
+        <HomeGrid snapshot={data}>
+          <div className="home-column">
+            <CardTile
+              title="Reminders"
+              rows={data.reminders}
+              count={data.reminders.length}
+              current={itemId ?? undefined}
+              grouped
+              row={row}
+            />
+          </div>
+          <div className="home-column">
+            <CardTile
+              title="In motion and waiting"
+              rows={data.waiting}
+              count={data.waiting.length}
+              current={itemId ?? undefined}
+              row={row}
+            />
+          </div>
+        </HomeGrid>
+      )}
+    </section>
+  );
+}
+
+function Home(props: InboxProps) {
+  const { search } = useLocation();
+  const navigate = useNavigate();
+  const cache = useQueryClient();
+  const query = new URLSearchParams(search);
+  const covering = query.get("cover") === "other";
+  const engineHome = document.documentElement.hasAttribute("data-home-today-from-engine");
+  function switchHome(cover: boolean) {
+    const next = new URLSearchParams(search);
+    next.delete("card");
+    if (cover) {
+      void cache.invalidateQueries({ queryKey, refetchType: "none" });
+      next.set("cover", "other");
+    } else next.delete("cover");
+    void navigate({ search: next.toString() }, { replace: !cover });
+  }
+  if (covering && engineHome) {
+    const itemId = query.get("card");
+    return <CoveredHome key={itemId} search={search} itemId={itemId} returnHome={() => switchHome(false)} />;
+  }
+  return <Inbox {...props} coverPartner={engineHome ? () => switchHome(true) : undefined} />;
+}
+
 function LinkedReview({
   itemId,
   client,
@@ -1655,6 +2278,7 @@ export function mountInbox(
   client: InboxClient,
   docLinkRequest?: DocLinkRequest,
   privateDraft?: PrivateReplyDraft,
+  actor?: InboxProps["actor"],
 ) {
   const query = new QueryClient({
     defaultOptions: {
@@ -1673,13 +2297,13 @@ export function mountInbox(
     },
   });
   const root = createRoot(host);
-  const props = { client, docLinkRequest, drafts: createDraftEdits(privateDraft) };
+  const props = { client, docLinkRequest, drafts: createDraftEdits(privateDraft), actor };
   const inbox: ReactNode = <Inbox {...props} />;
   root.render(
     <QueryClientProvider client={query}>
       <BrowserRouter>
         <Routes>
-          <Route path="/" element={inbox} />
+          <Route path="/" element={<Home {...props} />} />
           <Route path="/inbox" element={inbox} />
           <Route path="/inbox.html" element={inbox} />
           <Route path="/inbox/card/:item_id" element={<InboxCard {...props} />} />

@@ -1,3 +1,4 @@
+import { sendOutcome } from "../send-outcome.ts";
 import { type EmailThread, emailThread } from "./email-thread.ts";
 import { type CardReview, type InboxItem, object, type ReviewItem, type ReviewRequest } from "./inbox.tsx";
 
@@ -30,7 +31,8 @@ function draftStatus(status: unknown, failure: string | null) {
   return resendable.get(failure ?? "") ?? "Didn't send. Reply from Outlook.";
 }
 export function draftCardStatus(item: InboxItem) {
-  if (!item.engine_marks || item.source_state === "done") return null;
+  if (!item.engine_marks || item.source_state === "done" || draftDelivery(item) || draftRequiresReview(item))
+    return null;
   const draft = draftReference(item);
   return draft ? draftStatus(draft.status, draft.failureReason) : null;
 }
@@ -65,25 +67,45 @@ export function draftReference(item: ReviewItem) {
       version: item.source_version,
       status: "reply_draft_status" in item ? string(item.reply_draft_status) : null,
       failureReason: "failure_reason" in item ? string(item.failure_reason) : null,
+      delivery: "send_outcome" in item ? item.send_outcome : null,
+      reviewRequired: "review_required" in item && item.review_required === true,
     };
   const fallback = "fallback_reply_draft" in item ? item.fallback_reply_draft : null;
   if (
     object(fallback) &&
     typeof fallback.id === "string" &&
     typeof fallback.version === "string" &&
-    (fallback.status === "approved" || fallback.status === "failed")
+    ["approved", "failed", "sent"].includes(String(fallback.status))
   )
     return {
       id: fallback.id,
       version: fallback.version,
-      status: fallback.status,
+      status: string(fallback.status),
       failureReason: string(fallback.failure_reason),
+      delivery: fallback.send_outcome,
+      reviewRequired: fallback.review_required === true,
     };
   return null;
 }
+export function draftDelivery(item: ReviewItem) {
+  const draft = draftReference(item);
+  const delivery = sendOutcome(draft?.delivery);
+  return delivery && draft && delivery.draft_id === draft.id && String(delivery.version) === draft.version
+    ? delivery
+    : null;
+}
+
+export function draftRequiresReview(item: ReviewItem) {
+  return draftReference(item)?.reviewRequired === true;
+}
+
 export function failedForGood(item: ReviewItem) {
   const draft = draftReference(item);
-  return draft?.status === "failed" && !!draft.failureReason && !mayStillSend(draft.failureReason);
+  if (draft?.reviewRequired) return false;
+  const delivery = draftDelivery(item);
+  return delivery
+    ? delivery.outcome === "failed" && !delivery.retry_eligible
+    : draft?.status === "failed" && !!draft.failureReason && !mayStillSend(draft.failureReason);
 }
 export const hasEngineReview = (item: InboxItem) =>
   Boolean(item.engine_marks && (draftReference(item) || proposalIds(item).length));
@@ -126,7 +148,8 @@ async function answer(rpc: Rpc, name: string, args: unknown, signal?: AbortSigna
     const error = string(value.error) ?? "suggestion_refused";
     if (name === "decide-engine-home-proposal" && error === "already_decided" && value.http_status === 409)
       return value;
-    const resolved = ["draft_changed", "already_decided", "not_found"].includes(error);
+    const replyWrite = name === "submit-engine-home-draft" || name === "retry-engine-home-draft";
+    const resolved = ["already_decided", "not_found"].includes(error) || (error === "draft_changed" && !replyWrite);
     const code = resolved ? "home_review_resolved" : error === "not_mailbox_owner" ? "email_draft_not_owner" : error;
     throw Object.assign(Error(code), { payload: { ...value, error: code } });
   }
@@ -285,12 +308,42 @@ export async function loadEngineReview(rpc: Rpc, item: ReviewItem, signal?: Abor
   };
 }
 
+export type ReplyEvidence = {
+  activityId: string | null;
+  reason: "newer_partner_reply" | "review_evidence_unavailable" | null;
+  happenedAt: string | null;
+  body: string | null;
+};
+
+function replyEvidence(value: Record<string, unknown>, id: unknown): ReplyEvidence {
+  const reason = value.reason;
+  return {
+    activityId: string(id),
+    reason: reason === "newer_partner_reply" || reason === "review_evidence_unavailable" ? reason : null,
+    happenedAt: string(value.review_happened_at),
+    body: string(value.review_body),
+  };
+}
+
+export function refusedReplyEvidence(error: unknown, version: unknown): ReplyEvidence | null {
+  if (!object(error) || !object(error.payload)) return null;
+  const value = error.payload;
+  if (value.error !== "draft_changed" || value.version !== version) return null;
+  const evidence = replyEvidence(value, typeof value.review_body === "string" ? value.review_activity_id : null);
+  return evidence.reason ? evidence : null;
+}
+
+export type EngineDraftReview = Extract<CardReview, { kind: "reply_draft" }> & {
+  thread: EmailThread;
+  sourceActivityId: string | null;
+};
+
 async function loadDraft(
   rpc: Rpc,
   itemId: string,
   draft: { id: string; version: string },
   signal?: AbortSignal,
-): Promise<Extract<CardReview, { kind: "reply_draft" }> & { thread: EmailThread }> {
+): Promise<EngineDraftReview> {
   const { id } = draft;
   const value = await answer(rpc, "read-engine-home-draft", { id }, signal);
   const review = parseDraft(value, itemId, id);
@@ -299,11 +352,7 @@ async function loadDraft(
   return review;
 }
 
-function parseDraft(
-  value: Record<string, unknown>,
-  itemId: string,
-  id: string,
-): Extract<CardReview, { kind: "reply_draft" }> & { thread: EmailThread } {
+function parseDraft(value: Record<string, unknown>, itemId: string, id: string): EngineDraftReview {
   const { subject, body, version, status, to, cc } = value;
   if (
     value.draft_id !== id ||
@@ -321,8 +370,14 @@ function parseDraft(
   });
   const args = { proposal_id: id, base_version: version };
   const recipients = typeof to === "string" && to && typeof cc === "string" && cc ? { to: [to], cc: [cc] } : null;
+  const delivery = sendOutcome(value.send_outcome);
+  const exactDelivery = delivery?.draft_id === id && delivery.version === version ? delivery : null;
+  const evidence =
+    value.review_required === true
+      ? replyEvidence(object(value.review_block) ? value.review_block : {}, value.review_activity_id)
+      : null;
   const failure = string(value.failure_reason);
-  const correctRecipients = status === "failed" && failure === "submission_recipients_invalid";
+  const correctRecipients = !exactDelivery && status === "failed" && failure === "submission_recipients_invalid";
   const operations: Extract<CardReview, { kind: "reply_draft" }>["operations"] =
     status === "pending"
       ? [
@@ -330,14 +385,25 @@ function parseDraft(
           { verb: "dismiss-email-proposal", args },
         ]
       : [];
-  if (recipients && (status === "pending" || (status === "failed" && resendable.has(failure ?? ""))))
+  if (
+    recipients &&
+    (evidence?.activityId ||
+      status === "pending" ||
+      (status === "failed" && !exactDelivery && resendable.has(failure ?? "")))
+  )
     operations.push({
       verb: "submit-email-draft",
-      args: { ...args, subject, body, ...recipients },
+      args: {
+        ...args,
+        subject,
+        body,
+        ...recipients,
+        ...(evidence || (status === "pending" && !attachments.length) ? { delivery_contract: "managed" } : {}),
+      },
     });
-  const statusMessage = draftStatus(status, failure);
+  const statusMessage = exactDelivery || evidence ? null : draftStatus(status, failure);
   const thread = emailThread(value);
-  const sourceId = object(value.source_activity) ? value.source_activity.id : null;
+  const sourceActivityId = object(value.source_activity) ? string(value.source_activity.id) : null;
   return {
     kind: "reply_draft",
     reference: {
@@ -352,11 +418,14 @@ function parseDraft(
     operations,
     sendUnavailableReason: statusMessage || "A reply needs the sender and the other partner’s work email.",
     thread,
-    replyTo: thread.messages.find(({ id }) => id === sourceId)?.sender ?? null,
+    sourceActivityId,
+    replyTo: thread.messages.find(({ id }) => id === sourceActivityId)?.sender ?? null,
     attachments,
     addresses: { to: string(to), cc: string(cc) },
     correctRecipients,
     statusMessage,
+    sendOutcome: exactDelivery,
+    reviewEvidence: evidence,
   };
 }
 
@@ -379,29 +448,45 @@ export async function saveEngineReview(rpc: Rpc, item: ReviewItem, request: Revi
   )
     throw unreadable();
   const { id } = draft;
-  const { idempotency_key, base_version: version, subject, body, reason, document_ids } = args;
+  const {
+    idempotency_key,
+    base_version: version,
+    subject,
+    body,
+    reason,
+    document_ids,
+    review_activity_id,
+    delivery_contract,
+    previous_attempt_id,
+    attempt_id,
+  } = args;
   const base = { id, idempotency_key, version };
   const result =
     verb === "edit-email-draft"
       ? await answer(rpc, "edit-engine-home-draft", { ...base, subject, body })
       : verb === "dismiss-email-proposal"
         ? await answer(rpc, "dismiss-engine-home-draft", { ...base, reason })
-        : verb === "submit-email-draft" && Array.isArray(args.to) && Array.isArray(args.cc)
-          ? await answer(rpc, "submit-engine-home-draft", {
-              ...base,
-              to: args.to[0],
-              cc: args.cc[0],
-              subject,
-              body,
-              document_ids,
-            })
-          : null;
+        : verb === "retry-engine-home-draft"
+          ? await answer(rpc, verb, { ...base, previous_attempt_id, attempt_id, review_activity_id })
+          : verb === "submit-email-draft" && Array.isArray(args.to) && Array.isArray(args.cc)
+            ? await answer(rpc, "submit-engine-home-draft", {
+                ...base,
+                to: args.to[0],
+                cc: args.cc[0],
+                subject,
+                body,
+                document_ids,
+                delivery_contract,
+                review_activity_id,
+              })
+            : null;
   const expected =
     verb === "edit-email-draft" ? "pending" : verb === "dismiss-email-proposal" ? "dismissed" : "approved";
   if (
     !result ||
     result.draft_id !== id ||
     result.status !== expected ||
+    (verb === "retry-engine-home-draft" && typeof result.attempt_id !== "string") ||
     typeof result.version !== "number" ||
     !Number.isSafeInteger(result.version) ||
     result.version <= version

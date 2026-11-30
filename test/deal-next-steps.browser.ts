@@ -592,8 +592,7 @@ test("typed dates preview the same Central day before a next step or critical da
         deal_id: dealId,
         what: "Ask for the example lease",
         due_on: "2026-12-04",
-        replaces: "current",
-        seen_current_step: null,
+        repeat_cadence: null,
       },
     ],
     [

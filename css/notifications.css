@@ -142,3 +142,24 @@ a.row-lead { font-weight: var(--font-weight-strong); }
 :root[data-color-assist="on"] .quiet-banner { border-style: dashed; }
 
 @keyframes details-reveal { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+.updates-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+#updatesTabs[hidden], #filingControls[hidden] { display: none; }
+.updates-tabs [aria-pressed="true"] { border-color: var(--accent); color: var(--accent-ink); }
+[data-scope-count]:not(:empty)::before { content: " · "; }
+#filingControls:not([hidden]) { display: flex; flex-wrap: wrap; }
+#filingDay { min-height: var(--touch); }
+#updateRecord { min-width: 0; background: var(--surface-1); color: var(--fg); border: var(--hairline-width) solid var(--hairline); }
+#updateRecord > header { border-bottom: var(--hairline-width) solid var(--hairline); }
+#updateRecord h1 { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; }
+#updateRecord .shared-record-panel-body { display: grid; gap: var(--space-3); }
+#updateRecord .shared-record-panel-body > * { margin: 0; overflow-wrap: anywhere; }
+#updateRecord form, #updateRecord form label { display: grid; gap: var(--space-2); }
+#updateRecord form textarea { width: 100%; }
+#updateRecord .update-panel-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+@media (min-width: 761px) and (hover: hover), (min-width: 1024px) {
+  .has-app-layout .updates-shell:has(> #updateRecord[open]) { grid-template-columns: minmax(0, 1fr) auto; }
+  .has-app-layout .updates-shell:has(> #updateRecord[open]) > #activityBlock { display: none; }
+  #updateRecord { height: 100%; max-height: 100%; }
+}

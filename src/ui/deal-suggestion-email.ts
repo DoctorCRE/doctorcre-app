@@ -1,4 +1,4 @@
-import { emailThread } from "./home/email-thread.ts";
+import { type EmailThread, emailThread } from "./home/email-thread.ts";
 import { object } from "./home/inbox.tsx";
 import { sourceExcerptText } from "./home/source-excerpt.ts";
 
@@ -45,16 +45,21 @@ export function suggestionEmail(read: unknown, emailId: string): SuggestionEmail
   };
 }
 
-type ConversationMessage = SuggestionEmail & { earlier: string[] };
+type ConversationMessage = SuggestionEmail &
+  Pick<EmailThread["messages"][number], "id" | "sendOutcome"> & {
+    earlier: string[];
+  };
 
 /** A filed email's conversation as the engine answers it, oldest first, each message with its folded earlier text. */
 export function emailConversation(read: unknown): ConversationMessage[] {
   const { messages } = object(read) ? emailThread(read) : { messages: [] };
-  return messages.map(({ sender, occurredAt, body, folded }) => ({
+  return messages.map(({ id, sender, occurredAt, body, folded, sendOutcome }) => ({
+    id,
     sender: sender ?? "an unknown sender",
     occurredAt,
     sent: sentAt.format(new Date(occurredAt)),
     paragraphs: paragraphs(body),
     earlier: paragraphs(folded),
+    sendOutcome,
   }));
 }

@@ -3,8 +3,9 @@ import * as z from "zod";
 type RecordKind = "deal" | "lead" | "client" | "vendor";
 type Reference<Kind extends string = string> = { kind: Kind; id: string };
 type Parent = Reference<RecordKind>;
+type BesideKind = RecordKind | "home_item";
 
-export type PanelSelection = { parent: Parent } & (
+export type PanelSelection = { parent: Reference<BesideKind> } & (
   | { source?: never; item?: never }
   | { source: Reference; item?: Reference }
 );
@@ -57,7 +58,7 @@ type Editor =
   | { kind: "saving" }
   | { kind: "dirty"; focus: HTMLElement; confirmDiscard(): boolean | Promise<boolean> };
 
-type Host = { key: string; nativeKind?: RecordKind; besideKinds: readonly RecordKind[] };
+type Host = { key: string; nativeKind?: RecordKind; besideKinds: readonly BesideKind[] };
 
 type Options = {
   host: HTMLElement;
@@ -67,6 +68,7 @@ type Options = {
   partner: string | null;
   hostFor(url: URL): Host;
   renderHost(url: URL): void;
+  onHistoryWrite?(): void;
   capturePosition(): Position;
   restorePosition(position: Position): void;
   focusTargets(returnKey: string | null): {
@@ -75,7 +77,7 @@ type Options = {
     heading: HTMLElement;
   };
   editor(): Editor;
-  escapeOwned?(): boolean;
+  escapeOwned?(selection: PanelSelection | null): boolean;
   read(selection: PanelSelection, context: { mode: Mode; partner: string; signal: AbortSignal }): Promise<PanelRead>;
 };
 
@@ -244,6 +246,7 @@ export function mountRecordPanel(options: Options) {
     if (keepPanelState) Object.assign(state, { recordPanel: next });
     else Reflect.deleteProperty(state, "recordPanel");
     history[method](state, "", next.path);
+    options.onHistoryWrite?.();
   }
 
   const hostKey = (path: string) => options.hostFor(url(path)).key;
@@ -295,7 +298,7 @@ export function mountRecordPanel(options: Options) {
       }
       title.textContent = result.title;
       result.render(body);
-      expand.hidden = selection.mode !== "beside";
+      expand.hidden = selection.mode !== "beside" || selection.selection.parent.kind === "home_item";
     } catch {
       if (current.signal.aborted) return;
       body.replaceChildren(retry);
@@ -535,8 +538,10 @@ export function mountRecordPanel(options: Options) {
   function expandRecord() {
     return move(() => {
       if (selection.mode !== "beside" || !selection.selection) return;
+      const { kind, id } = selection.selection.parent;
+      if (kind === "home_item") return;
       const beside = currentPoint();
-      write(pagePath(selection.selection.parent), "pushState", { origin: entry.origin, beside });
+      write(pagePath({ kind, id }), "pushState", { origin: entry.origin, beside });
     });
   }
 
@@ -586,7 +591,12 @@ export function mountRecordPanel(options: Options) {
 
   function keydown(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || event.repeat) return;
-    if (event.key === "Escape" && selection.mode !== "host" && !options.escapeOwned?.() && !modalOpen()) {
+    if (
+      event.key === "Escape" &&
+      selection.mode !== "host" &&
+      !options.escapeOwned?.(selection.selection) &&
+      !modalOpen()
+    ) {
       event.preventDefault();
       void closeRecord();
       return;
@@ -613,7 +623,7 @@ export function mountRecordPanel(options: Options) {
     "cancel",
     (event) => {
       event.preventDefault();
-      if (!options.escapeOwned?.()) void closeRecord();
+      if (selection.mode !== "host" && !options.escapeOwned?.(selection.selection)) void closeRecord();
     },
     subscription,
   );

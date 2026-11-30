@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
+import { expect } from "@playwright/test";
 import type { Locator } from "playwright";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
@@ -85,8 +86,7 @@ async function openDeal(
     rejectNote?: () => Promise<Response | undefined>;
     [fact: string]: unknown;
   } = {},
-  engineSignIn = false,
-  theme?: "light" | "dark",
+  { engineSignIn = false, theme }: { engineSignIn?: boolean; theme?: "light" | "dark" } = {},
 ) {
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
@@ -99,6 +99,11 @@ async function openDeal(
   t.after(() => server.close());
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width, height } });
+  if (theme) {
+    await page.addInitScript((choice) => {
+      localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme: choice }));
+    }, theme);
+  }
   t.after(async () => {
     try {
       await page.unrouteAll({ behavior: "ignoreErrors" });
@@ -116,6 +121,12 @@ async function openDeal(
   const noteTargets: unknown[] = [];
   const { thread = [], rejectNote, ...facts } = extra;
   const notes = [...thread];
+  let ownStep = {
+    ...step(1, "joe", "Tour the three shortlisted suites", "2026-11-27"),
+    display_title: "Tour the shortlisted suites",
+    display_instruction: instruction,
+    repeat_cadence: null,
+  };
   const deal = () => ({
     id: dealId,
     deal_id: dealId,
@@ -131,10 +142,7 @@ async function openDeal(
     client_portal_url: "https://example.com/portal/cedar",
     next_deal_saves: true,
     next_actions: [
-      step(1, "joe", "Tour the three shortlisted suites", "2026-11-27", {
-        display_title: "Tour the shortlisted suites",
-        display_instruction: instruction,
-      }),
+      ownStep,
       step(2, "dell", "Send the client the market survey", "2026-11-30", { display_instruction: instruction }),
       step(3, "dell", "Call the landlord about the second floor", "2026-12-02"),
     ],
@@ -180,10 +188,19 @@ async function openDeal(
           date.status = body.resolution ?? "open";
           return Response.json({ critical_date_id: date.id, status: date.status });
         }
-        if (request.method === "POST" && path === "/api/engine/next-steps") {
-          const body = await request.json();
-          writes.push([path, { deal: body.deal_id, what: body.what }]);
-          return Response.json({ next_step_id: lateId }, { status: 201 });
+        if (request.method === "POST" && path === `/api/engine/next-steps/${ownStep.id}/changes`) {
+          const { idempotency_key: _key, ...body } = await request.json();
+          writes.push([path, body]);
+          ownStep = {
+            ...ownStep,
+            description: body.what,
+            display_title: body.what,
+            display_instruction: body.what,
+            due_on: body.due_on,
+            repeat_cadence: body.repeat_cadence,
+            change_id: ownStep.change_id + 1,
+          };
+          return Response.json({ next_step_id: ownStep.id, change_id: ownStep.change_id });
         }
         if (request.method === "POST" && path === `/api/engine/deals/${dealId}/critical-dates`) {
           const body = await request.json();
@@ -240,20 +257,35 @@ async function openDeal(
   return { page, writes, noteTargets };
 }
 
-for (const width of [390, 1440]) {
-  test(`a failed note save restores only its original deal draft at ${width}`, async (t) => {
+for (const [width, engineSignIn] of [
+  [390, false],
+  [1440, false],
+  [390, true],
+  [1440, true],
+] as const) {
+  test(`a failed note save restores only its original deal draft at ${width} with ${engineSignIn ? "shared" : "legacy"} notes`, async (t) => {
     let refuseSave = true;
     const requestStarted = Promise.withResolvers<void>();
     const finishSave = Promise.withResolvers<void>();
     t.after(() => finishSave.resolve());
-    const { page, writes } = await openDeal(t, width, 820, [], [], {
-      async rejectNote() {
-        if (!refuseSave) return;
-        requestStarted.resolve();
-        await finishSave.promise;
-        return Response.json({ error: "invalid_field_value" }, { status: 422 });
+    const { page, writes } = await openDeal(
+      t,
+      width,
+      820,
+      [],
+      [],
+      {
+        async rejectNote() {
+          if (!refuseSave) return;
+          requestStarted.resolve();
+          await finishSave.promise;
+          return engineSignIn
+            ? Response.json({ error: "unavailable" }, { status: 503 })
+            : Response.json({ error: "invalid_field_value" }, { status: 422 });
+        },
       },
-    });
+      { engineSignIn },
+    );
     const note = page.getByRole("textbox", { name: "Deal note", exact: true });
     await note.fill("Unsent cedar note");
     await note.press("Enter");
@@ -262,14 +294,26 @@ for (const width of [390, 1440]) {
     await page.getByRole("button", { name: "Example Maple Practice", exact: true }).click();
     await page.getByRole("heading", { name: "Example Maple Practice", exact: true }).waitFor();
     await note.fill("New maple draft");
-    finishSave.resolve();
-    await page.locator(`[data-op="activity-note:${dealId}"][data-state="refused"]`).waitFor({ state: "attached" });
+    if (engineSignIn) {
+      const refused = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/api/engine/activities" && response.status() === 503,
+      );
+      finishSave.resolve();
+      await refused;
+    } else {
+      finishSave.resolve();
+      await page.locator(`[data-op="activity-note:${dealId}"][data-state="refused"]`).waitFor({ state: "attached" });
+    }
     assert.deepEqual(writes, [["/api/engine/activities", "Unsent cedar note"]]);
     assert.equal(await note.inputValue(), "New maple draft");
     await page.locator("#panelClose").click();
     await page.getByRole("button", { name: "Example Cedar Dental Relocation", exact: true }).click();
-    await note.waitFor();
-    assert.equal(await note.inputValue(), "Unsent cedar note");
+    await expect(note).toHaveValue("Unsent cedar note");
+    if (engineSignIn) {
+      await expect(note.locator("xpath=ancestor::form").getByRole("status")).toHaveText(
+        "Note couldn’t be confirmed. Retry to check the save.",
+      );
+    }
 
     await t.test("Activity resubmits the restored note as edited in Overview", async () => {
       const revised = "Revised cedar note";
@@ -278,10 +322,11 @@ for (const width of [390, 1440]) {
       await page.getByRole("tab", { name: "Activity" }).click();
       const activityNote = page.getByRole("textbox", { name: "Note", exact: true });
       const displayed = await activityNote.inputValue();
-      const saved = page.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname === "/mcp" &&
-          response.request().postData()?.includes('"add-deal-note"') === true,
+      const saved = page.waitForResponse((response) =>
+        engineSignIn
+          ? new URL(response.url()).pathname === "/api/engine/activities" && response.request().method() === "POST"
+          : new URL(response.url()).pathname === "/mcp" &&
+            response.request().postData()?.includes('"add-deal-note"') === true,
       );
       await page.getByRole("button", { name: "Add note", exact: true }).click();
       await saved;
@@ -290,6 +335,17 @@ for (const width of [390, 1440]) {
       await page.getByRole("button", { name: new RegExp(revised) }).waitFor();
       assert.equal(await activityNote.inputValue(), "");
     });
+    if (engineSignIn) {
+      await page.locator("#panelClose").click();
+      await page.getByRole("button", { name: "Example Maple Practice", exact: true }).click();
+      await expect(note).toHaveValue("New maple draft");
+      await page.evaluate(`import("/js/pipeline.js").then(async ({ state }) => {
+        const read = state.client.getBoard;
+        state.client.getBoard = async (...args) => ({ ...(await read(...args)), actor: "dell" });
+        await state.boardSync.refreshBoard({ reason: "synthetic-account-change" });
+      })`);
+      await expect(note).toHaveValue("");
+    }
   });
 }
 
@@ -300,7 +356,7 @@ const box = async (locator: Locator) => {
 };
 
 test("Next steps opens Ask Doc for this deal's follow-up", async (t) => {
-  const { page, writes } = await openDeal(t, 1280, 720, [], fourDates(), {}, true);
+  const { page, writes } = await openDeal(t, 1280, 720, [], fourDates(), {}, { engineSignIn: true });
   const action = page.getByRole("region", { name: "Next steps" }).getByRole("link", { name: "Ask Doc for an update" });
   await action.waitFor({ timeout: 5000 });
   const url = new URL((await action.getAttribute("href")) ?? "", page.url());
@@ -529,6 +585,66 @@ for (const [width, height] of laptops)
     const event = await box(email);
     assert.ok(event.height <= 64 && event.height >= 34, `a two-line activity row is 34 to 64px, not ${event.height}`);
   });
+
+for (const [width, height] of [
+  [390, 844],
+  [1440, 900],
+] as const)
+  for (const theme of ["light", "dark"] as const)
+    test(`Deal Activity marks the exact outgoing message at ${width}x${height} in ${theme}`, async (t) => {
+      const neighbor = {
+        activity_id: "00000000-0000-4000-8000-00000000e010",
+        sender_name: "Example Broker",
+        happened_at: "2026-11-24T15:00:00Z",
+        body: "Can we tour the larger suite?",
+        folded: null,
+      };
+      const outgoingId = "00000000-0000-4000-8000-00000000e011";
+      const outgoing = {
+        activity_id: outgoingId,
+        sender_name: "Joe",
+        happened_at: "2026-11-24T15:30:00Z",
+        body: "The tour is confirmed.",
+        folded: null,
+        send_outcome: {
+          outcome: "confirmed_sent",
+          draft_id: "00000000-0000-4000-8000-00000000e012",
+          version: 3,
+          attempt_id: "00000000-0000-4000-8000-00000000e013",
+          email_activity_id: outgoingId,
+          failure_reason: null,
+          retry_eligible: false,
+        },
+      };
+      const correspondence = [
+        { ...neighbor, kind: "email", subject: "Suite tour request" },
+        { ...outgoing, kind: "email", subject: "Suite tour reply", direction: "outbound" },
+      ];
+      const { page } = await openDeal(t, width, height, [], fourDates(), { correspondence }, { theme });
+      assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+      for (const { activity_id } of correspondence) {
+        await page.route(`**/api/engine/deals/${dealId}/emails/${activity_id}`, (route) =>
+          route.fulfill({ json: { thread: [neighbor, outgoing] } }),
+        );
+      }
+      await page.getByRole("tab", { name: "Activity" }).click();
+      const activity = page.getByRole("tabpanel", { name: "Activity" });
+      for (const { subject } of correspondence) {
+        await activity.getByRole("button", { name: new RegExp(`^${subject}`) }).click();
+        const pane = activity.getByRole("region", { name: subject });
+        await pane.getByText(outgoing.body, { exact: true }).waitFor();
+        const messages = pane.getByRole("article");
+        const confirmed = messages.filter({ hasText: outgoing.body });
+        const unmarked = messages.filter({ hasText: neighbor.body });
+        const mark = confirmed.getByText("Confirmed sent", { exact: true });
+        assert.equal(await messages.count(), 2);
+        assert.equal(await mark.count(), 1, "the outgoing message has exactly one confirmation mark");
+        assert.ok(await mark.isVisible());
+        assert.match(await confirmed.ariaSnapshot(), /text: Confirmed sent/);
+        assert.equal(await unmarked.getByText(/^(Confirmed sent|Pending|Failed)$/).count(), 0);
+        await pane.getByRole("button", { name: /^(Close|Back)$/ }).click();
+      }
+    });
 
 const noteAt = (n: number) => ({
   id: `00000000-0000-4000-8000-0000000e10${String(n).padStart(2, "0")}`,
@@ -1236,7 +1352,7 @@ for (const [width, height] of [
 ] as const) {
   for (const theme of ["light", "dark"] as const) {
     test(`Quick add saves a step and note on the open Deal at ${width}px in ${theme}`, async (t) => {
-      const { page, writes, noteTargets } = await openDeal(t, width, height, [], fourDates(), {}, false, theme);
+      const { page, writes, noteTargets } = await openDeal(t, width, height, [], fourDates(), {}, { theme });
       await page.locator(`html[data-theme=${theme}]`).waitFor();
       const plus = page.getByRole("button", { name: "Quick add" });
       const picker = page.getByRole("dialog", { name: "Add a record" });
@@ -1250,9 +1366,19 @@ for (const [width, height] of [
       const step = page.locator("#dealUpdateStep");
       assert.equal(await step.evaluate((el) => el === document.activeElement), true);
       await step.fill("Send the example survey");
+      await page.getByLabel("Repeat", { exact: true }).selectOption("every_week");
       await page.getByRole("button", { name: "Save next step" }).click();
-      await page.waitForFunction(() => document.querySelector("#detailUpdateStatus")?.textContent?.includes("saved"));
-      assert.deepEqual(writes[0], ["/api/engine/next-steps", { deal: dealId, what: "Send the example survey" }]);
+      await page.getByText("Repeats · Every week", { exact: true }).waitFor();
+      assert.deepEqual(writes[0], [
+        "/api/engine/next-steps/00000000-0000-4000-8000-00000000a001/changes",
+        {
+          seen_change_id: 3,
+          strict_version: true,
+          due_on: "2026-11-27",
+          repeat_cadence: "every_week",
+          what: "Send the example survey",
+        },
+      ]);
 
       await choose("Note");
       const note = page.getByRole("textbox", { name: "Deal note", exact: true });

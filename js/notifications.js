@@ -1,3 +1,4 @@
+import { fetchRead } from "./current-read.mjs";
 import { createPageBudget } from './read-budget.mjs';
 import { createCommandDock } from "./command-dock.js";
 import { performCommand } from "./command-feedback.mjs";
@@ -6,12 +7,12 @@ import { createLiveClient } from "./live-client.js";
 import { privateSession, sessionFetch } from "./private-session.js";
 import { resolveDealroomBoot, updatesFromEngine } from "./boot-mode.js";
 import { mountNotificationBadge, mountPrefs, renderNotificationBadge } from "./shell.js";
-import { BUSINESS_TIME_ZONE, meetingTime } from "./business-date.js";
+import { BUSINESS_TIME_ZONE, businessDay, meetingTime } from "./business-date.js";
 import {
   PREFERENCE_OPERATION_KEY, QUIET_SUPPRESSED_MARK,
   acknowledgeArgs, acknowledgeOperationKey, activityRows, assistantRunLine, changeRows, classifyPreferenceFailure, foldChanges, groupByDay, groupRecords,
   classifyPreferenceReadFailure, classifyReadFailure, enginePreferenceArgs, feedState, updateFailure,
-  notificationCards, unreadCards, preferenceState, preferenceSummary, preferenceView,
+  notificationCards, parseChangesPage, parseFilings, parseUpdates, unreadCards, preferenceState, preferenceSummary, preferenceView,
   quietNowBanner, setPreferenceArgs, unreadLine, validFeedPayload,
   preferenceSaveView, preferenceTimeLabel,
 } from "./notifications-model.js";
@@ -41,9 +42,53 @@ const view = {
   activity: { state: "pending" },
   preference: { state: "pending" },
   unreadOnly: false,
+  tab: "all",
+  day: null,
 };
 
 let client = null;
+let recordPanel = null;
+let scopedUpdates = false;
+const tabButtons = [...document.querySelectorAll("[data-updates-tab]")];
+const scopeCounts = new Map();
+const checkingFilings = new Set();
+const personalTab = tab => tab === "tour_feedback" || tab === "asks";
+const personalFeed = () => view.tab === "all" || personalTab(view.tab);
+const FEED_PATH = "/api/engine/updates";
+
+async function engineRequest(path, init) {
+  const response = await fetchRead(path, init);
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw Object.assign(new Error("Updates request unavailable"), { status: response.status, payload });
+  return payload;
+}
+
+function engineWrite(path, body = {}) {
+  return engineRequest(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+function scopedPath(tab, unreadOnly, day, before = null) {
+  const query = new URLSearchParams();
+  if (tab === "partner") query.set("scope", "partner");
+  else if (tab === "filings") query.set("day", day);
+  else {
+    if (tab !== "all") query.set("tab", tab);
+    if (unreadOnly && tab !== "client_portal") query.set("unread_only", "true");
+  }
+  if (before) query.set("before", before);
+  const resource = tab === "partner" ? "/changes" : tab === "filings" ? "/filings" : "";
+  return `${FEED_PATH}${resource}${query.size ? `?${query}` : ""}`;
+}
+
+async function readScope(tab, unreadOnly, day, before = null) {
+  const payload = await engineRequest(scopedPath(tab, unreadOnly, day, before));
+  if (tab === "client_portal" && payload?.available === false) return payload;
+  if (tab === "partner") {
+    const page = parseChangesPage(payload);
+    return { changes: page.changes, next_before: page.cursor.before };
+  }
+  return tab === "filings" ? parseFilings(payload, day) : parseUpdates(payload);
+}
 const sources = {
   engine: {
     feed: () => client.updates(),
@@ -114,12 +159,12 @@ const byDayHtml = (rows, rowsHtml) => groupByDay(rows, savedZone())
 const openRows = new Set();
 
 /** A compact row: its title opens it, and everything in `more` stays folded until then. */
-function rowHtml({ key, chip = "", lead = "", title, detail, meta = "", actions = "", more = "", attrs = "" }) {
+function rowHtml({ key, source, chip = "", lead = "", title, detail, meta = "", actions = "", more = "", attrs = "" }) {
   const open = openRows.has(key);
   const panel = `more-${key.replace(/[^\w-]/g, "_")}`;
-  return `<li class="update-row" data-row="${escapeHtml(key)}"${open ? " data-open" : ""} ${attrs}>
+  return `<li class="update-row" data-row="${escapeHtml(key)}"${source ? ` data-source-kind="${source}"` : ""}${open ? " data-open" : ""} ${attrs}>
     ${chip}
-    <h3 class="row-title">${lead}<button type="button" class="row-toggle" aria-expanded="${open}" aria-controls="${escapeHtml(panel)}">${escapeHtml(title)}</button></h3>
+    <h3 class="row-title">${lead}<button type="button" class="row-toggle" ${source ? 'aria-haspopup="dialog"' : `aria-expanded="${open}" aria-controls="${escapeHtml(panel)}"`}>${escapeHtml(title)}</button></h3>
     <span class="row-meta">${meta}</span>
     <p class="note-subject">${escapeHtml(detail)}</p>
     <div class="row-act">${actions}</div>
@@ -133,8 +178,11 @@ function cardHtml(card) {
     .join("")}</ul>` : "";
   const unread = card.reading?.kind === "unread";
   const routed = card.link.path && card.link.href;
+  const beside = scopedUpdates && (card.kind !== "home_update" || (routed && recordPanel?.canOpen(card.kind, card.id, routed)))
+    ? card.kind : null;
+  const linkTarget = beside === "home_update" ? 'data-open-beside aria-haspopup="dialog"' : 'target="_blank" rel="noopener"';
   const link = routed
-    ? `<span class="note-link" data-link="routed"><a href="${escapeHtml(card.link.href)}" target="_blank" rel="noopener"${unread ? ` data-open-unread="${escapeHtml(card.id)}"` : ""}>${escapeHtml(card.link.label)}</a></span>`
+    ? `<span class="note-link" data-link="routed"><a href="${escapeHtml(card.link.href)}" ${linkTarget}${unread && card.kind !== "partner_ask" ? ` data-open-unread="${escapeHtml(card.id)}"` : ""}>${escapeHtml(card.link.label)}</a></span>`
     : "";
   const unrouted = card.link.path && !routed ? `<p class="note-link" data-link="unrouted">${escapeHtml(card.link.sentence)}</p>` : "";
   const quiet = card.quietSuppressed
@@ -149,6 +197,7 @@ function cardHtml(card) {
     : card.read ? "" : `<button class="btn" type="button" data-ack="${escapeHtml(card.id)}">Acknowledge</button>`;
   return rowHtml({
     key: card.id,
+    source: beside,
     attrs: `${card.reading ? "" : `data-priority="${card.severity === "failure" ? "overdue" : "deadline"}" `}data-notification="${escapeHtml(card.id)}"${unreadRow ? " data-unread" : ""}`,
     chip: card.severityLabel ? `<span class="severity-chip" data-severity="${escapeHtml(card.severity || "")}">${escapeHtml(card.severityLabel)}</span>` : "",
     title: card.reason,
@@ -172,15 +221,21 @@ function toggleRow(row) {
  * Repaints a list and keeps keyboard focus on the row it was in, or on the row
  * that took its place when that row left the list.
  */
+const paintedLists = new WeakMap();
+
 function paintList(list, html) {
   const rowsOf = () => [...list.querySelectorAll(".update-row[data-row]")];
   const row = document.activeElement?.closest(".update-row[data-row]");
   const index = row ? rowsOf().indexOf(row) : -1;
+  if (paintedLists.get(list) === html) return;
+  paintedLists.set(list, html);
+  const scroll = list.scrollTop;
   list.innerHTML = html;
+  list.scrollTop = scroll;
   if (index < 0) return;
   const rows = rowsOf();
   const target = rows.find((next) => next.dataset.row === row.dataset.row) ?? rows[Math.min(index, rows.length - 1)];
-  target?.querySelector(".row-toggle").focus();
+  target?.querySelector(".row-toggle").focus({ preventScroll: true });
 }
 
 /** A click anywhere on a row that is not one of its own controls opens or closes it. */
@@ -188,18 +243,55 @@ function onRowClick(event) {
   const target = event.target instanceof Element ? event.target : null;
   const row = target?.closest(".update-row[data-row]");
   // A row inside an open run sits in the run's panel, so only the row's own panel is off limits.
-  if (!row || row.contains(target.closest(".row-more")) || (target.closest("a, button") && !target.closest(".row-toggle"))) return false;
+  if (!row || row.contains(target.closest(".row-more"))) return false;
+  const control = target.closest("a, button");
+  const besideLink = control?.matches("a[data-open-beside]");
+  if (control && !besideLink && !control.matches(".row-toggle")) return false;
+  if (besideLink && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return false;
+  if (recordPanel && row.dataset.sourceKind) {
+    const link = row.querySelector(".note-link a, .row-lead")?.getAttribute("href");
+    if (link && recordPanel.open(row.dataset.sourceKind, row.dataset.row, link)) {
+      if (besideLink) event.preventDefault();
+      return !besideLink;
+    }
+  }
+  if (besideLink) return false;
   toggleRow(row);
   return true;
 }
 
-const currentFeedState = () => feedState(view.feed, {
-  ...(source === sources.old ? { after: view.after, limit: LIMIT } : {}),
-  unreadOnly: view.unreadOnly,
-});
+function currentFeedState() {
+  const read = view.feed;
+  const payload = read.state === "read" ? read.payload : null;
+  if (payload?.available === false) return { state: "empty", sentence: "Client portal updates are unavailable" };
+  if (payload?.filings || payload?.changes) {
+    if (payload.filings?.length || payload.changes?.length) return { state: "ready", sentence: null };
+    return { state: "empty", sentence: payload.filings ? "No filings for this day" : "No recent partner activity" };
+  }
+  if (scopedUpdates && view.unreadOnly && payload?.updates.length === 0) {
+    return { state: "empty", sentence: "No unread updates" };
+  }
+  return feedState(read, {
+    ...(source === sources.old ? { after: view.after, limit: LIMIT } : {}),
+    unreadOnly: view.unreadOnly,
+  });
+}
+
+function filingHtml(row) {
+  return rowHtml({
+    key: row.change_id,
+    source: row.open_url ? "filing" : null,
+    title: row.subject || "Email filing",
+    detail: [row.deal_name, row.sender_name].filter(Boolean).join(" · "),
+    meta: `<span class="row-clock">${escapeHtml(meetingTime(row.filed_at, savedZone()))}</span>`,
+    actions: `${row.open_url ? `<span class="note-link"><a href="${escapeHtml(row.open_url)}">Open filing review</a></span>` : ""}
+      ${row.checked_at ? '<span class="read-mark">Checked</span>' : `<button class="btn" type="button" data-filing-check="${row.change_id}"${checkingFilings.has(row.change_id) ? " disabled" : ""}>Check</button>`}`,
+  });
+}
 
 function renderFeed() {
   const read = view.feed;
+  const payload = read.state === "read" ? read.payload : null;
   $("feedAsOf").textContent = asOf(read);
   const state = currentFeedState();
   const block = $("feedState");
@@ -211,22 +303,37 @@ function renderFeed() {
   retry.title = failed ? "" : "Refresh";
   if (failed) retry.removeAttribute("aria-label");
   else retry.setAttribute("aria-label", "Refresh");
-  const hint = $("feedStateHint");
-  if (hint) hint.textContent = FEED_HINT[state.state] || "";
+  $("feedStateHint").textContent = FEED_HINT[state.state] || "";
   block.hidden = state.state === "ready";
-  const payload = read.state === "read" ? read.payload : null;
-  renderNotificationBadge(payload?.unread_count);
+  if (view.tab === "all") renderNotificationBadge(payload?.unread_count);
   const markAll = $("markAllRead");
-  const shown = unreadUpdateIds().length;
-  markAll.hidden = shown === 0;
-  markAll.textContent = payload?.unread_count > shown ? "Mark shown as read" : "Mark all read";
+  markAll.hidden = !personalFeed() || !(scopedUpdates ? payload?.unread_count : unreadUpdateIds().length);
+  if (scopedUpdates) markAll.disabled = Boolean(commandState[markAllOperation(view.tab)]);
   const unread = unreadLine(payload);
   $("unreadLine").textContent = unread;
   announceFeed(state.sentence || unread);
-  const cards = unreadCards(notificationCards(payload, undefined, savedZone()), view.unreadOnly);
-  paintList($("feedList"), byDayHtml(cards, (dayCards) => dayCards.map(cardHtml).join("")));
-  const unreadOnly = $("unreadOnly");
-  if (unreadOnly) unreadOnly.setAttribute("aria-pressed", String(view.unreadOnly));
+  if (payload?.filings) {
+    paintList($("feedList"), byDayHtml(payload.filings.map(row => ({ ...row, at: row.filed_at })), rows => rows.map(filingHtml).join("")));
+  } else if (payload?.changes) {
+    paintList($("feedList"), byDayHtml(changeRows(payload.changes, savedZone()), rows => rows.map(row => changeHtml([row], true)).join("")));
+  } else {
+    const cards = unreadCards(notificationCards(payload, undefined, savedZone()), view.unreadOnly);
+    paintList($("feedList"), byDayHtml(cards, rows => rows.map(cardHtml).join("")));
+  }
+  $("unreadOnly").hidden = !personalFeed();
+  $("unreadOnly").setAttribute("aria-pressed", String(view.unreadOnly));
+  $("filingControls").hidden = view.tab !== "filings";
+  $("filingDay").value = view.day ?? "";
+  $("filingCount").textContent = payload?.filings ? `${payload.checked_count} of ${payload.total_count} checked` : "";
+  $("feedMore").hidden = !payload?.next_before;
+  $("feedMore").disabled = Boolean(read.loadingMore);
+  $("feedMoreState").textContent = read.moreFailed ? "Couldn’t load more updates." : "";
+  for (const button of tabButtons) {
+    const tab = button.dataset.updatesTab;
+    button.setAttribute("aria-pressed", String(tab === view.tab));
+    const count = button.querySelector("[data-scope-count]");
+    if (count) count.textContent = scopeCounts.get(tab) ? ` ${scopeCounts.get(tab)} unread` : "";
+  }
   const banner = $("quietNowBanner");
   const sentence = quietNowBanner(payload, view.preference.payload);
   banner.textContent = sentence || "";
@@ -275,11 +382,12 @@ const recordName = (row, className = "") => row.link?.href
   : `<span class="${className}">${escapeHtml(row.subject)}</span>`;
 
 /** One change led by its record and action, or a run of the same change folded into one row that lists its records. */
-function changeHtml(group) {
+function changeHtml(group, beside = false) {
   const [row] = group;
   const many = group.length > 1;
   return rowHtml({
     key: `activity:${group.at(-1).id}`,
+    source: beside && row.link?.href && recordPanel?.canOpen("partner_change", row.id, row.link.href) ? "partner_change" : null,
     attrs: 'data-priority="ordinary"',
     lead: many ? "" : `${recordName(row, "row-lead")}<span class="row-sep"> · </span>`,
     title: many ? `${group.length} records · ${row.verb}` : row.verb,
@@ -314,11 +422,11 @@ const NOTHING_YET = "No updates yet";
 function renderEmpty() {
   const feed = currentFeedState();
   const activity = view.activity;
-  const both = !view.unreadOnly && feed.state === "empty" && activity.state === "read" && !activity.refreshFailed && !activityRowsOf(activity.payload).length;
+  const both = view.tab === "all" && !view.unreadOnly && feed.state === "empty" && activity.state === "read" && !activity.refreshFailed && !activityRowsOf(activity.payload).length;
   $("feedStateTitle").textContent = both ? NOTHING_YET : feed.sentence || "";
   if (both) announceFeed(NOTHING_YET);
   // The old change feed retires when Deals reads move to the engine before its saves do.
-  $("activityBlock").hidden = both || activity.state === "retired" || activity.state === "pending";
+  $("activityBlock").hidden = view.tab !== "all" || both || activity.state === "retired" || activity.state === "pending";
 }
 
 function renderActivity() {
@@ -352,20 +460,73 @@ function render() {
  * CODE, which is what tells a decision apart from a silence; the server's own
  * text is never carried into the sentence a person reads.
  */
-async function takeFeed() {
-  const pending = view.feed.state === "read" ? { ...view.feed, refreshing: true } : { state: "pending" };
+function mergeFeed(prior, page) {
+  const field = page.changes ? "changes" : "updates";
+  return { ...page, [field]: uniqueChanges([...(prior?.[field] ?? []), ...page[field]]) };
+}
+
+async function takeFeed({ more = false, keepExtent = false, restoreExtent = 0 } = {}) {
+  const prior = view.feed;
+  const before = more ? prior.payload?.next_before : null;
+  if (more && (!before || prior.loadingMore)) return;
+  const pending = prior.state === "read"
+    ? { ...prior, loadingMore: more }
+    : { state: "pending" };
   view.feed = pending;
-  render();
+  const { tab, unreadOnly, day } = view;
+  renderFeed();
   try {
-    const payload = await source.feed();
+    let payload = scopedUpdates ? await readScope(tab, unreadOnly, day, before) : await source.feed();
     if (view.feed !== pending) return;
     if (source === sources.old && !validFeedPayload(payload)) throw new Error("Invalid notification feed");
+    if (more) {
+      if (payload.next_before === before) throw new Error("Updates cursor did not advance");
+      payload = mergeFeed(prior.payload, payload);
+    }
+    if ((keepExtent || restoreExtent) && payload.next_before) {
+      const field = payload.changes ? "changes" : "updates";
+      const takePage = createPageBudget();
+      // eslint-disable-next-line no-restricted-syntax -- The shared read budget stops after at most 100 pages.
+      while (payload.next_before && payload[field].length < Math.max(restoreExtent, prior.payload?.[field]?.length ?? 0)) {
+        takePage();
+        const cursor = payload.next_before;
+        const page = await readScope(tab, unreadOnly, day, cursor);
+        if (view.feed !== pending) return;
+        if (page.next_before === cursor) throw new Error("Updates cursor did not advance");
+        payload = mergeFeed(payload, page);
+      }
+    }
+    if (personalTab(tab)) scopeCounts.set(tab, payload.unread_count);
     view.feed = { state: "read", payload, observed_at: new Date().toISOString() };
   } catch (error) {
     if (view.feed !== pending) return;
-    view.feed = classifyReadFailure(error);
+    view.feed = more ? { ...prior, loadingMore: false, moreFailed: true } : classifyReadFailure(error);
   }
-  render();
+  renderFeed();
+}
+
+function syncScope(url) {
+  const query = url.searchParams;
+  const tab = tabButtons.some(button => button.dataset.updatesTab === query.get("updates")) ? query.get("updates") : "all";
+  const unreadOnly = query.get("unread_only") === "true";
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(query.get("day") ?? "") ? query.get("day") : businessDay();
+  if (tab === view.tab && unreadOnly === view.unreadOnly && day === view.day) return;
+  Object.assign(view, { tab, unreadOnly, day, feed: { state: "pending" } });
+  $("filingStatus").textContent = "";
+  if (!$("updatesTabs").hidden) void takeFeed();
+}
+
+function selectScope(tab, unreadOnly = view.unreadOnly, day = view.day) {
+  const url = new URL(location.href);
+  for (const key of ["updates", "unread_only", "day", "beside", "beside-source", "beside-item"]) url.searchParams.delete(key);
+  if (tab !== "all") url.searchParams.set("updates", tab);
+  if (unreadOnly) url.searchParams.set("unread_only", "true");
+  if (tab === "filings") url.searchParams.set("day", day);
+  if (recordPanel) void recordPanel.visit(url);
+  else {
+    history.replaceState(history.state, "", url);
+    syncScope(url);
+  }
 }
 
 /**
@@ -499,12 +660,12 @@ async function takeActivity() {
 
 async function load() {
   ++view.sequence;
-  await Promise.all(updatesPage ? [takeFeed(), takeActivity(), takePreference()] : [takePreference()]);
+  await Promise.all(updatesPage ? [takeFeed({ keepExtent: true }), takeActivity(), takePreference()] : [takePreference()]);
 }
 
 /* --------------------------------------------------------------------- writing */
 
-async function dispatch(operationKey, args, summary) {
+async function dispatch(operationKey, args, summary, kind = "read") {
   const feedAtDispatch = view.feed;
   let failure;
   const result = await performCommand({
@@ -514,11 +675,24 @@ async function dispatch(operationKey, args, summary) {
     setState: (next) => { commandState = next; },
     newKey: uuidv4,
     call: async (request) => {
-      try { return await source.markRead(request); }
+      try {
+        if (kind === "all") {
+          const receipt = await engineWrite(`${FEED_PATH}/read-all`, request);
+          if (receipt?.ok !== true || !Number.isFinite(Date.parse(receipt.cutoff)) ||
+              !Number.isSafeInteger(receipt.marked_count) || receipt.marked_count < 0) throw Error("Invalid read receipt");
+          return receipt;
+        }
+        if (kind === "ask") {
+          const receipt = await engineWrite(`/api/engine/home/partner-asks/${args.id}/read`, { idempotency_key: request.idempotency_key });
+          if (receipt?.notice_id !== args.id || !Number.isFinite(Date.parse(receipt.first_read_at))) throw Error("Invalid ask receipt");
+          return { ok: true };
+        }
+        return await source.markRead(request);
+      }
       catch (error) { failure = updateFailure(error); throw error; }
     },
   });
-  operations.set(operationKey, { args, summary });
+  operations.set(operationKey, { args, summary, kind });
   dock.record(operationKey, {
     summary, status: result.status, reason: result.message || null, canDispatch: failure?.kind !== "missing",
     // eslint-disable-next-line no-restricted-syntax -- The dock only retries on a click.
@@ -529,28 +703,36 @@ async function dispatch(operationKey, args, summary) {
     if (result.status === "ok") await load();
     return;
   }
-  if (failure?.kind === "missing") {
-    await takeFeed();
+  if (kind !== "read" && (result.status === "ok" || failure?.kind === "missing")) {
+    if (kind === "all") {
+      if (args.tab) scopeCounts.delete(args.tab);
+      else scopeCounts.clear();
+    }
+    await takeFeed({ keepExtent: true });
+    if (view.tab !== "all") await refreshGlobalBadge();
+  } else if (failure?.kind === "missing") {
+    await takeFeed({ keepExtent: true });
   } else if (result.status === "ok") {
     const { readTimes, unread_count } = result.response;
     const payload = view.feed.payload;
-    if (!payload) return takeFeed();
+    if (!payload?.updates) return refreshGlobalBadge();
     const needsFreshCount = result.replayed || view.feed !== feedAtDispatch;
     const updates = payload.updates.map((row) => row.reading.kind === "unread" && readTimes.has(row.id)
       ? { ...row, reading: { kind: "read", at: readTimes.get(row.id) } }
       : row);
     view.feed = {
       state: "read",
-      payload: { updates, unread_count: needsFreshCount ? payload.unread_count : unread_count },
+      payload: { ...payload, updates, unread_count: needsFreshCount || view.tab !== "all" ? payload.unread_count : unread_count },
       observed_at: needsFreshCount ? view.feed.observed_at : new Date().toISOString(),
     };
-    if (needsFreshCount) await takeFeed();
+    if (needsFreshCount || view.tab !== "all") await takeFeed({ keepExtent: true });
     else renderFeed();
+    if (view.tab !== "all") await refreshGlobalBadge();
   }
 }
 
-function sendRead(operationKey, args, summary) {
-  const send = () => dispatch(operationKey, args, summary);
+function sendRead(operationKey, args, summary, kind) {
+  const send = () => dispatch(operationKey, args, summary, kind);
   if (source === sources.old) return send();
   readWrites = readWrites.then(send, send);
 }
@@ -558,7 +740,47 @@ function sendRead(operationKey, args, summary) {
 const unreadUpdateIds = () => (view.feed.payload?.updates ?? [])
   .filter((row) => row.reading.kind === "unread").map((row) => row.id);
 
-function markUpdates(ids, operationKey = "updates:mark-all") {
+const markAllOperation = tab => `updates:mark-all:${tab}`;
+
+async function refreshGlobalBadge() {
+  try { renderNotificationBadge((await client.updates()).unread_count); }
+  catch { /* The page's last verified badge remains visible. */ }
+}
+
+function markAllUpdates() {
+  if (!scopedUpdates) return markUpdates(unreadUpdateIds(), "updates:mark-all");
+  if (!personalFeed() || !view.feed.payload?.unread_count) return;
+  const operationKey = markAllOperation(view.tab);
+  if (commandState[operationKey]) return;
+  const summary = "Mark all updates as read";
+  dock.record(operationKey, { summary, status: "sending", undo: false });
+  sendRead(operationKey, personalTab(view.tab) ? { tab: view.tab } : {}, summary, "all");
+}
+
+async function checkFiling(button) {
+  const id = button.dataset.filingCheck;
+  const day = view.day;
+  if (checkingFilings.has(id) || !view.feed.payload?.filings?.some(row => row.change_id === id && !row.checked_at)) return;
+  checkingFilings.add(id);
+  button.disabled = true;
+  $("filingStatus").textContent = "";
+  try {
+    const receipt = await engineWrite(`${FEED_PATH}/filings/${id}/check`);
+    if (receipt?.change_id !== id || !Number.isFinite(Date.parse(receipt.checked_at))) throw Error("Invalid filing receipt");
+    if (view.tab === "filings" && view.day === day) await takeFeed();
+  } catch (error) {
+    if (view.tab === "filings" && view.day === day) {
+      if (error.status === 404) await takeFeed();
+      $("filingStatus").textContent = "Couldn’t confirm the filing check.";
+    }
+  } finally {
+    checkingFilings.delete(id);
+    const current = $("feedList").querySelector(`[data-filing-check="${CSS.escape(id)}"]`);
+    if (current) current.disabled = false;
+  }
+}
+
+function markUpdates(ids, operationKey) {
   if (!ids.length || commandState[operationKey]) return;
   const summary = ids.length === 1 ? "Mark update as read" : "Mark updates as read";
   dock.record(operationKey, { summary, status: "sending", undo: false });
@@ -705,7 +927,7 @@ function mountDock() {
   const resend = (operationKey) => {
     if (operationKey === PREFERENCE_OPERATION_KEY) return savePreference(formValues());
     const entry = operations.get(operationKey);
-    if (entry) sendRead(operationKey, entry.args, entry.summary);
+    if (entry) sendRead(operationKey, entry.args, entry.summary, entry.kind);
   };
   dock = createCommandDock({
     root,
@@ -754,10 +976,18 @@ async function boot() {
   $("retryPreference")?.addEventListener("click", () => takePreference());
   $("retryActivity")?.addEventListener("click", () => takeActivity());
   $("unreadOnly")?.addEventListener("click", () => {
-    view.unreadOnly = !view.unreadOnly;
-    renderFeed();
+    if (scopedUpdates) selectScope(view.tab, !view.unreadOnly);
+    else {
+      view.unreadOnly = !view.unreadOnly;
+      renderFeed();
+    }
   });
-  $("markAllRead")?.addEventListener("click", () => markUpdates(unreadUpdateIds()));
+  $("markAllRead")?.addEventListener("click", markAllUpdates);
+  $("feedMore")?.addEventListener("click", () => takeFeed({ more: true }));
+  $("filingDay")?.addEventListener("change", event => { if (event.target.value) selectScope("filings", view.unreadOnly, event.target.value); });
+  for (const button of tabButtons) button.addEventListener("click", () => {
+    if (button.dataset.updatesTab !== view.tab || $("updateRecord").open) selectScope(button.dataset.updatesTab);
+  });
   $("activityMore")?.addEventListener("click", () => takeMoreChanges());
   $("prefForm")?.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -774,11 +1004,18 @@ async function boot() {
     savePreference({ clear_quiet_hours: true });
   });
   $("feedList")?.addEventListener("click", (event) => {
+    const check = event.target.closest?.("[data-filing-check]");
+    if (check) return checkFiling(check);
     if (onRowClick(event)) return;
     const target = event.target instanceof Element ? event.target.closest("[data-ack], [data-open-unread], [data-mark-read]") : null;
     if (!target) return;
     const read = target.dataset.openUnread ?? target.dataset.markRead;
-    if (read) markUpdates([read], acknowledgeOperationKey(read));
+    const operationKey = acknowledgeOperationKey(read);
+    if (read && target.closest("[data-source-kind='partner_ask']")) {
+      if (commandState[operationKey]) return;
+      dock.record(operationKey, { summary: "Mark ask as read", status: "sending", undo: false });
+      sendRead(operationKey, { id: read }, "Mark ask as read", "ask");
+    } else if (read) markUpdates([read], operationKey);
     else acknowledge(target.dataset.ack);
   });
   $("activityList")?.addEventListener("click", onRowClick);
@@ -820,7 +1057,27 @@ async function boot() {
   client = boot_.mode === "live"
     ? createLiveClient()
     : await (await import("./fixture-client.js")).createFixtureClient({ ...boot_.options, ...(outage ? { outage } : {}) });
+  scopedUpdates = updatesPage && source === sources.engine && boot_.mode === "live";
+  if (scopedUpdates) {
+    syncScope(new URL(location.href));
+    try {
+      const identity = await session?.verify();
+      if (identity && !session.revoked) {
+        const { mountUpdatesPanel } = await import("./ui-updates-side-panel.generated.js");
+        if (!session.revoked) recordPanel = mountUpdatesPanel({
+          partner: identity.actor.slug,
+          request: engineRequest,
+          renderHost: syncScope,
+          restoreExtent: extent => takeFeed({ restoreExtent: extent }),
+          onSessionEnd: callback => window.addEventListener("doctorcre-session-invalidated", callback, { once: true }),
+          refresh: () => takeFeed({ keepExtent: true }),
+        });
+      }
+    } catch { /* Signed-out or refused reads keep the regular Updates error state. */ }
+    $("updatesTabs").hidden = false;
+  }
   if (!updatesPage) mountNotificationBadge(client);
+  else if (view.tab !== "all") void refreshGlobalBadge();
   mountAutoRefresh({ document, window: globalThis.window, refresh: load });
   await load();
 }

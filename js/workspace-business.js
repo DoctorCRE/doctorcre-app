@@ -1,11 +1,13 @@
+import { mountPartyStep } from "./ui-step-repeat.generated.js";
+import { createSharedNote, sharedNoteForm, sharedNotesOn } from "./leads-workspace-app.js";
 import { mountEngineDirectorySelection } from "./ui-directory-selection.generated.js";
 import { quickAddParty } from "./ui-quick-add.generated.js";
-import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
 import { privateSession, sessionFetch } from "./private-session.js";
+import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
 import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
 import { directoryTilePlaceholderHtml } from "./ui-page-placeholders.generated.js";
 import { BUSINESS_TIME_ZONE } from './business-date.js';
-import { partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
+import { formatCalendarDate, partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
 import { mountLocalTicker } from './visibility-poll.mjs';
 import { createPageBudget } from './read-budget.mjs';
 import { compareInstants } from './change-receipts.mjs';
@@ -1327,6 +1329,7 @@ async function loadRole(id, ruling = null) {
   }
 }
 
+let vendorSharedNote;
 function renderRecordPanel() {
   if (!dom.panel) return;
   const { record, dataset } = view;
@@ -1406,10 +1409,34 @@ function renderRecordPanel() {
     }).join("");
   if (dom.panelBody) {
     // docs/screens/vendors.md orders the card: Relationships follows Conversations.
-    dom.panelBody.innerHTML = `${dataset === 'vendors' ? vendorContactsHtml(payload.record) + conversationsHtml(payload.record) + '<section id="cardSectionSlot"></section>' + partnershipHtml(payload.record) : '<section id="cardSectionSlot"></section>'}<div class="detail-columns">${sections}</div>${dataset === "clients" ? clientNote(payload.record) : ""}${referenceDetails}${activityHtml(payload.record.id)}<p class="observed">${escapeHtml(updatedLabel(payload.source?.observed_at, BUSINESS_TIME_ZONE))}</p>`;
+    const stepHost = dom.panelBody.querySelector("[data-party-step]");
+    const stepSlot = partySavesOn() && document.documentElement.hasAttribute("data-home-today-from-engine")
+      ? '<section class="record-section" data-step-slot></section>' : "";
+    dom.panelBody.innerHTML = `${stepSlot}${dataset === 'vendors' ? vendorContactsHtml(payload.record) + conversationsHtml(payload.record) + '<section id="cardSectionSlot"></section>' + partnershipHtml(payload.record) + (partySavesOn() && sharedNotesOn() ? `<section class="record-section"><h3>Shared note</h3>${sharedNoteForm}</section>` : "") : '<section id="cardSectionSlot"></section>'}<div class="detail-columns">${sections}</div>${dataset === "clients" ? clientNote(payload.record) : ""}${referenceDetails}${activityHtml(payload.record.id)}<p class="observed">${escapeHtml(updatedLabel(payload.source?.observed_at, BUSINESS_TIME_ZONE))}</p>`;
     dom.panelBody.dataset.recordId = payload.record.id;
     dom.panelBody.querySelector("#cardSectionSlot")?.replaceWith(cardSectionHost(dataset, payload.record));
     restorePanelState();
+    const step = dom.panelBody.querySelector("[data-step-slot]");
+    if (step) {
+      if (stepHost?.dataset.partyStep === payload.record.id) step.replaceWith(stepHost);
+      else mountPartyStep(step, payload.record.id, formatCalendarDate);
+    }
+    const form = dom.panelBody.querySelector("form.activity-note");
+    if (form) {
+      form.hidden = true;
+      const record = payload.record;
+      void privateSession()?.verify().then(({ actor }) => {
+        if (!form.isConnected) return;
+        if (vendorSharedNote?.id !== record.id || vendorSharedNote.actor !== actor.slug) {
+          vendorSharedNote = { id: record.id, actor: actor.slug, ...createSharedNote(
+            { kind: "vendor", id: record.id }, actor.slug,
+            () => { if (view.recordId === record.id) void loadActivity(record.id, record); },
+          ) };
+        }
+        vendorSharedNote.mount(form);
+        form.hidden = false;
+      }).catch(() => {});
+    }
     const note = dom.panelBody.querySelector(".client-note > p");
     if (note) note.nextElementSibling.hidden = !note.nextElementSibling.open && note.scrollHeight <= note.clientHeight;
   }
@@ -1491,6 +1518,7 @@ async function loadActivity(id, record) {
  * generations — and repaints as signed out.
  */
 function expireNow() {
+  vendorSharedNote = null;
   clearVendorMeetings();
   clearCardSection();
   pageDocContext?.clear();

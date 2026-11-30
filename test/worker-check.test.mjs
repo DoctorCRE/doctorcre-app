@@ -286,6 +286,34 @@ test('every response names the deployed version for open tabs, and none without 
   assert.equal((await handleDoctorcreRequest(request('/js/routes.js'), local)).headers.get('server-timing'), null);
 });
 
+test("Home forwards the exact retry key and preserves a newer-reply refusal", async () => {
+  const [id, idempotency_key, attempt_id, previous_attempt_id, review_activity_id] = Array.from({ length: 5 }, (_, index) =>
+    `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`);
+  const retry = { idempotency_key, version: 3, attempt_id, previous_attempt_id };
+  const refusal = { error: "draft_changed", reason: "newer_partner_reply", version: 3, review_activity_id };
+  let forwarded;
+  const env = {
+    ...environment(),
+    ENGINE: { fetch: async value => {
+      forwarded = value;
+      return Response.json(refusal, { status: 409 });
+    } },
+  };
+  const response = await handleDoctorcreRequest(request("/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-carr-csrf": "synthetic" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+      name: "retry-engine-home-draft", arguments: { id, ...retry },
+    } }),
+  }), env);
+  assert.equal(new URL(forwarded.url).pathname, `/api/engine/reply-drafts/${id}/retry`);
+  assert.equal(forwarded.headers.get("x-carr-csrf"), "synthetic");
+  assert.deepEqual(await forwarded.json(), retry);
+  const { result } = await response.json();
+  assert.equal(result.isError, true);
+  assert.deepEqual(JSON.parse(result.content[0].text), refusal);
+});
+
 test("Deals List date command follows both Deals switches and forwards the exact step version", async () => {
   const path = '/api/engine/next-steps/00000000-0000-4000-8000-000000000091/changes';
   const payload = {

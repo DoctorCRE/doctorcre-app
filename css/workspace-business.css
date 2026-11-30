@@ -783,6 +783,12 @@ html[data-vendor-territory-tiles] .business-shell:has(.vendor-territories:not([h
   display: none;
 }
 
+.party-step-fields { display: grid; min-width: 0; gap: var(--space-2); padding: 0; margin: var(--space-2) 0; border: 0; }
+.party-step-fields > label { display: grid; gap: var(--space-1); }
+[data-party-step] summary { min-height: var(--touch); line-height: var(--touch); cursor: pointer; }
+[data-step-summary] { overflow-wrap: anywhere; }
+[data-step-summary] small { color: var(--fg-muted); }
+.party-step-fields :is(input, textarea, select) { min-width: 0; min-height: var(--touch); padding: var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; }
 .record-list:has([data-quick-menu]) { padding-inline-end: calc(var(--touch) + var(--space-1)); }
 .record-item:has(> [data-quick-menu]) { position: relative; min-height: var(--touch); }
 .record-item > [data-quick-menu] { position: absolute; inset-block-start: 0; inset-inline-end: calc(0px - var(--touch) - var(--space-1)); width: var(--touch); height: var(--touch); padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--fg-muted); cursor: pointer; }

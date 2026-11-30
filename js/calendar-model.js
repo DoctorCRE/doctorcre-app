@@ -128,7 +128,8 @@ function dayStrip(anchor) {
 /** The view the address names; anything unrecognised falls back, never errors. */
 export function parseCalendarState(search, today) {
   const params = new URLSearchParams(search || "");
-  const view = CALENDAR_VIEWS.includes(params.get("view")) ? params.get("view") : "month";
+  const requested = params.get("view");
+  const view = requested === "list" || CALENDAR_VIEWS.includes(requested) ? requested : "month";
   const day = params.get("day") === UNDATED ? UNDATED : toDay(params.get("day"));
   const anchor = toDay(params.get("d")) || toDay(day) || today;
   return settleOpenDay({ view, anchor, day });
@@ -145,13 +146,21 @@ export function calendarLayout({ view, anchor }) {
 
 /** A move that leaves the open day outside the shown period closes it, so the sheet never shows a day the grid does not. */
 export function settleOpenDay(state) {
+  if (state.view === "list") return { ...state, day: null };
   const shown = calendarLayout(state).days.some(cell => cell.inMonth && cell.day === state.day);
   return state.day && state.day !== UNDATED && !shown ? { ...state, day: null } : state;
 }
 
-export function calendarHref(state) {
+export function calendarHref(state, listSearch = "") {
   const params = new URLSearchParams({ view: state.view, d: state.anchor });
   if (state.day) params.set("day", state.day);
+  if (state.view === "list") {
+    const filters = new URLSearchParams(listSearch);
+    for (const name of ["group", "owner"]) {
+      const value = filters.get(name);
+      if (value !== null) params.set(name, value);
+    }
+  }
   return `/calendar?${params}`;
 }
 
@@ -252,8 +261,7 @@ export function entriesByDay(entries) {
 
 const CENTRAL_CLOCK = new Intl.DateTimeFormat("en-US", { timeZone: BUSINESS_TIME_ZONE, hour: "numeric", minute: "numeric", hourCycle: "h23" });
 const DAY_MINUTES = 24 * 60;
-// The shortest slot Outlook offers; a shorter meeting, or one without a readable end, takes it so its name fits.
-const SHORTEST_MINUTES = 30;
+const DEFAULT_MEETING_MINUTES = 30;
 
 /** Minutes past Central midnight. */
 export function centralMinutes(instant) {
@@ -270,7 +278,7 @@ export function timelineBlocks(entries) {
   const blocks = entries.filter(entry => entry.at && !entry.all_day).map(entry => {
     const start = centralMinutes(entry.at);
     const length = entry.end ? Math.round((Date.parse(entry.end) - Date.parse(entry.at)) / 60_000) : 0;
-    return { entry, start, end: Math.min(DAY_MINUTES, start + Math.max(length, SHORTEST_MINUTES)), column: 0, columns: 1 };
+    return { entry, start, end: Math.min(DAY_MINUTES, start + (length > 0 ? length : DEFAULT_MEETING_MINUTES)), column: 0, columns: 1 };
   }).sort((a, b) => a.start - b.start || b.end - a.end);
   let cluster = [];
   let clusterEnd = -1;
@@ -283,13 +291,23 @@ export function timelineBlocks(entries) {
     clusterEnd = Math.max(clusterEnd, block.end);
   }
   settle();
+  // Give short meetings room only after sizing lanes from their actual times.
+  const ends = new Set(blocks.map(block => block.end));
+  for (const block of blocks) {
+    if (ends.has(block.start)) continue;
+    const preferred = Math.min(DAY_MINUTES, block.start + DEFAULT_MEETING_MINUTES);
+    if (block.end < preferred) {
+      const nextStart = blocks.find(other => other.start >= block.end)?.start ?? DAY_MINUTES;
+      block.end = Math.min(preferred, nextStart);
+    }
+  }
   return blocks;
 }
 
 /* ---------------------------------------------------------------- template */
 
-const RECORD_KINDS = ["deal", "vendor", "building"];
-const RECORD_WORDS = { deal: "Deal", vendor: "Vendor", building: "Building" };
+const RECORD_WORDS = { deal: "Deal", lead: "Lead", vendor: "Vendor", building: "Building" };
+const stepUrl = value => typeof value === "string" && /^\/(?:deals\?|relationships\?|leads\?lead=)/.test(value);
 const dealRecord = (id, name) => ({ kind: "deal", name, url: id ? `/deals?deal=${encodeURIComponent(id)}` : null });
 
 /** "Joe", or "Joe and Dell" for a meeting both partners attend. */
@@ -320,33 +338,39 @@ export async function readCalendar(client, { concurrency = READ_CONCURRENCY, onP
   const empty = { entries: [], undated: [], failed: [], dealCount: 0, readCount: 0 };
   if (client.getCalendarItems) {
     try {
-      const { critical_dates, next_steps = [] } = await client.getCalendarItems();
+      const { critical_dates, next_steps } = await client.getCalendarItems();
       const entries = critical_dates.map(row => {
         const day = toDay(row.due_on);
         if (!day || !row.id || !row.deal_id || typeof row.deal_name !== "string" ||
-            typeof row.kind !== "string" || typeof row.done !== "boolean")
+            typeof row.kind !== "string" || typeof row.done !== "boolean" ||
+            (row.status !== undefined && row.status !== "confirmed" && row.status !== "proposed"))
           throw new Error("Calendar date unreadable");
         return {
           key: row.id, deal_id: row.deal_id, records: [dealRecord(row.deal_id, row.deal_name)], day,
-          label: row.kind, owner: row.owner, type: "date", settled: row.done,
+          label: row.kind, owner: row.owner, type: "date", status: row.status ?? "confirmed", settled: row.done,
         };
       });
-      entries.push(...next_steps.map(row => {
-        if (!isCalendarDay(row.due_on) || !row.id ||
+      entries.push(...(next_steps || []).map(row => {
+        if (!isCalendarDay(row.due_on) || !isText(row.id) ||
             typeof row.what !== "string" || typeof row.record_label !== "string" || typeof row.owner !== "string" ||
             !Number.isInteger(row.days_late) || row.days_late < 0 ||
-            !(row.open_url === null || (typeof row.open_url === "string" && /^\/(?:deals|relationships)\?/.test(row.open_url))))
+            !(row.open_url === null || stepUrl(row.open_url)))
           throw new Error("Calendar step unreadable");
         const label = row.what.trim().replace(/\s+/g, " ");
         const why = typeof row.why === "string" ? row.why.trim().replace(/\s+/g, " ") : "";
+        const kind = Object.hasOwn(RECORD_WORDS, row.record_kind) ? row.record_kind : null;
+        const step = row.movable === true && kind && isText(row.record_id) &&
+          Number.isSafeInteger(row.change_id) && row.change_id >= 0
+          ? { id: row.id, version: row.change_id }
+          : null;
         return {
-          key: `step:${row.id}`, type: "step", day: row.due_on, label,
+          key: `step:${row.id}`, type: "step", day: row.due_on, label, step,
           why,
           owner: row.owner, days_late: row.days_late, settled: false,
-          records: [{ kind: RECORD_KINDS.includes(row.record_kind) ? row.record_kind : null, name: row.record_label, url: row.open_url }],
+          records: [{ id: row.record_id, kind, name: row.record_label, url: row.open_url }],
         };
       }));
-      return { ...empty, status: "ready", entries };
+      return { ...empty, status: "ready", entries, stepActions: Array.isArray(next_steps) };
     } catch (error) {
       if (error?.status !== 404) return { ...empty, status: endedSession(error) ? "unauthorized" : "unavailable" };
     }

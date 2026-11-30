@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { filedSendOutcomeHtml } from "./send-outcome.ts";
 
 export type ActivityPorts = {
   businessDay: (when: Date) => string;
@@ -33,6 +34,7 @@ type ActivityItem = {
   text: string;
   /** A filed email, opened as its conversation. */
   email?: string;
+  sendMark?: string;
   /** A finished tour's visited properties. */
   properties?: string[];
   /** An activity whose deal attribution the open item can show. */
@@ -42,7 +44,7 @@ type ActivityItem = {
 };
 
 type ItemFacts = Pick<ActivityItem, "id" | "filter" | "who" | "title"> &
-  Partial<Pick<ActivityItem, "text" | "email" | "properties" | "activity">> & { when: unknown };
+  Partial<Pick<ActivityItem, "text" | "email" | "sendMark" | "properties" | "activity">> & { when: unknown };
 
 const CALLS = new Set(["call", "meeting", "tour"]);
 const ENDED_STEPS = new Map([
@@ -233,7 +235,9 @@ export function activityItems(
           : text(entry.sender_name) || text(entry.sender) || "Unknown sender",
         title,
         ...activityOf(id),
-        ...(meeting ? { text: [title, activitySummaries.get(id)].filter(Boolean).join("\n") } : { email: id }),
+        ...(meeting
+          ? { text: [title, activitySummaries.get(id)].filter(Boolean).join("\n") }
+          : { email: id, sendMark: filedSendOutcomeHtml(entry.send_outcome, id) }),
         ...(visited.length ? { properties: visited } : {}),
       },
       now,
@@ -420,7 +424,7 @@ export function renderDealActivity(
           const meta = who && when ? `${who} · ${when}` : who || when;
           const hidden = selected !== "all" && item.filter !== selected;
           const current = item.key === opened?.key ? ' aria-current="true"' : "";
-          return `<li class="activity-row" data-activity-kind="${item.filter}"${hidden ? " hidden" : ""}><button type="button" class="activity-open" data-activity-open="${esc(item.key)}"${current}><span class="activity-title">${esc(item.title)}</span><span class="activity-meta">${meta}</span></button></li>`;
+          return `<li class="activity-row" data-activity-kind="${item.filter}"${hidden ? " hidden" : ""}><button type="button" class="activity-open" data-activity-open="${esc(item.key)}"${current}><span class="activity-title">${esc(item.title)}</span><span class="activity-meta">${item.sendMark ?? ""}${meta}</span></button></li>`;
         })
         .join("")}</ol></section>`;
     })
@@ -484,7 +488,7 @@ function openItemHtml(
     ? `<button type="button" class="btn btn-quiet" data-attribution-id="${esc(item.activity)}" aria-expanded="false">Show deal attribution</button>`
     : "";
   return `<section class="activity-pane" aria-labelledby="activityPaneTitle"><header class="activity-pane-head"><h3 id="activityPaneTitle" tabindex="-1">${esc(oneLine(heading))}</h3><div class="activity-pane-actions">${actions}<button type="button" class="btn btn-quiet" data-activity-close><span class="activity-close-wide">Close</span><span class="activity-close-narrow">Back</span></button></div></header>
-    <p class="activity-meta">${meta}</p><div class="activity-pane-body">${body}${visited}</div>${attribution}</section>`;
+    <p class="activity-meta">${item.sendMark ?? ""}${meta}</p><div class="activity-pane-body">${body}${visited}</div>${attribution}</section>`;
 }
 
 const findKind = z.enum(["email", "note", "call"]);
