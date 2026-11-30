@@ -658,7 +658,7 @@ test("Deal notes continue dash bullets and reopen as plain text", async (t) => {
           const path = new URL(request.url).pathname;
           if (request.method === "POST" && path === "/api/engine/activities") {
             const body = await request.json();
-            const id = "00000000-0000-4000-8000-00000000d162";
+            const id = crypto.randomUUID();
             saved.push({ id, kind: body.kind, text: body.summary, actor: "joe", created_at: now });
             return Response.json({ activity_id: id }, { status: 201 });
           }
@@ -683,11 +683,14 @@ test("Deal notes continue dash bullets and reopen as plain text", async (t) => {
 
   const overview = page.getByRole("textbox", { name: "Deal note", exact: true });
   await overview.fill("- Call");
-  await overview.press("Enter");
+  await overview.press("Shift+Enter");
   assert.equal(await overview.inputValue(), "- Call\n- ");
-  await overview.press("Enter");
+  await overview.press("Shift+Enter");
   assert.equal(await overview.inputValue(), "- Call\n");
   assert.equal(saved.length, 0);
+  await overview.press("Enter");
+  await overview.and(page.locator(":placeholder-shown")).waitFor();
+  assert.equal(saved[0]?.text, "- Call");
 
   await page.getByRole("tab", { name: "Activity" }).click();
   const activity = page.getByRole("tabpanel", { name: "Activity" });
@@ -697,7 +700,7 @@ test("Deal notes continue dash bullets and reopen as plain text", async (t) => {
   await note.evaluate((element) => {
     if (element instanceof HTMLTextAreaElement) element.setSelectionRange(12, 12);
   });
-  await note.press("Enter");
+  await note.press("Shift+Enter");
   assert.equal(await note.inputValue(), "- Call about\n-  lease");
   await note.press("ControlOrMeta+Z");
   assert.equal(await note.inputValue(), firstLine);
@@ -710,19 +713,22 @@ test("Deal notes continue dash bullets and reopen as plain text", async (t) => {
     true,
   );
   await note.press("End");
-  await note.press("Enter");
-  await note.press("Enter");
+  await note.press("Shift+Enter");
+  await note.press("Shift+Enter");
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.origin });
   const pasted = '- Review the lease\n  - Keep <span id="synthetic-markup">draft</span> text';
   await page.evaluate((text) => navigator.clipboard.writeText(text), pasted);
   await note.press("ControlOrMeta+V");
   const expected = `${firstLine}\n${pasted}`;
   assert.equal(await note.inputValue(), expected);
-  await activity.getByRole("button", { name: "Add note" }).click();
+  await note.press("Enter");
   await activity.getByRole("button", { name: new RegExp(firstLine) }).waitFor();
   assert.deepEqual(
     saved.map(({ kind, text }) => ({ kind, text })),
-    [{ kind: "note", text: expected }],
+    [
+      { kind: "note", text: "- Call" },
+      { kind: "note", text: expected },
+    ],
   );
 
   await page.reload();

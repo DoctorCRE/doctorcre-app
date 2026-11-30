@@ -1,6 +1,6 @@
 const boundNotes = new WeakSet<HTMLTextAreaElement>();
 
-export function bindNoteBullets(note: HTMLTextAreaElement | null) {
+export function bindNoteBullets(note: HTMLTextAreaElement | null, key: "Enter" | "Shift+Enter" = "Enter") {
   if (!note || boundNotes.has(note)) return;
   boundNotes.add(note);
   note.addEventListener("keydown", (event) => {
@@ -11,7 +11,7 @@ export function bindNoteBullets(note: HTMLTextAreaElement | null) {
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
-      event.shiftKey ||
+      event.shiftKey !== (key === "Shift+Enter") ||
       note.readOnly ||
       note.disabled
     )

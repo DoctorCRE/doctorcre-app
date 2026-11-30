@@ -12,7 +12,7 @@ type FormDateOptions = {
 
 export function mountFormDate(
   host: HTMLElement,
-  { name, label, value = null, min, required, description }: FormDateOptions,
+  { name, label, value = null, min, required = false, description }: FormDateOptions,
 ) {
   const resolved = host.ownerDocument.createElement("input");
   resolved.type = "hidden";
@@ -22,6 +22,7 @@ export function mountFormDate(
   mountDateInput(host, {
     label,
     value,
+    required,
     allows,
     onChange(day) {
       resolved.value = day ?? "";
@@ -30,7 +31,6 @@ export function mountFormDate(
   });
   const text = host.querySelector<HTMLInputElement>('input[type="text"]');
   if (!text) throw new Error("Date input unavailable");
-  text.required = required ?? false;
   if (description) text.setAttribute("aria-describedby", description);
   const picker = host.querySelector<HTMLInputElement>('input[type="date"]');
   if (picker && min) picker.min = min;

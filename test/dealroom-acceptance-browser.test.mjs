@@ -2962,10 +2962,10 @@ for (const width of [1440, 390]) {
     const reviewNote = page.getByLabel('Add note');
     await reviewNote.fill('- Example review note');
     await reviewNote.press('End');
-    await reviewNote.press('Enter');
+    await reviewNote.press('Shift+Enter');
     assert.equal(await reviewNote.inputValue(), '- Example review note\n- ', 'Monday Review Prospect note continues dash bullets');
     await reviewNote.fill('Example review note');
-    await page.getByRole('button', { name: 'Save note', exact: true }).click();
+    await reviewNote.press('Enter');
     await page.getByText('Example review note', { exact: true }).waitFor();
     await other.clock.runFor(5000);
     await otherProspect.getByText('Example review note', { exact: true }).waitFor({ timeout: 2000 });
@@ -2984,7 +2984,7 @@ for (const width of [1440, 390]) {
     assert.equal(writes.find(([path, body]) => path === '/api/engine/next-steps' && body.party_id === prospect)?.[1].due_on, '2026-11-16');
 
     await page.getByRole('button', { name: 'Back', exact: true }).click();
-    assert.equal(await page.getByLabel('Add note').getAttribute('placeholder'), 'Write a note');
+    assert.equal(await page.getByLabel('Add note').getAttribute('placeholder'), 'Write a note and press Enter');
     await other.getByRole('button', { name: 'One at a time' }).click();
     await other.getByRole('button', { name: 'Back', exact: true }).click();
     await other.getByText('Example new note').waitFor();
@@ -2997,12 +2997,13 @@ for (const width of [1440, 390]) {
     const noteEditor = writer.getByLabel('Add note');
     await noteEditor.fill('- Example deal note');
     await noteEditor.press('End');
-    await noteEditor.press('Enter');
+    await noteEditor.press('Shift+Enter');
     assert.equal(await noteEditor.inputValue(), '- Example deal note\n- ', 'Monday Review continues dash bullets');
     await noteEditor.press('End');
-    await noteEditor.press('Enter');
+    await noteEditor.press('Shift+Enter');
+    assert.equal(await noteEditor.inputValue(), '- Example deal note\n');
     await noteEditor.fill('Example deal note');
-    await writer.getByRole('button', { name: 'Save note', exact: true }).click();
+    await noteEditor.press('Enter');
     await writer.getByText('Note added.', { exact: true }).waitFor();
     await other.clock.runFor(5000);
     await other.getByText('Example deal note', { exact: true }).waitFor({ timeout: 2000 });

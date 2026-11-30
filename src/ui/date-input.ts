@@ -6,6 +6,7 @@ type DateInputOptions = Readonly<{
   now?: Date;
   allows?: (day: string, now: Date) => boolean;
   picker?: boolean;
+  required?: boolean;
   onChange: (day: string | null | undefined) => void;
 }>;
 
@@ -14,12 +15,13 @@ const dateLabel = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone
 // A date is ready as YYYY-MM-DD, cleared as null, or blocked as undefined.
 export function mountDateInput(
   container: HTMLElement,
-  { label, value = null, now, allows = () => true, picker = true, onChange }: DateInputOptions,
+  { label, value = null, now, allows = () => true, picker = true, required = false, onChange }: DateInputOptions,
 ) {
   const instant = () => now ?? new Date();
   const doc = container.ownerDocument;
   const field = doc.createElement("input");
   field.type = "text";
+  field.required = required;
   field.autocomplete = "off";
   field.value = value ?? "";
   const typed = doc.createElement("label");
@@ -42,7 +44,8 @@ export function mountDateInput(
     let message = "";
     switch (result.status) {
       case "empty":
-        day = null;
+        if (required && field.value) message = "Enter a date.";
+        else day = null;
         break;
       case "ready":
         if (allows(result.day, at)) day = result.day;

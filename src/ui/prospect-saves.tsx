@@ -1,5 +1,6 @@
 import { type ComponentProps, type FormEvent, type RefObject, useRef, useState } from "react";
 import { FormDate } from "./form-date.tsx";
+import { submitOnEnter } from "./keyboard-input";
 import { bindNoteBullets } from "./note-bullets";
 
 export const partners = { joe: "Joe", dell: "Dell" };
@@ -113,31 +114,26 @@ function ProspectSaveFeedback({ save, reload }: { save: ReturnType<typeof usePro
 type Props = { id: string; client: ProspectClient; saved: () => void };
 export function NoteField({
   fieldRef,
-  disabled,
   ...props
 }: Pick<ComponentProps<"textarea">, "name" | "onChange" | "disabled"> & {
   fieldRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
   return (
-    <>
-      <label>
-        Add note
-        <textarea
-          {...props}
-          ref={(note) => {
-            if (fieldRef) fieldRef.current = note;
-            bindNoteBullets(note);
-          }}
-          required
-          rows={2}
-          disabled={disabled}
-          placeholder="Write a note"
-        />
-      </label>
-      <button className="btn" type="submit" disabled={disabled}>
-        Save note
-      </button>
-    </>
+    <label>
+      Add note
+      <textarea
+        {...props}
+        ref={(note) => {
+          if (fieldRef) fieldRef.current = note;
+          bindNoteBullets(note, "Shift+Enter");
+        }}
+        onKeyDown={(event) => submitOnEnter(event.nativeEvent, () => event.currentTarget.form?.requestSubmit())}
+        required
+        rows={2}
+        enterKeyHint="send"
+        placeholder="Write a note and press Enter"
+      />
+    </label>
   );
 }
 
@@ -149,7 +145,7 @@ export function ProspectNote({ id, client, saved }: Props) {
     if (input.current?.value.trim() === sent.summary) {
       form.current?.reset();
       setMessage("");
-    } else if (input.current?.value.trim()) setMessage("Earlier note confirmed. Choose Save note to save your draft.");
+    } else if (input.current?.value.trim()) setMessage("Earlier note confirmed. Press Enter to save your draft.");
     saved();
   });
   function submit(event: FormEvent<HTMLFormElement>) {

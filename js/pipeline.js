@@ -3175,7 +3175,7 @@ function wire() {
   document.addEventListener('focusin', ({ target }) => {
     if (!(target instanceof HTMLTextAreaElement) || noteEditors.has(target)) return;
     if (!target.matches('#addDealNotes, #dealUpdate, #overviewNote, #activityNote, #detailParkForm [name="note"]')) return;
-    bindNoteBullets(target);
+    bindNoteBullets(target, target.matches('#overviewNote, #activityNote') ? 'Shift+Enter' : 'Enter');
     noteEditors.add(target);
   });
 
