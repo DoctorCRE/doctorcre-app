@@ -23,7 +23,14 @@ function isView(value: unknown): value is SavedView {
 }
 
 function readViews(storage: Storage, key: string): SavedView[] {
-  const stored: unknown = JSON.parse(storage.getItem(key) ?? "[]");
+  const raw = storage.getItem(key);
+  if (raw === null) return [];
+  let stored: unknown;
+  try {
+    stored = JSON.parse(raw);
+  } catch {
+    return [];
+  }
   return Array.isArray(stored) ? stored.filter(isView).slice(0, MAX_VIEWS) : [];
 }
 

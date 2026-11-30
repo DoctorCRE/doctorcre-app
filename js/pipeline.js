@@ -2533,8 +2533,13 @@ async function readPanel(id) {
           const activityScroll = current.querySelector('.activity-list')?.scrollTop ?? null;
           const openTodos = new Set([...current.querySelectorAll('[data-todo] > details[open]')].map(n => n.parentElement.dataset.todo));
           if (fresh.dataset.detailRead === 'suggested') {
-            for (const edit of current.querySelectorAll('[data-suggestion-decision] [data-suggestion-edit]:not([hidden])'))
-              setSuggestionEdit(fresh.querySelector(`[data-suggestion-decision="${CSS.escape(edit.closest('form').dataset.suggestionDecision)}"]`), true, false);
+            for (const edit of current.querySelectorAll('[data-suggestion-decision] [data-suggestion-edit]:not([hidden])')) {
+              const form = edit.closest('form');
+              const replacement = fresh.querySelector(`[data-suggestion-decision="${CSS.escape(form.dataset.suggestionDecision)}"]`);
+              if (!replacement) continue;
+              if (suggestionFormMarkup.get(form) === replacement.outerHTML) replacement.replaceWith(form);
+              else setSuggestionEdit(replacement, true, false);
+            }
             for (const input of current.querySelectorAll('[data-suggestion-decision] input[data-detail-focus]')) {
               const replacement = fresh.querySelector(`[data-detail-focus="${CSS.escape(input.dataset.detailFocus)}"]`);
               if (replacement && replacement.defaultValue === input.defaultValue) setDealDate(replacement, input.value);
@@ -2563,7 +2568,8 @@ async function readPanel(id) {
             askDateReason(form, resolution);
             form.elements.reason.value = reason;
           }
-          if (focusIdentity) {
+          if (focused && fresh.contains(focused)) focused.focus({preventScroll:true});
+          else if (focusIdentity) {
             const target = [...fresh.querySelectorAll('[data-detail-focus]')].find(n => n.dataset.detailFocus === focusIdentity);
             if (target) target.focus({preventScroll:true});
             else $('panelBody').querySelector('.deal-freshness [data-refresh-detail]')?.focus();

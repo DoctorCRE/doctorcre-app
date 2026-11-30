@@ -581,6 +581,40 @@ test("Deals List saves and restores named views per partner", async (t) => {
   }
 });
 
+test("Deals List saves a view over corrupt storage and still reports a write failure", async (t) => {
+  const { browser, server } = await listFixture(t, [plainDeal]);
+  const page = await browser.newPage();
+  const key = "doctorcre.list-views.v1:deals-list:joe";
+  await openList(page, server.origin, "light");
+  await page.evaluate((key) => localStorage.setItem(key, "{broken"), key);
+  await page.getByRole("button", { name: "Views", exact: true }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Views", exact: true });
+  const name = dialog.getByLabel("View name");
+  const save = dialog.getByRole("button", { name: "Save current view" });
+  const status = dialog.getByRole("status");
+  await name.fill("Recovered view");
+  await save.click();
+  await dialog.getByText(/View saved on this device|Could not save this view/).waitFor();
+  assert.equal(await status.textContent(), "View saved on this device.");
+  await dialog.getByRole("button", { name: "Recovered view", exact: true }).waitFor();
+
+  const saved = await page.evaluate((key) => localStorage.getItem(key), key);
+  assert.ok(saved);
+  assert.equal(JSON.parse(saved)[0]?.name, "Recovered view");
+
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("Synthetic storage quota", "QuotaExceededError");
+    };
+  });
+  await name.fill("Unsaved view");
+  await save.click();
+  await dialog.getByText("Could not save this view.", { exact: true }).waitFor();
+  assert.equal(await page.evaluate((key) => localStorage.getItem(key), key), saved);
+  assert.equal(await name.inputValue(), "Unsaved view");
+});
+
 test("Deals List keeps views saved from two open tabs", async (t) => {
   const { browser, server } = await listFixture(t, [plainDeal]);
   const context = await browser.newContext();

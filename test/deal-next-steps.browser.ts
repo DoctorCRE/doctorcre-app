@@ -241,7 +241,16 @@ async function openDeal(
   const tile = page.getByRole("region", { name: "Next steps", exact: true });
   if (!holdEmail)
     await tile.getByText("Our lender cannot fund until late February", { exact: false }).first().waitFor();
-  return { page, tile, writes, emailReads, releaseEmail };
+  return {
+    page,
+    tile,
+    writes,
+    emailReads,
+    releaseEmail,
+    resolveFiling: () => {
+      suggestions = suggestions.filter((row) => row.proposal_id !== filingId);
+    },
+  };
 }
 
 for (const [width, height] of [
@@ -385,6 +394,48 @@ test("Deal refresh keeps keyboard focus in an open suggestion date editor", asyn
 
   assert.equal(await original.evaluate((button) => button === document.activeElement), true);
 });
+
+for (const control of ["Tomorrow", "Next step", "Choose a date", "Cancel"] as const)
+  test(`Deal refresh keeps ${control} focused when another suggestion disappears at 390px`, async (t) => {
+    const { page, tile, resolveFiling } = await openDeal(t, { width: 390, height: 844 }, "light");
+    const suggestion = tile.getByRole("listitem", { name: "Ask the landlord whether rent can start in March" });
+    const filing = tile.getByRole("listitem", { name: "File Morgan's email" });
+    await filing.waitFor();
+    await suggestion.getByRole("button", { name: "Edit" }).click();
+    const wording = suggestion.getByLabel("Next step");
+    const draft = "Ask about rent starting in March";
+    await wording.fill(draft);
+    const target =
+      control === "Tomorrow" || control === "Cancel"
+        ? suggestion.getByRole("button", { name: control, exact: true })
+        : suggestion.getByLabel(control, { exact: true });
+    if (control === "Tomorrow") {
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+    } else if (control === "Next step") {
+      await wording.evaluate((field: HTMLInputElement) => field.setSelectionRange(4, 9, "backward"));
+    } else {
+      await target.focus();
+    }
+    assert.equal(await target.and(page.locator(":focus")).count(), 1);
+
+    resolveFiling();
+    await page.getByRole("button", { name: "Refresh deal" }).dispatchEvent("click");
+    await filing.waitFor({ state: "detached" });
+
+    assert.equal(await target.and(page.locator(":focus")).count(), 1, `${control} should still have keyboard focus`);
+    assert.equal(await wording.inputValue(), draft);
+    if (control === "Next step") {
+      assert.deepEqual(
+        await wording.evaluate((field: HTMLInputElement) => [
+          field.selectionStart,
+          field.selectionEnd,
+          field.selectionDirection,
+        ]),
+        [4, 9, "backward"],
+      );
+    }
+  });
 
 test("A suggestion's email is read once while the deal reads again", async (t) => {
   const { tile, emailReads, releaseEmail } = await openDeal(t, { width: 1440, height: 772 }, "light", {
