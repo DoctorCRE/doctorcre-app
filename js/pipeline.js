@@ -545,13 +545,18 @@ async function showWorkflowTodo(item, opener) {
 let boardTimeline;
 let dealPlan;
 function renderPlan(detail) {
+  if (!detail?.plan) {
+    dealPlan?.dispose(); dealPlan = null;
+    return;
+  }
   const host = $('workspace-plan');
-  if (!host || workspaceTab !== 'plan' || !detail?.plan) return;
+  if (!host || (!dealPlan && workspaceTab !== 'plan')) return;
   dealPlan ??= mountDealPlan(host);
   dealPlan.update({
     mode: 'plan', today: businessDay(), viewer: state.selfActor, request: sessionFetch,
     reload: () => refreshPanel({ changed: true }), plan: detail.plan, deal: detail.deal.id,
     phase: columnByValue(detail.deal.phase)?.slug, steps: detail.next_actions || [],
+    active: !isClosedDeal(detail.deal) && detail.deal.operating_state !== 'parked',
     kind: detail.deal.kind, canSave: state.nextDealSaves, statusHost: $('workspacePlanStatus'),
     openWorkflow: detail.checklist?.workflow?.state === 'current' ? {
       items: new Set(detail.checklist.phases?.flatMap(phase => phase.items.filter(todo => todo.position != null).map(todo => todo.id))),
@@ -2606,7 +2611,7 @@ async function readPanel(id) {
       }
       mountPanelClientCopy(detail);
       if ($(`tab-${workspaceTab}`).hidden) selectWorkspaceTab('overview');
-      else renderPlan(detail);
+      renderPlan(detail);
       void dealToursPanel?.refresh();
       void dealDocumentsPanel?.refresh();
       loadSuggestionEmails(detail);
