@@ -424,3 +424,22 @@
 .doc-chat__approval { overflow-wrap: anywhere; }
 .doc-chat__approval h2 { margin: 0; font-size: var(--font-size-2); }
 .doc-chat__approval-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+
+.doc-chat__edit-turn, .doc-chat__previous { justify-self: end; align-self: end; }
+.doc-chat__edit { overflow-wrap: anywhere; }
+.doc-chat__edit form { display: grid; gap: var(--space-2); margin-block-start: var(--space-3); }
+.doc-chat__edit textarea {
+  inline-size: 100%;
+  box-sizing: border-box;
+  padding: var(--space-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--ground);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+.doc-chat__edit :is(h2, p) { margin: 0; }
+.doc-chat__edit h2 { font-size: var(--font-size-2); }
+.doc-chat__edit li { padding-block: var(--space-1); }
+.doc-chat__edit form > button { justify-self: end; }

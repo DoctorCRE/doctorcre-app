@@ -39,6 +39,12 @@ const pickerRecord = z.object({
   city: z.string().nullable(),
 });
 const pickerResponse = z.object({ records: z.array(pickerRecord) });
+const comparison = z.object({
+  kind: z.literal("comparison"),
+  records: z.tuple([pickerRecord.shape.ref, pickerRecord.shape.ref]),
+});
+const recordContext = z.union([dealFollowUp, emailReply, emailFiling, comparison, recordRef.strict()]);
+const skillContext = recordRef.extend({ skill: z.string() });
 const draftRef = z.object({ kind: z.literal("reply_draft"), id: z.guid() });
 const draftVersion = z.int().positive();
 const draftRequest = draftRef.extend({ version: draftVersion });
@@ -201,9 +207,9 @@ const chatTurn = z
     created_at: z.iso.datetime({ offset: true }),
     question: z.string(),
     idempotency_key: z.guid(),
-    context: z.union([dealFollowUp, emailReply, emailFiling, recordRef, draftContext]).nullable(),
+    context: z.union([recordContext, draftContext, skillContext]).nullable(),
     draft_review: draftReview.nullable(),
-    state: z.enum(["queued", "working", "failed", "answered"]),
+    state: z.enum(["queued", "working", "waiting", "failed", "answered", "cancelled"]),
     answer: answer.nullable(),
     answered_by: z.string().nullable().optional(),
     confirmation: confirmation.nullable(),
@@ -225,9 +231,21 @@ const chatTurn = z
     ),
   }));
 const conversationList = z.object({ conversations: z.array(conversation), next_before: z.guid().nullable() });
-const conversationDetail = z.object({ conversation, turns: z.array(chatTurn) });
+const forkOrigin = z.object({ conversation_id: z.guid(), turn_id: z.guid(), revised_turn_id: z.guid() });
+const conversationDetail = z.object({ conversation, turns: z.array(chatTurn), forked_from: forkOrigin.nullish() });
 const savedModelChoice = z.object({ choice: docChoices });
 const sendResponse = z.object({ conversation_id: z.guid(), turn: chatTurn });
+const editReview = z.object({
+  error: z.enum(["turn_in_progress", "version_conflict"]),
+  review_token: z.string().regex(/^[a-f0-9]{64}$/),
+  pending_turns: z.array(
+    z.object({
+      id: z.guid(),
+      question: z.string(),
+      state: z.enum(["queued", "working", "waiting"]),
+    }),
+  ),
+});
 
 type Conversation = z.infer<typeof conversation>;
 type PickerRecord = z.infer<typeof pickerRecord>;
@@ -238,12 +256,7 @@ type ProposalDraft = z.infer<typeof proposalDraft>;
 type DraftField = "doc-question" | "doc-proposal";
 type Ask = Pick<Turn, "question" | "idempotency_key"> & {
   conversation_id?: string;
-  context?:
-    | z.infer<typeof recordRef>
-    | z.infer<typeof draftRequest>
-    | z.infer<typeof dealFollowUp>
-    | z.infer<typeof emailReply>
-    | z.infer<typeof emailFiling>;
+  context?: z.infer<typeof recordContext> | z.infer<typeof draftRequest>;
 };
 type Session = {
   verify(options: { fresh: boolean; waitForBudget?: boolean }): Promise<{ actor: { slug: string } }>;
@@ -262,6 +275,8 @@ function sessionModule(): Promise<{
 
 const api = "/api/engine/doc";
 const questionLimit = 4000;
+const validQuestion = (question: string, length = [...question].length) =>
+  question.trim().length > 0 && length <= questionLimit && !question.includes("\0");
 const questionCountFrom = 3500;
 const params = new URLSearchParams(location.search);
 const legacyPath = /^\/doc\/conversations\/([^/]+)\/turns\/([^/]+)$/.exec(location.pathname);
@@ -426,6 +441,10 @@ function draftReviewHref(id: string) {
 
 function conversationPath(id: string) {
   return `/conversations/${encodeURIComponent(id)}`;
+}
+
+function editPath(chatId: string, turnId: string) {
+  return `${conversationPath(chatId)}/turns/${encodeURIComponent(turnId)}/edit`;
 }
 
 function confirmationPath(turnId: string) {
@@ -635,7 +654,10 @@ function Sources({ sources, matches }: { sources: AnswerSource[]; matches: boole
   );
 }
 
-// Where the answer will land: a spinner while Doc works, a still dot with the reason while it waits or failed.
+function isPendingTurn(turn: Turn) {
+  return turn.state === "queued" || turn.state === "working" || turn.state === "waiting";
+}
+
 function TurnStatus({
   turn,
   now,
@@ -647,6 +669,8 @@ function TurnStatus({
   onResend?: (() => void) | undefined;
   busy: boolean;
 }) {
+  if (turn.state === "cancelled") return <p className="doc-chat__status">Question stopped.</p>;
+  if (turn.state === "waiting") return <p className="doc-chat__status">Waiting to start.</p>;
   if (turn.state === "failed")
     return (
       <p className="doc-chat__status" data-tone="failed">
@@ -1495,6 +1519,134 @@ function ProposalEditor({
   );
 }
 
+function EditQuestion({ chatId, turn, onClose }: { chatId: string; turn: Turn; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const request = useRef<AbortController>(null);
+  const key = useRef<string | null>(null);
+  const [question, setQuestion] = useState(turn.question);
+  const [review, setReview] = useState<z.infer<typeof editReview>>();
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    dialog.current?.showModal();
+    box.current?.focus();
+    return () => request.current?.abort();
+  }, []);
+  useEffect(() => {
+    if (review) reviewHeading.current?.focus();
+  }, [review]);
+
+  async function submit(reviewToken?: string) {
+    if (request.current || !validQuestion(question)) return;
+    const controller = new AbortController();
+    request.current = controller;
+    key.current ??= crypto.randomUUID();
+    setBusy(true);
+    setFailed(false);
+    try {
+      const context = recordContext.safeParse(turn.context).data;
+      const { conversation_id } = await docFetch(editPath(chatId, turn.id), sendResponse, {
+        signal: controller.signal,
+        body: {
+          idempotency_key: key.current,
+          question,
+          ...(context && { context }),
+          ...(reviewToken && { review_token: reviewToken }),
+        },
+      });
+      if (!controller.signal.aborted) location.assign(chatHref(conversation_id));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const nextReview =
+        error instanceof DocRequestFailed && error.status === 409
+          ? editReview.safeParse(error.payload).data
+          : undefined;
+      if (nextReview) setReview(nextReview);
+      else setFailed(true);
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="doc-chat__picker doc-chat__edit"
+      aria-labelledby="docEditTitle"
+      aria-busy={busy}
+      onClose={onClose}
+      onCancel={(event) => {
+        if (busy) event.preventDefault();
+      }}
+    >
+      <header>
+        <strong id="docEditTitle">Edit from here</strong>
+        <button type="button" className="btn" disabled={busy} onClick={() => dialog.current?.close()}>
+          Cancel
+        </button>
+      </header>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!review) void submit();
+        }}
+      >
+        <label htmlFor="docRevisedQuestion">Revised question</label>
+        <textarea
+          ref={box}
+          id="docRevisedQuestion"
+          rows={3}
+          value={question}
+          readOnly={busy || !!review}
+          onChange={(event) => {
+            key.current = null;
+            setQuestion(event.currentTarget.value);
+            setFailed(false);
+          }}
+        />
+        {review && (
+          <section aria-labelledby="docEditReview">
+            <h2 ref={reviewHeading} id="docEditReview" tabIndex={-1}>
+              Review pending questions
+            </h2>
+            {review.error === "version_conflict" && <p>Pending work changed. Review it again.</p>}
+            {review.pending_turns.length ? (
+              <ul>
+                {review.pending_turns.map(({ id, question, state }) => (
+                  <li key={id}>
+                    {question} · {state === "working" ? "Working" : "Waiting"}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>No questions are pending.</p>
+            )}
+          </section>
+        )}
+        {failed && <p role="alert">The revised question couldn’t be sent. Try again.</p>}
+        {review ? (
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => void submit(review.review_token)}
+          >
+            {review.pending_turns.length ? "Stop pending questions and send" : "Send revised question"}
+          </button>
+        ) : (
+          <button type="submit" className="btn btn-primary" disabled={busy || !validQuestion(question)}>
+            Send revised question
+          </button>
+        )}
+      </form>
+    </dialog>
+  );
+}
+
 function DocChat() {
   const [id, setId] = useState(initialId);
   const [recent, setRecent] = useState<Conversation[]>([]);
@@ -1507,6 +1659,8 @@ function DocChat() {
     .join(",");
   const [olderFailed, setOlderFailed] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [forkedFrom, setForkedFrom] = useState<z.infer<typeof forkOrigin> | null>(null);
+  const [edit, setEdit] = useState<Turn | null>(null);
   const [question, setQuestion] = useState("");
   const privateDraft = useRef<((field: DraftField, id: string | null) => TextDraft) | null>(null);
   const [pickedRecord, setPickedRecord] = useState<PickerRecord | null>(null);
@@ -1532,9 +1686,10 @@ function DocChat() {
   const draftStatus = latest?.state === "failed" ? review?.current : undefined;
   const reviewReason = draftStatus === "changed" || draftStatus === "gone" ? draftStatus : draftSendConflict;
   const notice = status ? statusText[status] : reviewReason && draftChangeText[reviewReason];
-  const waiting = latest?.state === "queued" || latest?.state === "working";
-  const waitingTurnId = waiting ? latest.id : undefined;
-  const now = useNow(waiting && !latest.waiting_reason);
+  const waiting = latest && isPendingTurn(latest);
+  const waitingTurnId = waiting ? latest?.id : undefined;
+  const now = useNow(!!waiting && !latest?.waiting_reason);
+  const revised = latest && forkedFrom?.revised_turn_id === latest.id ? forkedFrom : null;
   const getWaitingReason = useEffectEvent(() => latest?.waiting_reason);
   const [macStatus, setMacStatus] = useState<DocLink | null>();
   const modelPicker = macStatus?.picker;
@@ -1552,10 +1707,10 @@ function DocChat() {
           question: latest.question,
           idempotency_key: latest.idempotency_key,
           // The engine hashes the first ask without a conversation ID.
-          ...(latest.position > 1 && id ? { conversation_id: id } : {}),
+          ...(!revised && latest.position > 1 && id ? { conversation_id: id } : {}),
           ...(latest.context?.kind === "reply_draft"
-            ? latest.position === 1 && { context: draftRequest.parse(latest.context) }
-            : latest.context && { context: latest.context }),
+            ? !revised && latest.position === 1 && { context: draftRequest.parse(latest.context) }
+            : latest.context && !("skill" in latest.context) && { context: latest.context }),
         }
       : null);
   const canRetry = retry && !reviewReason && status !== "loadFailed";
@@ -1571,9 +1726,7 @@ function DocChat() {
     !reviewReason &&
     status !== "loadFailed" &&
     !pendingAsk &&
-    question.trim().length > 0 &&
-    questionLength <= questionLimit &&
-    !question.includes("\0");
+    validQuestion(question, questionLength);
 
   const showUnavailable = useCallback(() => {
     setTurns([]);
@@ -1621,6 +1774,7 @@ function DocChat() {
           field === "doc-question" ? docQuestionDraft(actor, id) : privateTextDraft(window, actor, field, id);
         privateDraft.current = storage;
         setTurns(detail?.turns ?? []);
+        setForkedFrom(detail?.forked_from ?? null);
         setTitle(detail?.conversation.title ?? "");
         const draft = storage("doc-question", chatId ?? composerId);
         const savedQuestion = draft.read();
@@ -1653,6 +1807,8 @@ function DocChat() {
       setRecent([]);
       setNextBefore(null);
       setTurns([]);
+      setForkedFrom(null);
+      setEdit(null);
       setTitle("");
       setQuestion("");
       setPendingAsk(null);
@@ -1685,7 +1841,7 @@ function DocChat() {
           if (!turn) return;
           waitingReason = turn.waiting_reason;
           setTurns((rows) => rows.map((row) => (row.id === turn.id ? turn : row)));
-          if (turn.state !== "queued" && turn.state !== "working") return "stop";
+          if (!isPendingTurn(turn)) return "stop";
         } catch (error) {
           if (!(error instanceof ConversationUnavailable) || signal.aborted || retired.current) return;
           showUnavailable();
@@ -1805,7 +1961,11 @@ function DocChat() {
   function send(ask: Ask) {
     void run("send", async () => {
       setPendingAsk(ask);
-      const result = await docFetch("/turns", sendResponse, { body: ask }).catch((error: unknown) => {
+      const path =
+        revised && latest?.idempotency_key === ask.idempotency_key
+          ? editPath(revised.conversation_id, revised.turn_id)
+          : "/turns";
+      const result = await docFetch(path, sendResponse, { body: ask }).catch((error: unknown) => {
         const conflict = draftConflict(error);
         if (!conflict) throw error;
         if (retired.current) return;
@@ -1984,6 +2144,11 @@ function DocChat() {
               </a>
             </p>
           )}
+          {ready && forkedFrom && (
+            <a className="doc-chat__action doc-chat__previous" href={chatHref(forkedFrom.conversation_id)}>
+              Open previous version
+            </a>
+          )}
           <div className="doc-chat__scroll" ref={conversationPane}>
             {newEmptyChat && <p className="doc-chat__empty">What do you need?</p>}
             <ol className="doc-chat__turns" aria-live="polite">
@@ -1999,7 +2164,21 @@ function DocChat() {
                       : null;
                 return (
                   <li key={turn.id}>
-                    <p className="doc-chat__question">{turn.question}</p>
+                    <p className="doc-chat__question" id={`doc-question-${turn.id}`}>
+                      {turn.question}
+                    </p>
+                    {id && !isPendingTurn(turn) && (
+                      <button
+                        type="button"
+                        className="btn doc-chat__edit-turn"
+                        aria-haspopup="dialog"
+                        aria-describedby={`doc-question-${turn.id}`}
+                        disabled={!ready || busy || !!pendingAsk}
+                        onClick={() => setEdit(turn)}
+                      >
+                        Edit from here
+                      </button>
+                    )}
                     {turn.answer ? (
                       <>
                         <DocReply text={turn.answer.text} />
@@ -2116,7 +2295,24 @@ function DocChat() {
                 privateDraft.current?.("doc-question", id ?? composerId).write(value);
                 setQuestion(value);
               }}
-              onKeyDown={(event) => submitOnEnter(event.nativeEvent, () => event.currentTarget.form?.requestSubmit())}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "ArrowUp" &&
+                  !question &&
+                  latest &&
+                  !event.nativeEvent.isComposing &&
+                  !event.altKey &&
+                  !event.ctrlKey &&
+                  !event.metaKey &&
+                  !event.shiftKey
+                ) {
+                  event.preventDefault();
+                  privateDraft.current?.("doc-question", id ?? composerId).write(latest.question);
+                  restoreCaret.current = true;
+                  setQuestion(latest.question);
+                }
+                submitOnEnter(event.nativeEvent, () => event.currentTarget.form?.requestSubmit());
+              }}
             />
             <div className="doc-chat__tools">
               {canPick && (
@@ -2154,6 +2350,7 @@ function DocChat() {
               </button>
             </div>
           </form>
+          {ready && id && edit && <EditQuestion chatId={id} turn={edit} onClose={() => setEdit(null)} />}
           {ready && needsModel && <p className="doc-chat__mac">Choose Codex before asking Doc.</p>}
           {ready && macStatus && !needsModel && <MacStatus status={macStatus} />}
           {ready && modelPickerOpen && modelPicker && (

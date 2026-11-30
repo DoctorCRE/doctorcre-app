@@ -3547,3 +3547,265 @@ test("Settings revokes the exact Doc grant", async (t) => {
   await expect(grants.getByText("No active approvals.")).toBeVisible();
   assert.ok(revoked);
 });
+
+const editTurnId = "00000000-0000-4000-8000-000000000031";
+const editedChatId = "00000000-0000-4000-8000-000000000032";
+const editedTurnId = "00000000-0000-4000-8000-000000000033";
+const laterTurnId = "00000000-0000-4000-8000-000000000034";
+const workingTurnId = "00000000-0000-4000-8000-000000000035";
+const waitingTurnId = "00000000-0000-4000-8000-000000000036";
+const originalQuestion = "Which suite should we tour?";
+const revisedQuestion = "Which suite has room for a second operator?";
+const laterQuestion = "What did we decide after the tour?";
+const exampleDeal = { kind: "deal", id };
+const exampleRecord = { ref: exampleDeal, label: "Example deal", href: `/deals/${id}` };
+const originalNote = "Check whether the suite can fit two operators.";
+const noteReceipt = { kind: "note", id: laterTurnId, href: exampleRecord.href };
+const editPath = `/api/engine/doc/conversations/${id}/turns/${editTurnId}/edit`;
+const firstToken = "a".repeat(64);
+const freshToken = "b".repeat(64);
+const workingQuestion = { id: workingTurnId, question: "Check the floor plan", state: "working" };
+const waitingQuestion = { id: waitingTurnId, question: "Read the tour notes", state: "waiting" };
+
+async function docEditFixture(
+  t: TestContext,
+  { width = 390, theme = "light", pending = false, finishes = false, retry = false } = {},
+) {
+  const earlier = { ...answeredTurn, idempotency_key: answeredTurn.id };
+  const selected = {
+    ...earlier,
+    id: editTurnId,
+    idempotency_key: editTurnId,
+    position: 2,
+    context: exampleDeal,
+    question: originalQuestion,
+    answer: { ...earlier.answer, text: "Tour the east suite first." },
+  };
+  const later = {
+    ...selected,
+    id: laterTurnId,
+    idempotency_key: laterTurnId,
+    position: 3,
+    question: laterQuestion,
+    answer: {
+      ...earlier.answer,
+      text: "The east suite stayed on the list.",
+      proposal: { kind: "note", target: exampleRecord, text: originalNote },
+    },
+    confirmation: noteReceipt,
+  };
+  const editedChat = { ...conversation, id: editedChatId, title: revisedQuestion };
+  let branch: typeof selected | undefined;
+  let revisedFailed = false;
+  const writes: { path: string; body: unknown }[] = [];
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      if (request.method === "POST") {
+        const body = await request.json();
+        writes.push({ path, body });
+        if (path !== editPath) return Response.json({}, { status: 404 });
+        if (pending) {
+          const review = (error: string, review_token: string, pending_turns: (typeof workingQuestion)[]) =>
+            Response.json({ error, review_token, pending_turns }, { status: 409 });
+          if (body.review_token === undefined)
+            return review("turn_in_progress", firstToken, [workingQuestion, waitingQuestion]);
+          if (body.review_token !== freshToken)
+            return review(
+              "version_conflict",
+              freshToken,
+              finishes ? [] : [workingQuestion, { ...waitingQuestion, question: "Read the updated tour notes" }],
+            );
+        }
+        revisedFailed = retry && !branch;
+        branch = {
+          ...selected,
+          id: editedTurnId,
+          idempotency_key: body.idempotency_key,
+          question: body.question,
+          answer: { ...selected.answer, text: "The west suite has room for two." },
+        };
+        return revisedFailed
+          ? Response.json(
+              { conversation_id: editedChatId, turn: { ...branch, state: "queued", answer: null } },
+              { status: 202 },
+            )
+          : Response.json({ conversation_id: editedChatId, turn: branch });
+      }
+      if (path === "/api/engine/doc/conversations") {
+        return Response.json({
+          conversations: branch ? [editedChat, conversation] : [conversation],
+          next_before: null,
+        });
+      }
+      if (path === `/api/engine/doc/conversations/${id}`) {
+        const pendingTurns =
+          pending && !(branch && finishes)
+            ? [
+                {
+                  ...earlier,
+                  ...workingQuestion,
+                  state: branch ? "cancelled" : "working",
+                  position: 4,
+                  answer: null,
+                },
+                ...(!branch ? [{ ...earlier, ...waitingQuestion, position: 5, answer: null }] : []),
+              ]
+            : [];
+        return Response.json({
+          conversation,
+          forked_from: null,
+          turns: [earlier, selected, later, ...pendingTurns],
+        });
+      }
+      if (path === `/api/engine/doc/conversations/${editedChatId}` && branch) {
+        return Response.json({
+          conversation: editedChat,
+          forked_from: { conversation_id: id, turn_id: editTurnId, revised_turn_id: branch.id },
+          turns: [earlier, revisedFailed ? { ...branch, state: "failed", answer: null } : branch],
+        });
+      }
+      return Response.json({}, { status: 404 });
+    },
+    undefined,
+    { viewport: { width, height: 844 } },
+  );
+  page.setDefaultTimeout(7000);
+  await page.addInitScript((theme) => {
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+  }, theme);
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  return { page, writes };
+}
+
+test("Doc question recall fills an empty composer with text alone", async (t) => {
+  const { page, writes } = await docEditFixture(t);
+  const composer = page.getByRole("textbox", { name: "Question for Doc" });
+  await expect(composer).toBeEnabled();
+  await composer.press("ArrowUp");
+  await expect(composer).toHaveValue(laterQuestion, { timeout: 2500 });
+  await expect(page.getByRole("button", { name: "Remove Example deal" })).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Conversation" }).getByText(laterQuestion, { exact: true }),
+  ).toHaveCount(1);
+  expect(writes).toHaveLength(0);
+  await composer.fill("My unsent question");
+  await composer.press("ArrowUp");
+  await expect(composer).toHaveValue("My unsent question");
+});
+
+test("Doc historical edit opens a new version and keeps the previous version and save receipt", async (t) => {
+  const { page, writes } = await docEditFixture(t, { retry: true });
+  const receipt = page.getByRole("link", { name: "Example deal", exact: true });
+  await expect(receipt).toHaveAttribute("href", noteReceipt.href);
+  await page
+    .locator("li")
+    .filter({ has: page.getByText(originalQuestion, { exact: true }) })
+    .getByRole("button", { name: "Edit from here" })
+    .click({ timeout: 2500 });
+  const edit = page.getByRole("dialog", { name: "Edit from here" });
+  const revised = edit.getByRole("textbox", { name: "Revised question" });
+  await expect(revised).toHaveValue(originalQuestion);
+  await revised.fill(revisedQuestion);
+  await edit.getByRole("button", { name: "Send revised question" }).click();
+  await expect(page).toHaveURL(new RegExp(`chat=${editedChatId}$`));
+  await expect(page.getByText(answeredTurn.answer.text, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByText("The west suite has room for two.")).toBeVisible();
+  await expect(page.getByText(laterQuestion, { exact: true })).toHaveCount(0);
+  const earlierVersion = page.getByRole("link", { name: "Open previous version" });
+  await earlierVersion.click();
+  await expect(page).toHaveURL(new RegExp(`chat=${id}$`));
+  await expect(page.getByText(laterQuestion, { exact: true })).toBeVisible();
+  await expect(receipt).toHaveAttribute("href", noteReceipt.href);
+  await expect(page.getByText("Saved note on", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Recent chats" }).click();
+  await page
+    .getByRole("complementary", { name: "Chats" })
+    .getByRole("link", { name: new RegExp(revisedQuestion.replace("?", "")) })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`chat=${editedChatId}$`));
+  await expect(page.getByText("The west suite has room for two.")).toBeVisible();
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual({
+    path: editPath,
+    body: { question: revisedQuestion, context: exampleDeal, idempotency_key: expect.any(String) },
+  });
+  assert.deepEqual(writes[1], writes[0]);
+});
+
+for (const width of [390, 1280, 1440]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc pending edit reviews working and waiting questions at ${width}px in ${theme}`, async (t) => {
+      const finishes = width === 1440 && theme === "dark";
+      const { page, writes } = await docEditFixture(t, { width, theme, pending: true, finishes });
+      const editButton = page
+        .locator("li")
+        .filter({ has: page.getByText(originalQuestion, { exact: true }) })
+        .getByRole("button", { name: "Edit from here" });
+      await expect(page.getByText(waitingQuestion.question, { exact: true })).toBeAttached({ timeout: 2500 });
+      await editButton.click({ timeout: 2500 });
+      const edit = page.getByRole("dialog", { name: "Edit from here" });
+      const revised = edit.getByRole("textbox", { name: "Revised question" });
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(revised).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(page.locator("dialog.doc-chat__edit")).toHaveCount(0);
+      await expect(editButton).toBeFocused();
+      expect(writes).toHaveLength(0);
+      await editButton.press("Enter");
+      await revised.fill(revisedQuestion);
+      await edit.getByRole("button", { name: "Send revised question" }).click();
+
+      const review = edit.getByRole("heading", { name: "Review pending questions" });
+      await expect(review).toBeFocused();
+      await expect(edit.getByText(workingQuestion.question, { exact: false })).toBeVisible();
+      await expect(edit.getByText(waitingQuestion.question, { exact: false })).toBeVisible();
+      const retire = edit.getByRole("button", { name: "Stop pending questions and send" });
+      const close = edit.getByRole("button", { name: "Cancel" });
+      const bounds = await edit.boundingBox();
+      const closeBounds = await close.boundingBox();
+      const retireBounds = await retire.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width);
+      assert.ok(closeBounds && retireBounds);
+      assert.ok(closeBounds.y + closeBounds.height <= retireBounds.y);
+      assert.ok(retireBounds.x >= bounds.x && retireBounds.x + retireBounds.width <= bounds.x + bounds.width);
+      if (width === 390) assert.ok(closeBounds.height >= 44 && retireBounds.height >= 44);
+      const firstWrite = writes[0];
+      assert.deepEqual(writes, [firstWrite]);
+      assert.equal(firstWrite?.path, editPath);
+      expect(firstWrite?.body).toEqual({
+        context: exampleDeal,
+        idempotency_key: expect.any(String),
+        question: revisedQuestion,
+      });
+      await page.keyboard.press("Enter");
+      assert.equal(writes.length, 1);
+      await retire.click();
+      await expect(edit.getByText("Pending work changed. Review it again.")).toBeVisible();
+      await expect(review).toBeFocused();
+      if (finishes) {
+        await expect(edit.getByText("No questions are pending.")).toBeVisible();
+      } else {
+        await expect(edit.getByText("Read the updated tour notes", { exact: false })).toBeVisible();
+      }
+      await expect(page).toHaveURL(new RegExp(`chat=${id}$`));
+      assert.equal(writes.length, 2);
+      await edit
+        .getByRole("button", { name: finishes ? "Send revised question" : "Stop pending questions and send" })
+        .click();
+      await expect(page).toHaveURL(new RegExp(`chat=${editedChatId}$`));
+      await expect(page.getByText("The west suite has room for two.")).toBeVisible();
+      assert.deepEqual(writes.slice(1), [
+        { path: editPath, body: { ...Object(firstWrite?.body), review_token: firstToken } },
+        { path: editPath, body: { ...Object(firstWrite?.body), review_token: freshToken } },
+      ]);
+      if (!finishes) {
+        await page.getByRole("link", { name: "Open previous version" }).click();
+        await expect(page.getByText("Question stopped.")).toBeVisible();
+        await expect(page.getByText(waitingQuestion.question, { exact: true })).toHaveCount(0);
+      }
+    });
+  }
+}
