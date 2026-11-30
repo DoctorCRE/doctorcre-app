@@ -1328,6 +1328,230 @@ for (const existing of [true, false]) {
   });
 }
 
+const planDealId = "00000000-0000-4000-8000-000000000021";
+const planDealHref = `/deals?deal=${planDealId}`;
+const planContact = {
+  ref: { kind: "contact", id: "00000000-0000-4000-8000-000000000022" },
+  label: "Sample Contact",
+  href: "/relationships?node=party:00000000-0000-4000-8000-000000000022",
+};
+const planKey = "00000000-0000-4000-8000-000000000025";
+const dateUndoKey = "00000000-0000-4000-8000-000000000026";
+const contactUndoKey = "00000000-0000-4000-8000-000000000027";
+const planLines = [
+  {
+    kind: "new_deal",
+    line_id: "new-site",
+    client: { ref: { kind: "client", id }, label: "Example Dental", href: `/clients?client=${id}` },
+    fields: { name: "Example Dental East", owner: "joe", phase: "research", kind: "build_to_suit", reason: "start_up" },
+  },
+  {
+    kind: "client_contact",
+    line_id: "contact",
+    target: { line_id: "new-site" },
+    contact: planContact,
+  },
+  {
+    kind: "critical_date",
+    line_id: "inspection",
+    target: { line_id: "new-site" },
+    fields: { kind: "due_diligence", due_on: "2026-12-04", source: "Example notes" },
+  },
+  {
+    kind: "critical_date",
+    line_id: "rent",
+    target: { line_id: "new-site" },
+    fields: { kind: "rent_start", due_on: "2026-12-18", source: "Example notes" },
+  },
+];
+
+function planReceipt(line_id: string, kind: string, id: string, undoKey?: string) {
+  return {
+    line_id,
+    status: "applied",
+    idempotency_key: planKey,
+    result: { kind, id, deal_id: planDealId, href: planDealHref },
+    ...(undoKey && { undo: { idempotency_key: undoKey } }),
+  };
+}
+
+async function savePlanFixture(
+  t: TestContext,
+  { width, height, theme, partial = false }: { width: number; height: number; theme: string; partial?: boolean },
+) {
+  const writes: { idempotency_key: string; edits: unknown }[] = [];
+  const undos: { path: string; body: unknown }[] = [];
+  const undone = new Set<string>();
+  const lines = [
+    planReceipt("new-site", "new_deal", planDealId),
+    planReceipt("contact", "client_contact", planContact.ref.id, contactUndoKey),
+    partial
+      ? { line_id: "inspection", status: "failed", error: "target_changed" }
+      : planReceipt("inspection", "critical_date", "00000000-0000-4000-8000-000000000024", dateUndoKey),
+    { line_id: "rent", status: partial ? "blocked" : "skipped" },
+  ];
+  function result() {
+    return {
+      kind: "save_plan",
+      lines: lines.map((line) => (undone.has(line.line_id) ? { ...line, undone: true } : line)),
+    };
+  }
+  const turn = {
+    ...answeredTurn,
+    idempotency_key: "00000000-0000-4000-8000-000000000003",
+    answer: {
+      kind: "answer",
+      text: "Here are the proposed changes.",
+      sources: [planContact],
+      proposal: { kind: "save_plan", lines: planLines },
+    },
+  };
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      switch (path) {
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath:
+          return Response.json({ conversation, turns: [{ ...turn, confirmation: writes.length ? result() : null }] });
+        case confirmationPath:
+          assert.equal(request.method, "POST");
+          writes.push(await request.json());
+          return partial && writes.length === 1
+            ? Response.json({}, { status: 503 })
+            : Response.json({ result: result(), ...(partial && { replayed: true }) });
+        default: {
+          const match = /^\/([^/]+)\/undo$/.exec(path.slice(confirmationPath.length));
+          if (!path.startsWith(confirmationPath) || !match?.[1]) return Response.json({}, { status: 404 });
+          const line_id = match[1];
+          assert.equal(request.method, "POST");
+          undos.push({ path, body: await request.json() });
+          if (partial) return Response.json({ error: "version_conflict" }, { status: 409 });
+          const receipt = lines.find((line) => line.line_id === line_id);
+          assert.ok(receipt && "result" in receipt);
+          undone.add(line_id);
+          const { id, deal_id, href } = receipt.result;
+          return Response.json({ result: { kind: "save_plan_undo", line_id, id, deal_id, href } });
+        }
+      }
+    },
+    undefined,
+    { viewport: { width, height } },
+  );
+  await page.addInitScript((theme) => {
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+  }, theme);
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  return { page, writes, undos };
+}
+
+for (const [width, height] of [
+  [390, 844],
+  [1280, 640],
+  [1440, 900],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc save plan edits and saves selected lines at ${width}×${height} in ${theme}`, async (t) => {
+      const { page, writes, undos } = await savePlanFixture(t, { width, height, theme });
+      const editor = page.getByRole("form", { name: "Proposed changes" });
+      await expect(editor).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(
+        page.getByRole("list", { name: "Sources" }).getByRole("link", { name: planContact.label }),
+      ).toHaveAttribute("href", planContact.href);
+      await expect(editor.getByRole("link", { name: planContact.label })).toHaveAttribute("href", planContact.href);
+      const lines = editor.getByRole("listitem");
+      await expect(lines).toHaveCount(4);
+      await expect(lines.nth(0).getByRole("checkbox", { name: "New deal" })).toBeChecked();
+      await expect(lines.nth(1).getByRole("checkbox", { name: "Link client contact" })).toBeChecked();
+      await expect(lines.nth(2).getByLabel("Date", { exact: true })).toHaveValue("2026-12-04");
+      await expect(lines.nth(3).getByLabel("Date", { exact: true })).toHaveValue("2026-12-18");
+      await expect(editor).not.toContainText(/new-site|client_contact|rent_start|00000000-/);
+      assert.equal(writes.length, 0);
+      assert.ok(await editor.evaluate((card) => card.scrollWidth <= card.clientWidth));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+
+      await editor.getByLabel("Deal name").fill("Example Dental West");
+      await editor.getByLabel("Owner").selectOption({ label: "Dell" });
+      await expect(editor.getByLabel("Deal type").locator("option:checked")).toHaveText("Build-to-suit");
+      await expect(editor.getByLabel("Reason").locator("option:checked")).toHaveText("Start-up");
+      await editor.getByLabel("Reason").selectOption({ label: "Not set" });
+      await expect(lines.nth(1)).toContainText("Example Dental West");
+      await lines.nth(2).getByLabel("Date", { exact: true }).fill("2026-12-07");
+      await lines.nth(3).getByRole("checkbox", { name: "Critical date" }).uncheck();
+      await editor.getByRole("button", { name: "Approve selected changes" }).click();
+
+      const receipts = page.getByRole("list", { name: "Save results" }).getByRole("listitem");
+      await expect(receipts).toHaveCount(4);
+      assert.equal(writes.length, 1);
+      const key = writes[0]?.idempotency_key;
+      assert.match(key ?? "", /^[0-9a-f-]{36}$/);
+      assert.notEqual(key, answeredTurn.id);
+      assert.deepEqual(writes, [
+        {
+          idempotency_key: key,
+          edits: {
+            lines: [
+              { line_id: "new-site", edits: { name: "Example Dental West", owner: "dell", reason: null } },
+              { line_id: "contact" },
+              { line_id: "inspection", edits: { due_on: "2026-12-07" } },
+            ],
+          },
+        },
+      ]);
+      for (const [index, text] of ["Deal saved", "Client contact linked", "Critical date saved"].entries()) {
+        await expect(receipts.nth(index)).toContainText(text);
+        await expect(receipts.nth(index).getByRole("link", { name: "Open deal" })).toHaveAttribute(
+          "href",
+          planDealHref,
+        );
+      }
+      await expect(receipts.nth(0).getByRole("button", { name: "Undo" })).toHaveCount(0);
+      await expect(receipts.nth(3)).toContainText("Skipped");
+      await expect(editor).toHaveCount(0);
+      if (width !== 390 || theme !== "light") return;
+
+      await receipts.nth(1).getByRole("button", { name: "Undo", exact: true }).click();
+      await expect(receipts.nth(1)).toContainText("Contact link undone");
+      await receipts.nth(2).getByRole("button", { name: "Undo", exact: true }).click();
+      await expect(receipts.nth(2)).toContainText("Critical date undone");
+      assert.deepEqual(undos, [
+        { path: `${confirmationPath}/contact/undo`, body: { idempotency_key: contactUndoKey } },
+        { path: `${confirmationPath}/inspection/undo`, body: { idempotency_key: dateUndoKey } },
+      ]);
+      await page.reload();
+      await expect(receipts.nth(1)).toContainText("Contact link undone");
+      await expect(receipts.nth(2)).toContainText("Critical date undone");
+      await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
+    });
+  }
+}
+
+test("Doc save plan retries the same approval and shows exactly what ran and what failed", async (t) => {
+  const { page, writes, undos } = await savePlanFixture(t, { width: 390, height: 844, theme: "dark", partial: true });
+  await expect(page.getByRole("form", { name: "Proposed changes" })).toBeVisible();
+  await page.getByLabel("Deal name").fill("Example Dental West");
+  await page.getByRole("button", { name: "Approve selected changes" }).click();
+  await expect(page.getByLabel("Deal name")).toBeDisabled();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+
+  const receipts = page.getByRole("list", { name: "Save results" }).getByRole("listitem");
+  await expect(receipts).toHaveCount(4);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1], writes[0]);
+  await expect(receipts.nth(0)).toContainText("Deal saved");
+  await expect(receipts.nth(1)).toContainText("Client contact linked");
+  await expect(receipts.nth(2)).toContainText("The record has changed.");
+  await expect(receipts.nth(3)).toContainText("Didn’t run");
+  await expect(receipts.nth(2)).not.toContainText("target_changed");
+  await receipts.nth(1).getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(receipts.nth(1)).toContainText("The deal has changed. Open the deal to review it.");
+  await expect(receipts.nth(1).getByRole("link", { name: "Open deal" })).toHaveAttribute("href", planDealHref);
+  await expect(receipts.nth(1)).toContainText("Client contact linked");
+  assert.deepEqual(undos, [{ path: `${confirmationPath}/contact/undo`, body: { idempotency_key: contactUndoKey } }]);
+});
+
 test("Doc shows a reply revision as a revision and confirms it with one saved line", async (t) => {
   const target = { ref: { kind: "reply_draft", id: savedId }, version: 7, href: draftHref, label: "Reply draft" };
   const proposal = { kind: "reply_revision", target, body: "A revised reply" };

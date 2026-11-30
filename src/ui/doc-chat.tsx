@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
@@ -26,9 +26,11 @@ const recordRef = z.object({
   kind: z.enum(["deal", "lead", "client", "email"]),
   id: z.guid(),
 });
-const dealFollowUp = recordRef.extend({ kind: z.literal("deal"), workflow: z.literal("deal_follow_up") });
+const dealRef = recordRef.extend({ kind: z.literal("deal") });
+const dealFollowUp = dealRef.extend({ workflow: z.literal("deal_follow_up") });
 const emailReply = recordRef.extend({ kind: z.literal("email"), workflow: z.literal("email_reply") });
 const emailFiling = emailReply.extend({ workflow: z.literal("email_filing"), proposal_id: z.guid() });
+const contactRef = recordRef.extend({ kind: z.literal("contact") });
 const filingRef = recordRef.extend({ kind: z.literal("filing_review") });
 const knowledgeRef = recordRef.extend({ kind: z.enum(["knowledge", "knowledge_source"]) });
 const pickerRecord = z.object({
@@ -42,7 +44,7 @@ const draftVersion = z.int().positive();
 const draftRequest = draftRef.extend({ version: draftVersion });
 const draftContext = draftRequest.extend({ activity_id: z.guid(), mailbox_user_id: z.guid() });
 const source = z.object({
-  ref: z.union([recordRef, draftRef, knowledgeRef, filingRef]),
+  ref: z.union([recordRef, draftRef, knowledgeRef, filingRef, contactRef]),
   label: z.string(),
   href: z.string(),
   city: z.string().nullable().optional(),
@@ -67,8 +69,89 @@ const preferenceProposal = z.object({
   value_label: z.string(),
 });
 const preferenceEdits = z.strictObject({});
+const planLineId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
+const planLineIdField = z.object({ line_id: planLineId });
+const planTarget = z.union([z.strictObject(planLineIdField.shape), source.extend({ ref: dealRef })]);
+const planLineKind = z.enum(["new_deal", "client_contact", "critical_date"]);
+const dateKind = z.enum([
+  "loi_expiry",
+  "option_notice",
+  "lease_commencement",
+  "rent_start",
+  "lease_end",
+  "due_diligence",
+  "phase_effective_date",
+  "other",
+]);
+const savePlan = z.object({
+  kind: z.literal("save_plan"),
+  lines: z
+    .array(
+      z.discriminatedUnion("kind", [
+        planLineIdField.extend({
+          kind: z.literal("new_deal"),
+          client: source.extend({ ref: recordRef.extend({ kind: z.literal("client") }) }),
+          fields: z.object({
+            name: z.string(),
+            owner: z.string(),
+            phase: z.string(),
+            kind: z.string().nullish(),
+            reason: z.string().nullish(),
+          }),
+        }),
+        planLineIdField.extend({
+          kind: z.literal("client_contact"),
+          target: planTarget,
+          contact: source.extend({ ref: recordRef.extend({ kind: z.enum(["lead", "client", "contact"]) }) }),
+        }),
+        planLineIdField.extend({
+          kind: z.literal("critical_date"),
+          target: planTarget,
+          fields: z.object({
+            kind: dateKind,
+            due_on: z.iso.date(),
+            source: z.string(),
+            note: z.string().nullish(),
+          }),
+        }),
+      ]),
+    )
+    .min(1)
+    .max(40),
+});
+const planDraft = z.object({
+  lines: z
+    .array(
+      planLineIdField.extend({
+        selected: z.boolean(),
+        edits: z.record(z.string(), z.string().nullable()).optional(),
+      }),
+    )
+    .min(1)
+    .max(40),
+});
+const planResultRecord = z.object({ id: z.guid(), deal_id: z.guid(), href: z.string() });
+const savedPlanLine = z.discriminatedUnion("status", [
+  planLineIdField.extend({
+    status: z.literal("applied"),
+    idempotency_key: z.guid(),
+    result: planResultRecord.extend({ kind: planLineKind }),
+    undo: z.object({ idempotency_key: z.guid() }).optional(),
+    undone: z.boolean().optional(),
+  }),
+  planLineIdField.extend({ status: z.literal("failed"), error: z.string() }),
+  planLineIdField.extend({ status: z.enum(["blocked", "skipped"]) }),
+]);
+const planUndoResponse = z.object({
+  result: planResultRecord.extend({ kind: z.literal("save_plan_undo"), line_id: planLineId }),
+});
+type SavePlan = z.infer<typeof savePlan>;
+type PlanLine = SavePlan["lines"][number];
+type PlanDraft = z.infer<typeof planDraft>;
+type SavedPlanLine = z.infer<typeof savedPlanLine>;
 const proposal = z.discriminatedUnion("kind", [
   preferenceProposal,
+  savePlan,
   noteFields.extend({ kind: z.literal("note"), target: source }),
   stepFields.extend({ kind: z.literal("next_step"), target: source }),
   replyFields.extend({ kind: z.literal("reply_draft"), target: source }),
@@ -77,7 +160,7 @@ const proposal = z.discriminatedUnion("kind", [
     .refine(({ subject, body }) => subject !== undefined || body !== undefined),
 ]);
 const proposalDraft = z.object({
-  edits: z.union([noteFields, stepFields, revisionFields]),
+  edits: z.union([planDraft, noteFields, stepFields, revisionFields]),
   idempotency_key: z.guid().optional(),
 });
 const answer = z.object({
@@ -87,6 +170,7 @@ const answer = z.object({
   proposal: proposal.nullable(),
 });
 const confirmation = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("save_plan"), lines: z.array(savedPlanLine).min(1).max(40) }),
   z.object({ kind: z.literal("preference") }),
   z.object({ kind: z.enum(["note", "next_step"]), id: z.guid(), href: z.string() }),
   z.object({ kind: z.literal("reply_draft"), id: z.guid(), href: z.string(), existing: z.boolean() }),
@@ -319,6 +403,7 @@ const sourceIcon = {
   deal: icons.deal,
   lead: icons.person,
   client: icons.person,
+  contact: icons.person,
   email: icons.mail,
   reply_draft: icons.mail,
   knowledge: icons.deal,
@@ -335,6 +420,10 @@ function draftReviewHref(id: string) {
 
 function conversationPath(id: string) {
   return `/conversations/${encodeURIComponent(id)}`;
+}
+
+function confirmationPath(turnId: string) {
+  return `/turns/${encodeURIComponent(turnId)}/confirmation`;
 }
 
 function recordHref(href: string) {
@@ -726,7 +815,11 @@ function preferenceSummary(suggestion: z.infer<typeof preferenceProposal>) {
   return `${suggestion.label} · ${suggestion.value_label} · ${suggestion.scope === "team" ? "Team" : "Personal"}`;
 }
 
-function SavedProposal({ result, suggestion }: { result: Confirmation; suggestion: Proposal }) {
+function SavedProposal({ result, suggestion, turnId }: { result: Confirmation; suggestion: Proposal; turnId: string }) {
+  if (suggestion.kind === "save_plan")
+    return result.kind === suggestion.kind ? (
+      <SavedPlan turnId={turnId} plan={suggestion} lines={result.lines} />
+    ) : null;
   if (result.kind !== suggestion.kind) return null;
   if (suggestion.kind === "preference")
     return (
@@ -764,24 +857,30 @@ function SavedProposal({ result, suggestion }: { result: Confirmation; suggestio
 
 function readProposalDraft(storage: TextDraft, suggestion: Proposal): ProposalDraft {
   const { kind, target, ...initial } =
-    suggestion.kind === "preference" ? { kind: suggestion.kind, target: null } : suggestion;
+    suggestion.kind === "preference" || suggestion.kind === "save_plan"
+      ? { kind: suggestion.kind, target: null }
+      : suggestion;
   const schema = {
+    save_plan: planDraft,
     preference: preferenceEdits,
     note: noteFields,
     next_step: stepFields,
     reply_draft: replyFields,
     reply_revision: revisionFields,
   }[kind];
+  const fallback = {
+    edits:
+      suggestion.kind === "save_plan"
+        ? { lines: suggestion.lines.map(({ line_id }) => ({ line_id, selected: true })) }
+        : initial,
+  };
   const stored = storage.read();
-  if (stored) {
-    try {
-      const draft = proposalDraft.extend({ edits: schema }).safeParse(JSON.parse(stored));
-      if (draft.success) return draft.data;
-    } catch {
-      return { edits: initial };
-    }
+  if (!stored) return fallback;
+  try {
+    return proposalDraft.extend({ edits: schema }).safeParse(JSON.parse(stored)).data ?? fallback;
+  } catch {
+    return fallback;
   }
-  return { edits: initial };
 }
 
 const saveResponse = z.object({ result: confirmation });
@@ -840,6 +939,310 @@ function proposalRefusal(error: DocRequestFailed, draftId?: string) {
   }
 }
 
+const planLineLabels = {
+  new_deal: "New deal",
+  client_contact: "Link client contact",
+  critical_date: "Critical date",
+};
+
+const planDateKinds = {
+  loi_expiry: "LOI expiry",
+  option_notice: "Option notice",
+  lease_commencement: "Lease commencement",
+  rent_start: "Rent start",
+  lease_end: "Lease expiration",
+  due_diligence: "Due diligence",
+  phase_effective_date: "Phase effective date",
+  other: "Other",
+} satisfies Record<z.infer<typeof dateKind>, string>;
+
+const planPhases = {
+  pending: "Prospective client",
+  research: "Research",
+  site_selection: "Site selection",
+  negotiation: "Negotiating",
+  legal: "Legal",
+  due_diligence: "Due diligence",
+  closing: "Closing",
+};
+
+const planDealKinds = {
+  lease: "Lease",
+  purchase: "Purchase",
+  sale_leaseback: "Sale-leaseback",
+  build_to_suit: "Build-to-suit",
+  other: "Other",
+};
+const planDealReasons = {
+  start_up: "Start-up",
+  relocation: "Relocation",
+  expansion: "Expansion",
+  renewal: "Renewal",
+  additional_office: "Additional office",
+};
+
+function planSelection({ lines }: PlanDraft) {
+  return lines.flatMap(({ line_id, selected, edits }) =>
+    selected ? [{ line_id, ...(edits && Object.keys(edits).length > 0 && { edits }) }] : [],
+  );
+}
+
+function PlanSource({ item }: { item: AnswerSource }) {
+  const href = sourceHref(item);
+  return href ? <a href={href}>{item.label}</a> : item.label;
+}
+
+function PlanInput({
+  label,
+  value,
+  onChange,
+  type = "text",
+  optional = false,
+  options,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  type?: "text" | "date";
+  optional?: boolean;
+  options?: Record<string, string>;
+}) {
+  const id = useId();
+  return (
+    <label htmlFor={id}>
+      {label}
+      {options ? (
+        <select id={id} required={!optional} value={value} onChange={(event) => onChange(event.currentTarget.value)}>
+          {optional && <option value="">Not set</option>}
+          {value && !Object.hasOwn(options, value) && <option value={value}>{value.replaceAll("_", " ")}</option>}
+          {Object.entries(options).map(([key, text]) => (
+            <option key={key} value={key}>
+              {text}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          id={id}
+          type={type}
+          value={value}
+          required={!optional}
+          maxLength={4000}
+          onChange={(event) => onChange(event.currentTarget.value)}
+        />
+      )}
+    </label>
+  );
+}
+
+function PlanEditor({ plan, draft, onEdit }: { plan: SavePlan; draft: PlanDraft; onEdit: (draft: PlanDraft) => void }) {
+  const byId = new Map(draft.lines.map((row) => [row.line_id, row]));
+  const dealNames = new Map(
+    plan.lines.flatMap((line) =>
+      line.kind === "new_deal" ? [[line.line_id, byId.get(line.line_id)?.edits?.name ?? line.fields.name]] : [],
+    ),
+  );
+  return (
+    <ol className="doc-chat__plan-lines">
+      {plan.lines.map((line) => {
+        const row = byId.get(line.line_id);
+        if (!row) return null;
+        function update(next: PlanDraft["lines"][number]) {
+          onEdit({ lines: draft.lines.map((other) => (other.line_id === next.line_id ? next : other)) });
+        }
+        return (
+          <li key={line.line_id}>
+            <label className="doc-chat__plan-choice">
+              <input
+                type="checkbox"
+                checked={row.selected}
+                onChange={(event) => update({ ...row, selected: event.currentTarget.checked })}
+              />
+              {planLineLabels[line.kind]}
+            </label>
+            <p className="doc-chat__proposal-for">
+              {line.kind === "new_deal" ? (
+                <>
+                  For <PlanSource item={line.client} />
+                </>
+              ) : (
+                <>
+                  {line.kind === "client_contact" && (
+                    <>
+                      <PlanSource item={line.contact} /> for{" "}
+                    </>
+                  )}
+                  {line.kind === "critical_date" && "On "}
+                  {"line_id" in line.target ? (
+                    dealNames.get(line.target.line_id) || "the proposed deal"
+                  ) : (
+                    <PlanSource item={line.target} />
+                  )}
+                </>
+              )}
+            </p>
+            {line.kind !== "client_contact" && (
+              <fieldset disabled={!row.selected}>
+                <PlanFields line={line} edits={row.edits} onChange={(edits) => update({ ...row, edits })} />
+              </fieldset>
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function PlanFields({
+  line,
+  edits,
+  onChange,
+}: {
+  line: Exclude<PlanLine, { kind: "client_contact" }>;
+  edits: PlanDraft["lines"][number]["edits"];
+  onChange: (edits: NonNullable<PlanDraft["lines"][number]["edits"]>) => void;
+}) {
+  function bind(field: string, original: string | null | undefined, optional = false) {
+    return {
+      value: (edits && Object.hasOwn(edits, field) ? edits[field] : original) ?? "",
+      optional,
+      onChange(value: string) {
+        const edited = { ...edits };
+        if (value === (original ?? "")) delete edited[field];
+        else edited[field] = optional && value === "" ? null : value;
+        onChange(edited);
+      },
+    };
+  }
+  const { fields } = line;
+  return line.kind === "new_deal" ? (
+    <>
+      <PlanInput label="Deal name" {...bind("name", line.fields.name)} />
+      <PlanInput label="Owner" options={{ joe: "Joe", dell: "Dell" }} {...bind("owner", line.fields.owner)} />
+      <PlanInput label="Phase" options={planPhases} {...bind("phase", line.fields.phase)} />
+      <PlanInput label="Deal type" options={planDealKinds} {...bind("kind", fields.kind, true)} />
+      <PlanInput label="Reason" options={planDealReasons} {...bind("reason", line.fields.reason, true)} />
+    </>
+  ) : (
+    <>
+      <PlanInput label="Date type" options={planDateKinds} {...bind("kind", fields.kind)} />
+      <PlanInput label="Date" type="date" {...bind("due_on", line.fields.due_on)} />
+      <PlanInput label="Source" {...bind("source", line.fields.source)} />
+      <PlanInput label="Note" {...bind("note", line.fields.note, true)} />
+    </>
+  );
+}
+
+const planSavedLabels = {
+  new_deal: "Deal saved",
+  client_contact: "Client contact linked",
+  critical_date: "Critical date saved",
+};
+
+function AppliedPlanLine({ turnId, line }: { turnId: string; line: Extract<SavedPlanLine, { status: "applied" }> }) {
+  const [state, setState] = useState<"saved" | "undoing" | "undone" | "changed" | "retry">("saved");
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  const { line_id, result, undo } = line;
+  const href = recordHref(result.href);
+  const undone = line.undone || state === "undone";
+  async function revert() {
+    if (!undo || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setState("undoing");
+    try {
+      const reply = await docFetch(
+        `${confirmationPath(turnId)}/${encodeURIComponent(line_id)}/undo`,
+        planUndoResponse,
+        { body: undo, signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      if (reply.result.line_id !== line_id || reply.result.id !== result.id || reply.result.deal_id !== result.deal_id)
+        throw Error("Invalid Doc undo receipt");
+      setState("undone");
+    } catch (error) {
+      if (!controller.signal.aborted) setState(draftConflict(error) === "changed" ? "changed" : "retry");
+    } finally {
+      request.current = null;
+    }
+  }
+
+  return (
+    <>
+      <p className="doc-chat__saved" data-tone="ok">
+        <Icon path={icons.check} />
+        <span>
+          {undone
+            ? result.kind === "client_contact"
+              ? "Contact link undone"
+              : "Critical date undone"
+            : planSavedLabels[result.kind]}
+          {href && (
+            <>
+              {" "}
+              · <a href={href}>Open deal</a>
+            </>
+          )}
+        </span>
+        {undo && result.kind !== "new_deal" && !undone && state !== "changed" && (
+          <button className="btn" type="button" onClick={() => void revert()} disabled={state === "undoing"}>
+            {state === "undoing" ? "Undoing…" : state === "retry" ? "Retry Undo" : "Undo"}
+          </button>
+        )}
+      </p>
+      {!undone && state === "changed" && <p role="alert">The deal has changed. Open the deal to review it.</p>}
+      {!undone && state === "retry" && <p role="alert">Doc couldn’t tell if this was undone. Try again.</p>}
+    </>
+  );
+}
+
+function planFailure(error: string) {
+  switch (error) {
+    case "target_changed":
+    case "version_conflict":
+      return "The record has changed.";
+    case "deal_name_exists":
+      return "A deal with this name already exists.";
+    default:
+      return "Doc couldn’t save this change.";
+  }
+}
+
+function SavedPlan({ turnId, plan, lines }: { turnId: string; plan: SavePlan; lines: SavedPlanLine[] }) {
+  const byId = new Map(lines.map((line) => [line.line_id, line]));
+  return (
+    <div className="doc-chat__proposal">
+      <ol className="doc-chat__plan-lines" aria-label="Save results">
+        {plan.lines.map((proposed) => {
+          const line = byId.get(proposed.line_id);
+          if (!line) return null;
+          return (
+            <li key={line.line_id}>
+              {line.status === "applied" ? (
+                <AppliedPlanLine turnId={turnId} line={line} />
+              ) : (
+                <p>
+                  {proposed.kind === "critical_date"
+                    ? planDateKinds[proposed.fields.kind]
+                    : planLineLabels[proposed.kind]}
+                  {" · "}
+                  {line.status === "failed"
+                    ? planFailure(line.error)
+                    : line.status === "blocked"
+                      ? "Didn’t run"
+                      : "Skipped"}
+                </p>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
 function ProposalEditor({
   turnId,
   suggestion,
@@ -859,8 +1262,15 @@ function ProposalEditor({
   const request = useRef<AbortController | null>(null);
   const { edits, idempotency_key } = draft;
   const { kind } = suggestion;
-  const target = kind === "preference" ? null : suggestion.target;
+  const target = kind === "preference" || kind === "save_plan" ? null : suggestion.target;
+  const selected = "lines" in edits ? planSelection(edits) : null;
   const targetHref = target && recordHref(target.href);
+  const saveLabel =
+    kind === "save_plan"
+      ? "Approve selected changes"
+      : kind === "preference" && suggestion.value === null
+        ? "Reset preference"
+        : proposalCopy[kind].save;
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -870,7 +1280,7 @@ function ProposalEditor({
   }
 
   async function save() {
-    if (request.current) return;
+    if (request.current || selected?.length === 0) return;
     if ("body" in edits && edits.body !== undefined && !edits.body.trim()) {
       setNotice({ text: "Enter a reply.", fields: ["body"] });
       return;
@@ -882,8 +1292,8 @@ function ProposalEditor({
     setSaving(true);
     setNotice(null);
     try {
-      const { result } = await docFetch(`/turns/${encodeURIComponent(turnId)}/confirmation`, saveResponse, {
-        body,
+      const { result } = await docFetch(confirmationPath(turnId), saveResponse, {
+        body: selected ? { ...body, edits: { lines: selected } } : body,
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
@@ -916,25 +1326,35 @@ function ProposalEditor({
   return (
     <form
       className="doc-chat__proposal"
+      aria-labelledby={kind === "save_plan" ? `plan-${turnId}` : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         void save();
       }}
     >
-      <p className="doc-chat__proposal-for">
-        {kind === "preference" ? (
-          <>
-            {suggestion.value === null && "Reset to default · "}
-            {preferenceSummary(suggestion)}
-          </>
-        ) : (
-          <>
-            {proposalCopy[kind].what}{" "}
-            {targetHref ? <a href={targetHref}>{suggestion.target.label}</a> : suggestion.target.label}
-          </>
-        )}
-      </p>
-      {kind !== "preference" && (
+      {kind === "save_plan" ? (
+        <h3 id={`plan-${turnId}`}>Proposed changes</h3>
+      ) : (
+        <p className="doc-chat__proposal-for">
+          {kind === "preference" ? (
+            <>
+              {suggestion.value === null && "Reset to default · "}
+              {preferenceSummary(suggestion)}
+            </>
+          ) : (
+            <>
+              {proposalCopy[kind].what}{" "}
+              {targetHref ? <a href={targetHref}>{suggestion.target.label}</a> : suggestion.target.label}
+            </>
+          )}
+        </p>
+      )}
+      {kind === "save_plan" && "lines" in edits && (
+        <fieldset disabled={Boolean(idempotency_key)}>
+          <PlanEditor plan={suggestion} draft={edits} onEdit={(next) => writeDraft({ edits: next })} />
+        </fieldset>
+      )}
+      {kind !== "preference" && kind !== "save_plan" && !("lines" in edits) && (
         <fieldset disabled={Boolean(idempotency_key)}>
           {"text" in edits ? (
             <>
@@ -1008,14 +1428,12 @@ function ProposalEditor({
             <span>Yours</span>
           </>
         )}
-        <button className="btn btn-primary" type="submit" disabled={saving || notice?.requiresReview}>
-          {saving
-            ? "Saving…"
-            : idempotency_key
-              ? "Retry save"
-              : kind === "preference" && suggestion.value === null
-                ? "Reset preference"
-                : proposalCopy[kind].save}
+        <button
+          className="btn btn-primary"
+          type="submit"
+          disabled={saving || notice?.requiresReview || selected?.length === 0}
+        >
+          {saving ? "Saving…" : idempotency_key ? (kind === "save_plan" ? "Retry" : "Retry save") : saveLabel}
         </button>
       </div>
     </form>
@@ -1555,7 +1973,7 @@ function DocChat() {
                       />
                     )}
                     {suggestion && turn.confirmation ? (
-                      <SavedProposal result={turn.confirmation} suggestion={suggestion} />
+                      <SavedProposal result={turn.confirmation} suggestion={suggestion} turnId={turn.id} />
                     ) : (
                       suggestion &&
                       storage && (
