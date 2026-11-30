@@ -577,7 +577,8 @@ for (const storageBlocked of [false, true]) {
     await expect(composer).toHaveValue("");
     if (!storageBlocked) {
       actor = "joe";
-      await page.goto(chat);
+      // The session check can replace this document with a reload before its load event.
+      await page.goto(chat, { waitUntil: "commit" });
       await expect(composer).toBeEnabled();
       await expect(composer).toHaveValue("");
       await page.goto(start);
@@ -5148,3 +5149,360 @@ for (const [width, height] of [
     });
   }
 }
+
+const emailSkill = { kind: "deal", id: otherId, skill: "requirement_email" };
+const approvedRecipients = ["broker-one@example.test", "broker-two@example.test", "broker-three@example.test"] as const;
+const emailDraftPath = `/api/engine/doc/email-drafts/${answeredTurn.id}`;
+const emailCopyIds = [
+  "00000000-0000-4000-8000-000000000081",
+  "00000000-0000-4000-8000-000000000082",
+  "00000000-0000-4000-8000-000000000083",
+];
+const emailAttemptIds = [
+  "00000000-0000-4000-8000-000000000084",
+  "00000000-0000-4000-8000-000000000085",
+  "00000000-0000-4000-8000-000000000086",
+];
+const emailRetryPath = `/api/engine/reply-drafts/${emailCopyIds[2]}/retry`;
+
+function emailCopies(version: number) {
+  return approvedRecipients.map((recipient, index) => ({
+    recipient,
+    draft_id: emailCopyIds[index],
+    attempt_id: emailAttemptIds[index] ?? null,
+    version,
+    outcome: ["confirmed_sent", "pending", "failed"][index],
+    // Eligibility alone must never turn a Pending result into a Retry.
+    retry_eligible: index !== 0,
+    email_activity_id: index === 0 ? otherId : null,
+    refusal_reason: null,
+    failure_reason: index === 2 ? "Outlook was unavailable before submitting." : null,
+  }));
+}
+
+function newEmailCard() {
+  const copies: ReturnType<typeof emailCopies> = [];
+  return {
+    id: answeredTurn.id,
+    conversation_id: id,
+    mailbox_user_id: id,
+    target_kind: "deal",
+    target_id: otherId,
+    recipients: ["initial@example.test"],
+    subject: "Initial subject",
+    body: "Initial body",
+    version: 1,
+    approved: false,
+    copies,
+  };
+}
+
+function emailTurn(card: ReturnType<typeof newEmailCard>) {
+  return {
+    ...answeredTurn,
+    idempotency_key: id,
+    context: emailSkill,
+    email_draft: card,
+    answer: {
+      kind: "answer",
+      text: "Review this draft.",
+      sources: [{ ref: { kind: "deal", id: otherId }, label: "Example Deal", href: `/deals?deal=${otherId}` }],
+      proposal: {
+        kind: "new_email",
+        recipients: card.recipients,
+        subject: card.subject,
+        body: card.body,
+        target: { ref: { kind: "deal", id: otherId }, label: "Example Deal", href: `/deals?deal=${otherId}` },
+      },
+    },
+  };
+}
+
+async function docEmailFixture(t: TestContext, width: number, height: number, theme: string) {
+  let card = newEmailCard();
+  let approvalReceipt: typeof card | undefined;
+  let revision: object | undefined;
+  const requests: { edits: unknown[]; approvals: unknown[]; retries: unknown[] } = {
+    edits: [],
+    approvals: [],
+    retries: [],
+  };
+  let submissions = 0;
+  let successors = 0;
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/engine/doc/conversations")
+        return Response.json({ conversations: [conversation], next_before: null });
+      if (path === detailPath)
+        return Response.json({ conversation, turns: [emailTurn(card), ...(revision ? [revision] : [])] });
+      if (path === emailDraftPath && request.method === "GET") return Response.json(card);
+      if (request.method !== "POST") return Response.json({}, { status: 404 });
+      assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+      const { idempotency_key, version, ...body } = await request.json();
+      assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+      const conflict = () => Response.json({ error: "version_conflict", version: card.version }, { status: 409 });
+      if (path === `${emailDraftPath}/edit` || path === `${emailDraftPath}/approval`) {
+        const approving = path.endsWith("/approval");
+        const writes = approving ? requests.approvals : requests.edits;
+        const command = { idempotency_key, version, ...body };
+        writes.push(command);
+        if (approving && approvalReceipt) {
+          assert.deepEqual(command, writes.at(-2));
+          return Response.json(approvalReceipt);
+        }
+        if (version !== card.version) return conflict();
+        assert.equal(card.approved, false);
+        card = { ...card, ...body, version: version + 1 };
+        if (approving) {
+          submissions += card.recipients.length;
+          card = { ...card, approved: true, copies: emailCopies(card.version) };
+          approvalReceipt = {
+            ...card,
+            copies: card.copies.map((copy) => ({
+              ...copy,
+              outcome: "pending",
+              attempt_id: null,
+              retry_eligible: false,
+              email_activity_id: null,
+              failure_reason: null,
+            })),
+          };
+          return Response.json(approvalReceipt);
+        }
+        return Response.json(card);
+      }
+      if (path === "/api/engine/doc/turns") {
+        assert.equal(body.conversation_id, id);
+        assert.equal(body.question, "Change only the subject.");
+        assert.deepEqual(body.context, {
+          ...emailSkill,
+          email_revision: { draft_id: card.id, version: card.version, fields: ["subject"] },
+        });
+        assert.equal(card.approved, false);
+        card = { ...card, subject: "Revised subject", version: card.version + 1 };
+        revision = {
+          ...answeredTurn,
+          id: continuedChatId,
+          position: 2,
+          question: body.question,
+          idempotency_key,
+          context: body.context,
+          answer: {
+            kind: "answer",
+            text: "I revised the subject.",
+            sources: [],
+            proposal: { kind: "new_email_revision", subject: card.subject },
+          },
+        };
+        return Response.json(
+          { conversation_id: id, turn: { ...revision, state: "queued", answer: null } },
+          { status: 202 },
+        );
+      }
+      assert.equal(path, emailRetryPath);
+      assert.equal(body.previous_attempt_id, emailAttemptIds[2]);
+      assert.match(body.attempt_id, /^[a-f0-9-]{36}$/);
+      assert.notEqual(body.attempt_id, body.previous_attempt_id);
+      const command = { idempotency_key, version, ...body };
+      requests.retries.push(command);
+      const last = card.copies.at(-1);
+      assert.ok(last);
+      if (last.outcome === "failed") {
+        assert.equal(version, last.version);
+        successors++;
+        card = {
+          ...card,
+          copies: card.copies.map((copy) =>
+            copy === last
+              ? {
+                  ...copy,
+                  version: version + 1,
+                  attempt_id: body.attempt_id,
+                  outcome: "pending",
+                  retry_eligible: false,
+                }
+              : copy,
+          ),
+        };
+      } else {
+        assert.deepEqual(command, requests.retries.at(-2));
+      }
+      return Response.json({
+        draft_id: last.draft_id,
+        version: version + 1,
+        attempt_id: body.attempt_id,
+        status: "approved",
+        sha256: "a".repeat(64),
+        manifest_sha256: "b".repeat(64),
+      });
+    },
+    undefined,
+    { viewport: { width, height }, hasTouch: width === 390 },
+  );
+  await page.addInitScript((value) => {
+    localStorage.setItem(
+      "doctorcre.visual-preferences",
+      JSON.stringify({ theme: value, walkthroughSeen: { joe: true } }),
+    );
+  }, theme);
+  await pausedClock(page, new Date("2026-01-02T00:00:00Z"));
+  page.setDefaultTimeout(5000);
+  for (const path of [`${emailDraftPath}/approval`, emailRetryPath]) {
+    let loseResponse = true;
+    await page.route(`**${path}`, async (route) => {
+      if (loseResponse && route.request().method() === "POST") {
+        loseResponse = false;
+        assert.ok((await route.fetch()).ok());
+        await route.abort();
+      } else {
+        await route.continue();
+      }
+    });
+  }
+  await page.goto(`${origin}/doc-chats?id=${id}&mode=live`);
+  return {
+    page,
+    requests,
+    concurrentEdit() {
+      card = { ...card, subject: "Subject saved in another tab", version: card.version + 1 };
+    },
+    counts: () => ({ submissions, successors }),
+  };
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc email edits, revises and sends exact copies at ${width}×${height} in ${theme}`, async (t) => {
+      const { page, requests, concurrentEdit, counts } = await docEmailFixture(t, width, height, theme);
+      const card = page.getByRole("region", { name: "Email draft" });
+      const to = card.getByLabel("To", { exact: true });
+      const subject = card.getByLabel("Subject", { exact: true });
+      const body = card.getByLabel("Body", { exact: true });
+      const approve = card.getByRole("button", { name: "Approve and send" });
+      const revise = card.getByRole("button", { name: "Ask Doc to revise" });
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(to).toHaveValue("initial@example.test", { timeout: 3500 });
+      await expect(card.getByRole("link", { name: "Example Deal" })).toHaveAttribute("href", `/deals?deal=${otherId}`);
+      await to.fill(approvedRecipients.join(", "));
+      await subject.fill("Partner subject");
+      await body.fill("Partner body\n\nPlease keep this exact text.");
+      concurrentEdit();
+      await revise.click();
+      await expect(card.getByRole("alert")).toContainText("draft changed");
+      await expect(subject).toHaveValue("Partner subject");
+      await expect(body).toHaveValue("Partner body\n\nPlease keep this exact text.");
+      await expect(approve).toBeDisabled();
+      assert.deepEqual(counts(), { submissions: 0, successors: 0 });
+      await card.getByRole("button", { name: "Load latest draft" }).click();
+      await expect(subject).toHaveValue("Partner subject");
+      await revise.click();
+      const composer = page.getByLabel("Question for Doc");
+      await expect(composer).toBeFocused();
+      await page.getByRole("checkbox", { name: "Subject" }).check();
+      await composer.fill("Change only the subject.");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await expect(page.getByText(/^Doc is working · /)).toBeVisible();
+      await page.clock.runFor(5000);
+      await expect(subject).toHaveValue("Revised subject");
+      await expect(to).toHaveValue(approvedRecipients.join(", "));
+      await expect(body).toHaveValue("Partner body\n\nPlease keep this exact text.");
+      assert.deepEqual(counts(), { submissions: 0, successors: 0 });
+      assert.equal(requests.edits.length, 2);
+      assert.deepEqual(requests.approvals, []);
+
+      if (width === 390) {
+        for (const control of [to, subject, body, approve, revise]) {
+          assert.ok(((await control.boundingBox())?.height ?? 0) >= 44);
+        }
+      }
+      await approve.click();
+      await expect(card.getByRole("alert")).toContainText("couldn’t confirm");
+      await card.getByRole("button", { name: "Check approval" }).click();
+      const confirmed = card.getByRole("listitem").filter({ hasText: approvedRecipients[0] });
+      const pending = card.getByRole("listitem").filter({ hasText: approvedRecipients[1] });
+      const failed = card.getByRole("listitem").filter({ hasText: approvedRecipients[2] });
+      await expect(confirmed.getByRole("link", { name: "Confirmed sent" })).toHaveAttribute(
+        "href",
+        `/deals?deal=${otherId}`,
+      );
+      await expect(pending.getByText("Pending", { exact: true })).toBeVisible();
+      await expect(failed.getByText("Failed", { exact: true })).toBeVisible();
+      await expect(failed.getByText("Outlook was unavailable before submitting.")).toBeVisible();
+      for (const [row, color] of [
+        [confirmed, "--status-ok-ink"],
+        [pending, "--accent-ink"],
+        [failed, "--status-danger-ink"],
+      ] as const) {
+        const mark = row.locator("svg");
+        await expect(mark).toBeVisible();
+        assert.equal(
+          await mark.evaluate((el, token) => {
+            const sample = document.createElement("span");
+            sample.style.color = `var(${token})`;
+            el.parentElement?.append(sample);
+            const matches = getComputedStyle(el).color === getComputedStyle(sample).color;
+            sample.remove();
+            return matches;
+          }, color),
+          true,
+        );
+      }
+      await expect(confirmed.getByRole("button", { name: "Retry" })).toHaveCount(0);
+      await expect(pending.getByRole("button", { name: "Retry" })).toHaveCount(0);
+      const retry = failed.getByRole("button", { name: "Retry", exact: true });
+      if (width === 390) assert.ok(((await retry.boundingBox())?.height ?? 0) >= 44);
+      assert.deepEqual(counts(), { submissions: 3, successors: 0 });
+      assert.deepEqual(requests.approvals[0], requests.approvals[1]);
+      assert.partialDeepStrictEqual(requests.approvals[0], {
+        version: 4,
+        recipients: approvedRecipients,
+        subject: "Revised subject",
+        body: "Partner body\n\nPlease keep this exact text.",
+      });
+      await retry.click();
+      await expect(card.getByRole("alert")).toContainText("couldn’t confirm");
+      await failed.getByRole("button", { name: "Check retry" }).click();
+      await expect(failed.getByText("Pending", { exact: true })).toBeVisible();
+      await expect(failed.getByRole("button")).toHaveCount(0);
+      await expect(confirmed.getByRole("link", { name: "Confirmed sent" })).toHaveAttribute(
+        "href",
+        `/deals?deal=${otherId}`,
+      );
+      await expect(pending.getByText("Pending", { exact: true })).toBeVisible();
+      assert.deepEqual(counts(), { submissions: 3, successors: 1 });
+      assert.deepEqual(requests.retries[0], requests.retries[1]);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      assert.equal(await card.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true);
+    });
+  }
+}
+
+test("A read-only shared Doc copy has no private email draft or send controls", async (t) => {
+  const requestedDrafts: string[] = [];
+  const sharedTurn = { ...shareTurn, email_draft: { ...newEmailCard(), approved: true, copies: emailCopies(2) } };
+  const { page, origin } = await docChatFixture(
+    t,
+    (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname.startsWith(emailDraftPath) || pathname === emailRetryPath) requestedDrafts.push(pathname);
+      if (pathname === "/api/engine/doc/conversations") return Response.json({ conversations: [], next_before: null });
+      if (pathname === "/api/engine/doc/shares") return Response.json({ shares: [{ share_id: shareId, created_at }] });
+      if (pathname === sharedPath) return projectedCopy(currentShareToken, [sharedTurn]);
+      return Response.json({}, { status: 404 });
+    },
+    () => "dell",
+  );
+  await page.goto(`${origin}/doc-chats?mode=live&share=${shareId}`);
+  const copy = page.getByRole("region", { name: "Shared conversation" });
+  await expect(copy).toBeVisible();
+  await expect(copy.getByText("Example email", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Email draft" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Approve and send|Ask Doc to revise|Retry/ })).toHaveCount(0);
+  await expect(page.getByText(approvedRecipients[0], { exact: true })).toHaveCount(0);
+  assert.deepEqual(requestedDrafts, []);
+});

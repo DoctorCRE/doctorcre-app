@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
@@ -35,6 +44,7 @@ const emailReply = recordRef.extend({ kind: z.literal("email"), workflow: z.lite
 const emailFiling = emailReply.extend({ workflow: z.literal("email_filing"), proposal_id: z.guid() });
 const contactRef = recordRef.extend({ kind: z.literal("contact") });
 const filingRef = recordRef.extend({ kind: z.literal("filing_review") });
+const vendorRef = recordRef.extend({ kind: z.literal("vendor") });
 const knowledgeRef = recordRef.extend({ kind: z.enum(["knowledge", "knowledge_source"]) });
 const pickerRecord = z.object({
   ref: recordRef.extend({ kind: z.enum(["deal", "lead", "client"]), id: z.guid().toLowerCase() }),
@@ -55,6 +65,21 @@ const filedDocument = z.object({
   name: z.string(),
 });
 const skillContext = recordRef.extend({ skill: z.string(), documents: z.array(filedDocument).optional() });
+const emailSkill = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("deal"), id: z.guid(), skill: z.literal("requirement_email") }),
+  z.object({ kind: z.literal("lead"), id: z.guid(), skill: z.literal("lead_outreach") }),
+  z.object({ kind: z.literal("vendor"), id: z.guid(), skill: z.literal("vendor_outreach") }),
+]);
+const emailField = z.enum(["recipients", "subject", "body"]);
+const emailRevisionContext = emailSkill.and(
+  z.object({
+    email_revision: z.object({
+      draft_id: z.guid(),
+      version: z.int().positive(),
+      fields: z.array(emailField).min(1),
+    }),
+  }),
+);
 const documentSkill = z.discriminatedUnion("kind", [
   skillContext.omit({ documents: true }).extend({
     kind: z.literal("deal"),
@@ -87,7 +112,7 @@ const draftVersion = z.int().positive();
 const draftRequest = draftRef.extend({ version: draftVersion });
 const draftContext = draftRequest.extend({ activity_id: z.guid(), mailbox_user_id: z.guid() });
 const source = z.object({
-  ref: z.union([recordRef, draftRef, knowledgeRef, filingRef, contactRef]),
+  ref: z.union([recordRef, draftRef, knowledgeRef, filingRef, contactRef, vendorRef]),
   label: z.string(),
   href: z.string(),
   city: z.string().nullable().optional(),
@@ -212,11 +237,36 @@ const proposalDraft = z.object({
   edits: z.union([planDraft, noteFields, stepFields, revisionFields]),
   idempotency_key: z.guid().optional(),
 });
+const emailValues = replyFields.extend({ recipients: z.array(z.string()) });
+const emailCopy = z.object({
+  recipient: z.string(),
+  draft_id: z.guid(),
+  version: draftVersion,
+  attempt_id: z.guid().nullable(),
+  outcome: z.enum(["confirmed_sent", "pending", "failed"]),
+  // eslint-disable-next-line no-restricted-syntax -- The Engine flag only permits a manual retry of a proven-unsent copy.
+  retry_eligible: z.boolean(),
+  refusal_reason: z.string().nullish(),
+  failure_reason: z.string().nullish(),
+});
+const docEmailDraft = emailValues.extend({
+  id: z.guid(),
+  conversation_id: z.guid(),
+  target_kind: z.enum(["deal", "lead", "vendor"]),
+  target_id: z.guid(),
+  version: draftVersion,
+  approved: z.boolean(),
+  copies: z.array(emailCopy),
+});
+const emailRetryReceipt = emailCopy.pick({ draft_id: true, version: true }).extend({ attempt_id: z.guid() });
 const answer = z.object({
   kind: z.enum(["answer", "clarification", "refusal"]),
   text: z.string(),
   sources: z.array(source),
-  proposal: proposal.nullable(),
+  proposal: z.union([
+    proposal.nullable(),
+    z.object({ kind: z.enum(["new_email", "new_email_revision"]) }).transform(() => null),
+  ]),
 });
 const confirmation = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("save_plan"), lines: z.array(savedPlanLine).min(1).max(40) }),
@@ -244,7 +294,7 @@ const chatTurn = z
     created_at: z.iso.datetime({ offset: true }),
     question: z.string(),
     idempotency_key: z.guid(),
-    context: z.union([recordContext, draftContext, skillContext]).nullable(),
+    context: z.union([emailRevisionContext, recordContext, draftContext, skillContext, emailSkill]).nullable(),
     draft_review: draftReview.nullable(),
     state: z.enum(["queued", "working", "waiting", "failed", "answered", "cancelled"]),
     answer: answer.nullable(),
@@ -253,6 +303,7 @@ const chatTurn = z
     second_opinion_of: z.guid().nullish(),
     confirmation: confirmation.nullable(),
     approval: approvalScope.nullish(),
+    email_draft: docEmailDraft.nullish(),
     progress: z.object({ text: z.string(), step: z.string().nullable() }).nullish(),
     failure_reason: z.string().nullish(),
     waiting_reason: z.string().nullable(),
@@ -334,7 +385,11 @@ type ProposalDraft = z.infer<typeof proposalDraft>;
 type DraftField = "doc-question" | "doc-proposal" | "doc-second-opinion";
 type Ask = Pick<Turn, "question" | "idempotency_key"> & {
   conversation_id?: string;
-  context?: z.infer<typeof recordContext> | z.infer<typeof draftRequest> | z.infer<typeof skillContext>;
+  context?:
+    | z.infer<typeof recordContext>
+    | z.infer<typeof draftRequest>
+    | z.infer<typeof skillContext>
+    | z.infer<typeof emailRevisionContext>;
 };
 type Session = {
   verify(options: { fresh: boolean; waitForBudget?: boolean }): Promise<{ actor: { slug: string } }>;
@@ -537,12 +592,14 @@ const icons = {
   send: "M12 19V5M5 12l7-7 7 7",
   stop: "M7 7h10v10H7z",
   check: "M5 12l5 5L20 7",
+  clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z",
 };
 const sourceIcon = {
   deal: icons.deal,
   lead: icons.person,
   client: icons.person,
   contact: icons.person,
+  vendor: icons.person,
   email: icons.mail,
   reply_draft: icons.mail,
   knowledge: icons.deal,
@@ -604,7 +661,7 @@ async function docFetch<T>(
   signal?.throwIfAborted();
   const timeout = AbortSignal.timeout(12000);
   const response = await session.fetch(
-    api + path,
+    path.startsWith("/api/engine/") ? path : api + path,
     {
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       ...(body && {
@@ -1584,6 +1641,327 @@ function conflictCode(error: unknown) {
   }
 }
 
+type EmailDraft = z.infer<typeof docEmailDraft>;
+type EmailValues = z.infer<typeof emailValues>;
+type EmailField = z.infer<typeof emailField>;
+type EmailRevision = z.infer<typeof emailRevisionContext>;
+type EmailRevisionSelection = { context: EmailRevision; stale: boolean };
+type EmailInputs = Record<EmailField, string>;
+type EmailEdits = { version: number; values: Partial<EmailInputs> };
+type EmailCommand = { idempotency_key: string; version: number };
+type EmailAction =
+  | { kind: "edit"; body: EmailCommand & Partial<EmailValues> }
+  | { kind: "approval"; body: EmailCommand & EmailValues }
+  | { kind: "retry"; copyId: string; body: EmailCommand & { attempt_id: string; previous_attempt_id: string } };
+type EmailNotice =
+  | { kind: "message" | "stale"; text: string }
+  | { kind: "uncertain"; text: string; action: EmailAction };
+
+const emailFieldLabels = { recipients: "To", subject: "Subject", body: "Body" };
+const emailOutcomes = {
+  confirmed_sent: { label: "Confirmed sent", icon: icons.check },
+  pending: { label: "Pending", icon: icons.clock },
+  failed: { label: "Failed", icon: icons.remove },
+};
+const emailRefusal = docRefusal.extend({ reason: z.string().optional(), hold_reason: z.string().nullish() });
+const emailCheckLabel = { edit: "Check edits", approval: "Check approval" };
+const emailDestination = { deal: "/deals?deal=", lead: "/leads?lead=", vendor: "/vendors?record=" };
+const emailFailureReasons = new Map([
+  ["recipient_blocked", "This recipient is blocked from receiving email."],
+  ["destination_unavailable", "The record this email belongs to is no longer available."],
+]);
+
+function emailWriteNotice(error: unknown, action: EmailAction): EmailNotice {
+  if (error instanceof DocRequestFailed) {
+    const refusal = emailRefusal.safeParse(error.payload).data;
+    if (refusal?.reason === "recipient_blocked") {
+      return { kind: "message", text: refusal.hold_reason || "This recipient is blocked from receiving email." };
+    }
+    if (refusal?.reason === "destination_unavailable" || error.status === 404) {
+      return { kind: "message", text: "This email draft or its destination is no longer available." };
+    }
+    if (error.status === 409) {
+      return { kind: "stale", text: "This email draft changed. Load the latest draft and review your edits." };
+    }
+    if (error.status === 400 || error.status === 422) {
+      return {
+        kind: "message",
+        text:
+          action.kind === "retry"
+            ? "This copy couldn’t be retried. Open the chat again to check its status."
+            : "Check the To addresses, the subject length and the body, then try again.",
+      };
+    }
+  }
+  return { kind: "uncertain", text: "Doc couldn’t confirm what happened. Check the same request again.", action };
+}
+
+function EmailDraftCard({
+  draft,
+  targetLabel,
+  disabled,
+  onRevise,
+}: {
+  draft: EmailDraft;
+  targetLabel: string | undefined;
+  disabled: boolean;
+  onRevise: ((draft: EmailDraft) => void) | undefined;
+}) {
+  const [updated, setUpdated] = useState<EmailDraft>();
+  const [edits, setEdits] = useState<EmailEdits>();
+  const [notice, setNotice] = useState<EmailNotice>();
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController>(null);
+  const fieldId = useId();
+  const card = updated && updated.version >= draft.version ? updated : draft;
+  const path = `/email-drafts/${card.id}`;
+  const destination = emailDestination[card.target_kind] + card.target_id;
+  const pending = card.copies.some(({ outcome }) => outcome === "pending");
+  const inputs = { recipients: card.recipients.join(", "), subject: card.subject, body: card.body, ...edits?.values };
+  const locked = disabled || busy || notice?.kind === "uncertain" || notice?.kind === "stale";
+  const version = edits?.version ?? card.version;
+
+  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (!pending || busy || notice?.kind === "uncertain") return;
+    return refreshWhileVisible(
+      async (signal) => {
+        const current = await docFetch(path, docEmailDraft, { signal, boundRead: true }).catch(() => null);
+        if (current && !signal.aborted && !request.current) setUpdated(current);
+      },
+      { immediate: false, delay: (visibleMs) => (visibleMs < 60_000 ? 5_000 : 30_000) },
+    );
+  }, [path, pending, busy, notice?.kind]);
+
+  function change(field: EmailField, value: string) {
+    setEdits((previous) => ({
+      version: previous?.version ?? card.version,
+      values: { ...previous?.values, [field]: value },
+    }));
+    setNotice(undefined);
+  }
+
+  async function work(task: (signal: AbortSignal) => Promise<void>) {
+    if (disabled || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    try {
+      await task(controller.signal);
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  function submit(action: EmailAction) {
+    void work(async (signal) => {
+      setNotice(undefined);
+      try {
+        if (action.kind === "retry") {
+          const receipt = await docFetch(`/api/engine/reply-drafts/${action.copyId}/retry`, emailRetryReceipt, {
+            body: action.body,
+            signal,
+          });
+          setUpdated({
+            ...card,
+            copies: card.copies.map((copy) =>
+              copy.draft_id === receipt.draft_id
+                ? {
+                    ...copy,
+                    ...receipt,
+                    outcome: "pending",
+                    // eslint-disable-next-line no-restricted-syntax -- The successor stays ineligible until the Engine reports a fresh failure.
+                    retry_eligible: false,
+                    refusal_reason: null,
+                    failure_reason: null,
+                  }
+                : copy,
+            ),
+          });
+        } else {
+          const saved = await docFetch(`${path}/${action.kind}`, docEmailDraft, { body: action.body, signal });
+          setUpdated(saved);
+          setEdits(undefined);
+          if (action.kind === "edit") {
+            if (!saved.approved) onRevise?.(saved);
+            return;
+          }
+        }
+      } catch (error) {
+        if (!signal.aborted) setNotice(emailWriteNotice(error, action));
+        return;
+      }
+      const current = await docFetch(path, docEmailDraft, { signal, boundRead: true }).catch(() => null);
+      if (current && !signal.aborted) setUpdated(current);
+    });
+  }
+
+  function save(kind: "edit" | "approval") {
+    if (locked || card.approved) return;
+    const recipients = inputs.recipients
+      .split(/[\s,;]+/u)
+      .filter(Boolean)
+      .map((value) => value.toLowerCase());
+    if (!recipients.length || !inputs.subject.trim() || !inputs.body.trim()) {
+      setNotice({ kind: "message", text: "Enter at least one To address, a subject and an email body." });
+      return;
+    }
+    const command = { idempotency_key: crypto.randomUUID(), version };
+    if (kind === "approval") {
+      submit({ kind, body: { ...command, recipients, subject: inputs.subject, body: inputs.body } });
+    } else if (edits) {
+      submit({
+        kind,
+        body: {
+          ...command,
+          ...(edits.values.recipients !== undefined && { recipients }),
+          ...(edits.values.subject !== undefined && { subject: inputs.subject }),
+          ...(edits.values.body !== undefined && { body: inputs.body }),
+        },
+      });
+    } else {
+      onRevise?.(card);
+    }
+  }
+
+  function loadLatest() {
+    void work(async (signal) => {
+      try {
+        const current = await docFetch(path, docEmailDraft, { signal });
+        setUpdated(current);
+        setEdits((previous) => previous && { ...previous, version: current.version });
+        setNotice({
+          kind: "message",
+          text:
+            current.approved && edits
+              ? "This draft was already approved. Your unsaved edits are shown below."
+              : "Latest email draft loaded. Review it before continuing.",
+        });
+      } catch {
+        if (!signal.aborted)
+          setNotice({ kind: "stale", text: "The latest draft couldn’t be loaded. Your edits are still here." });
+      }
+    });
+  }
+
+  const check = notice?.kind === "uncertain" ? notice.action : undefined;
+  return (
+    <section className="doc-chat__proposal doc-chat__email" aria-label="Email draft">
+      <h3>Email draft</h3>
+      <p className="doc-chat__proposal-for">
+        Email from your CARR mailbox · saved to{" "}
+        <a className="doc-chat__action" href={destination}>
+          {targetLabel ?? `the ${card.target_kind}`}
+        </a>{" "}
+        when sent
+      </p>
+      <fieldset disabled={!card.approved && locked}>
+        {emailField.options.map((field) => {
+          const id = `${fieldId}-${field}`;
+          const props = {
+            id,
+            value: inputs[field],
+            readOnly: card.approved,
+            onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+              change(field, event.currentTarget.value),
+          };
+          return (
+            <div className="doc-chat__email-field" key={field}>
+              <label htmlFor={id}>{emailFieldLabels[field]}</label>
+              {field === "body" ? <textarea {...props} /> : <input {...props} />}
+            </div>
+          );
+        })}
+      </fieldset>
+      {notice && <p role="alert">{notice.text}</p>}
+      {notice?.kind === "stale" && (
+        <div className="doc-chat__waiting-actions">
+          <button type="button" className="btn" disabled={busy || disabled} onClick={loadLatest}>
+            Load latest draft
+          </button>
+        </div>
+      )}
+      {!card.approved && (
+        <div className="doc-chat__waiting-actions">
+          {onRevise && (
+            <button type="button" className="btn" onClick={() => save("edit")} disabled={locked}>
+              Ask Doc to revise
+            </button>
+          )}
+          {check && check.kind !== "retry" ? (
+            <button type="button" className="btn" onClick={() => submit(check)} disabled={busy || disabled}>
+              {emailCheckLabel[check.kind]}
+            </button>
+          ) : (
+            <button type="button" className="btn btn-primary" onClick={() => save("approval")} disabled={locked}>
+              Approve and send
+            </button>
+          )}
+        </div>
+      )}
+      {card.copies.length > 0 && (
+        <ul className="doc-chat__email-copies" aria-label="Send outcomes">
+          {card.copies.map((copy) => {
+            const { label, icon } = emailOutcomes[copy.outcome];
+            const previous = copy.attempt_id;
+            const failure = copy.failure_reason || copy.refusal_reason;
+            const reason = failure && (emailFailureReasons.get(failure) ?? failure);
+            const replay =
+              copy.outcome === "failed" && check?.kind === "retry" && check.copyId === copy.draft_id
+                ? check
+                : undefined;
+            return (
+              <li key={copy.draft_id}>
+                <span>{copy.recipient}</span>
+                {copy.outcome === "confirmed_sent" ? (
+                  <a
+                    className="doc-chat__email-outcome doc-chat__action"
+                    data-outcome={copy.outcome}
+                    href={destination}
+                  >
+                    <Icon path={icon} /> {label}
+                  </a>
+                ) : (
+                  <span className="doc-chat__email-outcome" data-outcome={copy.outcome}>
+                    <Icon path={icon} /> {label}
+                  </span>
+                )}
+                {copy.outcome === "failed" && reason && <small>{reason}</small>}
+                {replay ? (
+                  <button type="button" className="btn" disabled={busy || disabled} onClick={() => submit(replay)}>
+                    Check retry
+                  </button>
+                ) : copy.outcome === "failed" && copy.retry_eligible && previous ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={locked}
+                    onClick={() =>
+                      submit({
+                        kind: "retry",
+                        copyId: copy.draft_id,
+                        body: {
+                          idempotency_key: crypto.randomUUID(),
+                          version: copy.version,
+                          previous_attempt_id: previous,
+                          attempt_id: crypto.randomUUID(),
+                        },
+                      })
+                    }
+                  >
+                    Retry
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function draftConflict(error: unknown) {
   const code = conflictCode(error);
   if (code === "version_conflict") return "changed";
@@ -2330,6 +2708,7 @@ function DocChat() {
   const [opinionSource, setOpinionSource] = useState<Turn | null>(null);
   const opinionRequests = useRef(new Map<string, Record<string, string>>());
   const [question, setQuestion] = useState("");
+  const [emailRevision, setEmailRevision] = useState<EmailRevisionSelection>();
   const [documents, setDocuments] = useState<FiledDocument[]>([]);
   const [filing, setFiling] = useState<FilingState>({ kind: "idle" });
   const uploading = filing.kind === "filing";
@@ -2372,7 +2751,14 @@ function DocChat() {
   const draftId = review?.draft_id ?? initialDraft?.id;
   const filingRecord = documentSkill.safeParse(latestQuestion?.context).data;
   const canUpload = !!(id && filingRecord && ready && !busy && !pendingAsk && !uploading);
-  const canPick = ready && !filingRecord && !secondPick && !pendingAsk && !draftId && (id !== null || !initialContext);
+  const canPick =
+    ready &&
+    !filingRecord &&
+    !emailRevision &&
+    !secondPick &&
+    !pendingAsk &&
+    !draftId &&
+    (id !== null || !initialContext);
   const pickLabel = firstPick ? "Add a second record" : "Point Doc at a record";
   const draftStatus = latestQuestion?.state === "failed" ? review?.current : undefined;
   const reviewReason = draftStatus === "changed" || draftStatus === "gone" ? draftStatus : draftSendConflict;
@@ -2414,7 +2800,9 @@ function DocChat() {
           ...(latest.context?.kind === "reply_draft"
             ? !revised && latest.position === 1 && { context: draftRequest.parse(latest.context) }
             : latest.context &&
-              (!("skill" in latest.context) || latest.context.documents?.length) && { context: latest.context }),
+              (!("skill" in latest.context) ||
+                "email_revision" in latest.context ||
+                ("documents" in latest.context && latest.context.documents?.length)) && { context: latest.context }),
         }
       : null);
   const canRetry = retry && !uploading && !reviewReason && status !== "loadFailed";
@@ -2430,6 +2818,7 @@ function DocChat() {
     !needsModel &&
     !reviewReason &&
     !needsReplacement &&
+    (!emailRevision || (!emailRevision.stale && emailRevision.context.email_revision.fields.length > 0)) &&
     status !== "loadFailed" &&
     !pendingAsk &&
     validQuestion(question, questionLength);
@@ -2537,6 +2926,7 @@ function DocChat() {
       setOpinionSource(null);
       opinionRequests.current.clear();
       setTitle("");
+      setEmailRevision(undefined);
       setQuestion("");
       setPendingAsk(null);
       setPickedRecords([]);
@@ -2800,6 +3190,14 @@ function DocChat() {
     });
   }
 
+  function reviseEmail(card: EmailDraft, skill: z.infer<typeof emailSkill>) {
+    setEmailRevision({
+      context: { ...skill, email_revision: { draft_id: card.id, version: card.version, fields: [] } },
+      stale: false,
+    });
+    questionBox.current?.focus();
+  }
+
   function send(ask: Ask) {
     if (upload.current) return;
     void run("sendFailed", async () => {
@@ -2808,6 +3206,7 @@ function DocChat() {
         revised && latest?.idempotency_key === ask.idempotency_key
           ? editPath(revised.conversation_id, revised.turn_id)
           : "/turns";
+      const revision = ask.context && "email_revision" in ask.context ? ask.context : undefined;
       const result = await docFetch(path, sendResponse, { body: ask }).catch(async (error: unknown) => {
         if (retired.current) return;
         if (
@@ -2828,6 +3227,12 @@ function DocChat() {
         }
         const conflict = draftConflict(error);
         if (!conflict) throw error;
+        if (revision && id) {
+          setEmailRevision({ context: revision, stale: true });
+          setPendingAsk(null);
+          await refreshTurns(id).catch(() => {});
+          return;
+        }
         if (latestQuestion?.state === "failed" && review) {
           setTurns((rows) =>
             rows.map((turn) =>
@@ -2855,6 +3260,10 @@ function DocChat() {
       // The pane is column-reverse, so scrollTop 0 is the latest turn.
       conversationPane.current?.scrollTo({ top: 0 });
       setPendingAsk(null);
+      if (revision) {
+        setEmailRevision(undefined);
+        if (turn.state === "answered") await refreshTurns(conversation_id).catch(() => {});
+      }
       if (latest?.idempotency_key !== ask.idempotency_key) {
         privateDraft.current?.("doc-question", id ?? composerId).write("");
         setQuestion("");
@@ -3013,6 +3422,14 @@ function DocChat() {
                 const noAlternative = offersOpinion && !opinionModels(turn).providers.length;
                 const opinionReason = macStatus !== undefined && noAlternative ? `doc-opinion-reason-${turn.id}` : null;
                 const questionId = `doc-question-${turn.id}`;
+                const emailDraft = turn.email_draft;
+                const emailContext = emailDraft && emailSkill.safeParse(turn.context).data;
+                const filingTarget =
+                  emailDraft &&
+                  turn.answer?.sources.find(
+                    ({ ref }) => ref.kind === emailDraft.target_kind && ref.id === emailDraft.target_id,
+                  );
+                const revisingDraft = emailRevision?.context.email_revision.draft_id;
                 return (
                   <li key={turn.id}>
                     {opinionOf ? (
@@ -3088,6 +3505,18 @@ function DocChat() {
                         }
                       />
                     )}
+                    {emailDraft && emailDraft.conversation_id === id && (
+                      <EmailDraftCard
+                        draft={emailDraft}
+                        targetLabel={filingTarget?.label}
+                        disabled={busy || !!pendingAsk || !!pendingTurnId || (!!revisingDraft && !emailRevision?.stale)}
+                        onRevise={
+                          emailContext?.kind === emailDraft.target_kind && emailContext.id === emailDraft.target_id
+                            ? (card) => reviseEmail(card, emailContext)
+                            : undefined
+                        }
+                      />
+                    )}
                     {suggestion && turn.confirmation ? (
                       <SavedProposal result={turn.confirmation} suggestion={suggestion} turnId={turn.id} />
                     ) : (
@@ -3157,11 +3586,12 @@ function DocChat() {
               event.preventDefault();
               if (!canSend) return;
               const context: Ask["context"] =
-                filingRecord && documents.length
+                emailRevision?.context ??
+                (filingRecord && documents.length
                   ? { ...filingRecord, documents }
                   : pickedRecords.length === 2
                     ? { kind: "comparison", records: [pickedRecords[0].ref, pickedRecords[1].ref] }
-                    : (firstPick?.ref ?? (!id ? initialContext : undefined));
+                    : (firstPick?.ref ?? (!id ? initialContext : undefined)));
               send({
                 question,
                 idempotency_key: crypto.randomUUID(),
@@ -3234,6 +3664,38 @@ function DocChat() {
                   </div>
                 ))}
               </div>
+            )}
+            {emailRevision && (
+              <fieldset className="doc-chat__email-revision" disabled={busy || !!pendingAsk}>
+                <legend>Which parts should Doc revise?</legend>
+                {emailRevision.stale ? (
+                  <p role="alert">The email draft changed. Choose Ask Doc to revise on the latest card.</p>
+                ) : (
+                  emailField.options.map((field) => (
+                    <label key={field}>
+                      <input
+                        type="checkbox"
+                        checked={emailRevision.context.email_revision.fields.includes(field)}
+                        onChange={(event) => {
+                          const { context } = emailRevision;
+                          const revision = context.email_revision;
+                          const fields = event.currentTarget.checked
+                            ? [...revision.fields, field]
+                            : revision.fields.filter((item) => item !== field);
+                          setEmailRevision({
+                            context: { ...context, email_revision: { ...revision, fields } },
+                            stale: false,
+                          });
+                        }}
+                      />
+                      {field === "recipients" ? "Recipients" : emailFieldLabels[field]}
+                    </label>
+                  ))
+                )}
+                <button type="button" className="btn" onClick={() => setEmailRevision(undefined)}>
+                  Cancel revision
+                </button>
+              </fieldset>
             )}
             <label className="sr-only" htmlFor="docQuestion">
               Question for Doc

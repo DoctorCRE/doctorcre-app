@@ -495,3 +495,39 @@
   padding-block: var(--space-2);
 }
 .doc-chat__shared > :is(.doc-chat__scroll, .doc-chat__actions) { margin-block-start: var(--space-3); }
+
+.doc-chat__email-field { display: grid; gap: var(--space-1); min-inline-size: 0; }
+.doc-chat__email-copies {
+  display: grid;
+  gap: var(--space-2);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.doc-chat__email-copies li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  min-inline-size: 0;
+  padding-block-start: var(--space-2);
+  border-block-start: 1px solid var(--hairline);
+}
+.doc-chat__email-copies small { color: var(--fg-muted); }
+.doc-chat__email-outcome { display: inline-flex; align-items: center; gap: var(--space-1); }
+.doc-chat__email-outcome .app-shell-icon { inline-size: 1em; block-size: 1em; flex: none; }
+.doc-chat__email-outcome[data-outcome="confirmed_sent"] { color: var(--status-ok-ink); }
+.doc-chat__email-outcome[data-outcome="pending"] { color: var(--accent-ink); }
+.doc-chat__email-outcome[data-outcome="failed"] { color: var(--status-danger-ink); }
+.doc-chat__email-revision {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  min-inline-size: 0;
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  border: 0;
+}
+.doc-chat__email-revision label { display: inline-flex; align-items: center; gap: var(--space-1); min-block-size: var(--touch); }
+.doc-chat__email-revision input { accent-color: var(--accent); }
