@@ -551,7 +551,8 @@ function renderPlan(detail) {
   dealPlan.update({
     mode: 'plan', today: businessDay(), viewer: state.selfActor, request: sessionFetch,
     reload: () => refreshPanel({ changed: true }), plan: detail.plan, deal: detail.deal.id,
-    phase: columnByValue(detail.deal.phase)?.slug, ended: isClosedDeal(detail.deal), steps: detail.next_actions || [],
+    phase: columnByValue(detail.deal.phase)?.slug, steps: detail.next_actions || [],
+    active: !isClosedDeal(detail.deal) && detail.deal.operating_state !== 'parked',
     kind: detail.deal.kind, canSave: state.nextDealSaves, statusHost: $('workspacePlanStatus'),
     openWorkflow: detail.checklist?.workflow?.state === 'current' ? {
       items: new Set(detail.checklist.phases?.flatMap(phase => phase.items.filter(todo => todo.position != null).map(todo => todo.id))),

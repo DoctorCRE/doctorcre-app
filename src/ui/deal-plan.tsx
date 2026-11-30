@@ -50,7 +50,7 @@ type Inputs = { today: string; viewer: string; request: typeof fetch; reload: ()
       mode: "plan";
       deal: string;
       phase: keyof typeof PHASES;
-      ended: boolean;
+      active: boolean;
       plan: Plan;
       steps: SourceStep[];
       canSave: boolean;
@@ -412,6 +412,7 @@ function PlanScreen(props: Inputs) {
     props.mode === "plan" && props.plan.base_version != null
       ? Math.max(props.plan.base_version, savedPlanVersion.current)
       : undefined;
+  const activeForecast = props.mode === "plan" && props.active && !props.plan.forecast_gap && !props.plan.stale;
   const own = props.mode === "plan" ? (props.plan.own_dates ?? {}) : {};
   const factsFor = (id: string) => {
     const [deal, item] = props.mode === "board" ? id.split("/") : ["", id];
@@ -567,15 +568,12 @@ function PlanScreen(props: Inputs) {
       selected?.kind === "todo" &&
       selectedFacts?.kind === "todo" &&
       (selected.id === "move_in"
-        ? !props.ended &&
-          !props.plan.forecast_gap &&
-          !props.plan.stale &&
-          (selectedFacts.state === "undated" || selectedFacts.state === "expected")
+        ? activeForecast && (selectedFacts.state === "undated" || selectedFacts.state === "expected")
         : selected.state === "expected" && selectedFacts.state === "expected" && selectedFacts.expected_from_on));
   function openItem(id: string) {
     setPanel({ kind: "item", id });
   }
-  const canReset = planPath && props.canSave && version != null && Object.keys(own).length > 0;
+  const canReset = activeForecast && props.canSave && version != null && Object.keys(own).length > 0;
   const statusHost = props.mode === "plan" ? props.statusHost : null;
   const reset = panel?.kind === "reset" && canReset;
   const criticalEdit =

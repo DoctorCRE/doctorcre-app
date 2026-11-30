@@ -1135,7 +1135,7 @@ for (const width of [390, 1440]) {
               viewer: "joe",
               deal: "example-lease",
               phase: closed ? "closed" : "negotiation",
-              ended: closed,
+              active: !closed,
               kind,
               plan,
               steps: [],
@@ -1184,6 +1184,11 @@ for (const width of [390, 1440]) {
           assert.match((await milestones.textContent()) ?? "", /Lease signing.*Mar 10/);
           assert.equal(await host.locator(".timeline-link[data-at-risk]").count(), 1);
         }
+        const planState = fixture.gap?.reason ?? ("stale" in fixture ? "stale" : isCovered ? "covered" : "ended");
+        await t.test(`Reset to typical is ${isCovered ? "offered" : "absent"} for ${planState}`, async () => {
+          const reset = page.getByRole("button", { name: "Reset to typical", exact: true });
+          assert.equal(await reset.count(), isCovered ? 1 : 0);
+        });
         if (!isCovered) {
           if (width === 1440 && "closed" in fixture)
             await host.locator('[data-group="closing"]').getByRole("button").click();
@@ -1267,7 +1272,7 @@ for (const [width, height] of [
               viewer: "joe",
               deal: "example-lease",
               phase: "negotiation",
-              ended: false,
+              active: true,
               kind: "lease",
               plan,
               steps: [],

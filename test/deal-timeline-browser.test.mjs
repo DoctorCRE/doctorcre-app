@@ -229,6 +229,33 @@ for (const dealFields of [{outcome:'lost'},{closed_on:'2026-10-03'},{invoiced_on
  });
 }
 
+test('the workspace keeps plan dates read-only on a parked lease with no timing gap',async t=>{
+ const {page}=await open(t,{width:390,height:844});
+ const writes=[];
+ await page.route('**/api/engine/deals/d14/plan-dates',async route=>{
+  writes.push(route.request().postDataJSON());
+  await route.fulfill({json:{base_version:2}});
+ });
+ const target='2026-11-01';
+ await providePlan(page,{
+  ...plan,rows:[{id:'move_in',kind:'todo',phase:'closing',label:'Move-in',state:'expected',typical_days:null,expected_to_on:target}],
+  phases:[{phase:'closing',from_on:null,to_on:null,expected_from_on:null,expected_to_on:null}],
+  arrows:[],expected_signing_on:null,forecast_gap:null,own_dates:{move_in:target},base_version:1,
+ },{canSave:true,dealFields:{kind:'lease',operating_state:'parked',parking_reason:'other'}});
+ await page.getByRole('tab',{name:'Plan',exact:true}).click();
+ const tab=page.getByRole('tabpanel',{name:'Plan'});
+ await tab.getByRole('button',{name:'Move-in',exact:true}).click();
+ const detail=tab.getByRole('region',{name:'Move-in'});
+ await detail.waitFor();
+ await t.test('Move-in has no date editor',async ()=>{
+  assert.equal(await detail.getByRole('button',{name:'Set your own date',exact:true}).count(),0);
+ });
+ await t.test('the saved date cannot be reset',async ()=>{
+  assert.equal(await page.getByRole('button',{name:'Reset to typical',exact:true}).count(),0);
+ });
+ assert.deepEqual(writes,[]);
+});
+
 for(const [width,height] of [[1280,599],[1280,640],[1440,779],[1440,900]]) {
  test(`Plan keeps the chart on screen at ${width} × ${height}`,async t=>{
   const {page,errors}=await open(t,{width,height});
