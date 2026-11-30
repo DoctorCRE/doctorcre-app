@@ -20,7 +20,7 @@ import { showToast } from './toast.js';
 import { submitOnEnter } from './ui-keyboard-input.generated.js';
 import { foldEmailBody } from './ui-email-fold.generated.js';
 import { renderDealActivity, renderLatestActivity, showActivityFilter } from './ui-deal-activity.generated.js';
-import { dealInvoiceHtml, dealPeopleHtml } from './ui-deal-overview-side.generated.js';
+import { dealInvoiceHtml, dealPeopleHtml, mountDealCatchUp } from './ui-deal-overview-side.generated.js';
 import { renderDealVendors } from './deal-vendors.js';
 import { openEngineClientWebsite, renderClientPortalLink } from './client-portal-link.js';
 import { clearPrivateTextDrafts, privateSession, privateTextDraft, sessionFetch } from './private-session.js';
@@ -685,7 +685,7 @@ function applyBoardSnapshot(board) {
     ++panelReadSequence;
     state.panelDetail = null;
     dealPlan?.dispose(); dealPlan = null;
-    disposeChecklist();
+    disposeOverviewPanels();
     disposeActivityAttribution();
     disposePanelCallReview();
     disposePanelEmailFollowups();
@@ -1337,7 +1337,7 @@ function refusePanelDetail(error) {
   automaticPhase.setOpenDeal(state.panelDeal);
   state.panelDetail = null;
   closeWorkflowTodo?.(); closeWorkflowTodo = null;
-  disposeChecklist();
+  disposeOverviewPanels();
   dealDocumentsPanel?.dispose(); dealDocumentsPanel = null;
   dealToursPanel?.dispose(); dealToursPanel = null;
   bindDraftActor(null);
@@ -1614,6 +1614,7 @@ function selectWorkspaceTab(id) {
     if ($(`workspace-${tab.id}`)) $(`workspace-${tab.id}`).hidden = !selected;
   }
   placeFreshness(id);
+  if (id === 'overview') void dealCatchUpPanel?.refresh();
   if (id === 'plan') renderPlan(state.panelDetail);
   if (id === 'documents') void dealDocumentsPanel?.load();
   if (id === 'tours') void dealToursPanel?.load();
@@ -1643,14 +1644,16 @@ function workspaceEventsHtml(detail, nextItem) {
   return `<h2>Dated events</h2><label for="timelineType">Filter by kind</label><select id="timelineType"><option value="">All types</option>${[...new Set(events.map(e => e.type))].map(type => `<option${type === timelineType ? ' selected' : ''}>${esc(type)}</option>`).join('')}</select><ol class="workspace-events">${events.map(e => `<li data-event-type="${esc(e.type)}"${timelineType && e.type !== timelineType ? ' hidden' : ''}>${e.actor ? `<b>${esc(e.actor)}</b> ` : ''}<time datetime="${esc(e.when)}">${esc(e.caption)}</time><small>${esc(e.type)}</small><p class="note-original">${linkRecordNames(e.text, detail.record_links)}</p></li>`).join('')}</ol>${events.length ? '' : '<p>No dated events recorded.</p>'}`;
 }
 let dealToursPanel, dealDocumentsPanel;
-let checklistPanel;
-function disposeChecklist() { checklistPanel?.dispose(); checklistPanel = null; }
+let checklistPanel, dealCatchUpPanel;
+function disposeOverviewPanels() {
+  checklistPanel?.dispose(); checklistPanel = null;
+  dealCatchUpPanel?.dispose(); dealCatchUpPanel = null;
+}
 const focusedChecklistItem = dealId => {
   const params = new URL(location.href).searchParams;
   return params.get('deal') === dealId ? params.get('checklist') : null;
 };
 function mountChecklist(detail) {
-  disposeChecklist();
   const host = $('panelBody').querySelector('[data-detail-read="checklist"]');
   if (!host) return;
   let retired = false, mounted, latest = detail;
@@ -2079,6 +2082,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
       <div class="deal-overview-side">
         <div data-detail-read="invoice">${dealInvoiceHtml(detail.invoice, dateCaption)}</div>
         <div data-detail-read="vendors">${dealPeopleHtml(d, detail.participants)}</div>
+        ${engineMode ? '<section class="deal-side-tile deal-catch-up" aria-labelledby="deal-catch-up-heading"><h2 id="deal-catch-up-heading">Catch me up</h2><div id="dealCatchUp" tabindex="-1"></div></section>' : ''}
         ${ownerHtml}${prospectHtml}${requirementEmailHtml(d)}
         <div class="deal-park-line" data-detail-read="parking" data-parked="${parked}" data-next-parking="${nextParking}" data-available="${controlsAvailable}">${controlsAvailable && !parked ? parkFormHtml(nextParking) : ''}</div>
       </div></div>` : `${stepsHtml(snapshotHtml)}
@@ -2356,6 +2360,7 @@ async function readPanel(id) {
       else renderPlan(detail);
       void dealToursPanel?.refresh();
       void dealDocumentsPanel?.refresh();
+      void dealCatchUpPanel?.refresh();
       loadSuggestionEmails(detail);
       if ($('panelEvidenceSection')?.open) await refreshEvidence(detail, id, seq);
     }
@@ -2402,7 +2407,7 @@ function paintPanel(detail) {
   dealPlan?.dispose(); dealPlan = null;
   $('panelTitle').textContent = dealTitle(detail.deal);
   renderWorkspaceFacts(detail);
-  disposeChecklist();
+  disposeOverviewPanels();
   dealDocumentsPanel?.dispose(); dealDocumentsPanel = null;
   dealToursPanel?.dispose();
   const engineMode = privateSession()?.engineSignIn;
@@ -2410,6 +2415,16 @@ function paintPanel(detail) {
   $('panelBody').innerHTML = workspaceHtml(detail, engineMode);
   mountPanelClientCopy(detail);
   mountChecklist(detail);
+  const catchUp = $('dealCatchUp');
+  const session = privateSession();
+  if (catchUp && session) dealCatchUpPanel = mountDealCatchUp(catchUp, detail.deal.id, async (path, init) => {
+    const waitForBudget = init.method === 'POST';
+    if (waitForBudget) await session.verify({ fresh: true, waitForBudget });
+    init.signal?.throwIfAborted();
+    const response = await session.fetch(path, init, { waitForBudget });
+    await session.verify({ fresh: true, waitForBudget });
+    return response;
+  });
   loadSuggestionEmails(detail);
   mountActivityPane(detail);
   const focusedTodo = $('panelBody').querySelector('.deal-path [data-focused] > summary');
@@ -2553,7 +2568,7 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   if (!fromHistory && dealDocumentsPanel && !dealDocumentsPanel.confirmLeave()) return;
   if (!fromHistory && dealToursPanel && !await dealToursPanel.confirmLeave()) return;
   dealPlan?.dispose(); dealPlan = null;
-  disposeChecklist();
+  disposeOverviewPanels();
   dealDocumentsPanel?.dispose(); dealDocumentsPanel = null;
   dealToursPanel?.dispose(); dealToursPanel = null;
   closeFiledDocumentText();
@@ -2634,7 +2649,7 @@ async function closeWorkspace({ fromHistory = false } = {}) {
   if (!fromHistory && dealDocumentsPanel && !dealDocumentsPanel.confirmLeave()) return;
   if (!fromHistory && dealToursPanel && !await dealToursPanel.confirmLeave()) return;
   dealPlan?.dispose(); dealPlan = null;
-  disposeChecklist();
+  disposeOverviewPanels();
   dealDocumentsPanel?.dispose(); dealDocumentsPanel = null;
   dealToursPanel?.dispose(); dealToursPanel = null;
   if (!fromHistory && history.state?.doctorcreDealWorkspace) { history.back(); return; }
@@ -3509,7 +3524,10 @@ async function boot() {
   if (incomingScope.get('mode') === 'live') $('mondayReviewLink').href = '/deals?view=review&mode=live';
 
   addDealRequested = takeAddDealRequest();
-  window.addEventListener('doctorcre-session-invalidated', () => { addDealRequested = false; }, { once: true });
+  window.addEventListener('doctorcre-session-invalidated', () => {
+    addDealRequested = false;
+    disposeOverviewPanels();
+  }, { once: true });
   try {
     state.client = resolved.mode === 'live' ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
   } catch {

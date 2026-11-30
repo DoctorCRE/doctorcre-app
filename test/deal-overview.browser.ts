@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
+import { expect } from "@playwright/test";
 import type { Locator } from "playwright";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
@@ -81,6 +82,7 @@ async function openDeal(
   dates = fourDates(),
   extra: { thread?: Record<string, unknown>[]; [fact: string]: unknown } = {},
   engineSignIn = false,
+  tourFixture?: { actor(): string; respond(request: Request): Promise<Response | undefined> },
 ) {
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
@@ -171,7 +173,11 @@ async function openDeal(
     },
   };
   async function partnerFetch(request: Request) {
-    return new URL(request.url).pathname === "/auth/session" ? Response.json(session) : env.ENGINE.fetch(request);
+    const slug = tourFixture?.actor() ?? session.actor.slug;
+    if (new URL(request.url).pathname === "/auth/session") {
+      return Response.json({ actor: { slug }, csrf_token: `synthetic-csrf${slug === "joe" ? "" : "-dell"}` });
+    }
+    return (await tourFixture?.respond(request)) ?? env.ENGINE.fetch(request);
   }
   await page.route(/\/(mcp|api\/engine\/.*)$/, async (route) => {
     const request = route.request();
@@ -193,7 +199,7 @@ async function openDeal(
   await page.goto(`${server.origin}/deals?mode=live&deal=${dealId}`);
   await page.getByRole("region", { name: "Critical dates" }).waitFor();
   await page.waitForLoadState("networkidle");
-  return { page, writes };
+  return { page, writes, origin: server.origin };
 }
 
 const box = async (locator: Locator) => {
@@ -212,6 +218,194 @@ test("Next steps opens Ask Doc for this deal's follow-up", async (t) => {
   assert.equal(url.searchParams.get("workflow"), "deal_follow_up");
   assert.deepEqual(writes, []);
 });
+
+const tourStops = [
+  ["status", "Current status", "The deal is in Site Selection."],
+  ["last_offer", "Last offer", "The owner sent a revised offer."],
+  ["late_work", "Late work", "Reviewing the offer is overdue."],
+  ["look_closely", "Look closely", "Check the parking terms."],
+] as const;
+const tourTurn = "00000000-0000-4000-8000-00000000d151";
+const rewrittenTurn = "00000000-0000-4000-8000-00000000d152";
+const dellTurn = "00000000-0000-4000-8000-00000000d153";
+const otherDealId = "00000000-0000-4000-8000-00000000d154";
+const tourHref = `/deals?deal=${dealId}`;
+
+for (const [width, height, theme, askStop] of [
+  [1440, 900, "light", 0],
+  [1440, 900, "dark", 1],
+  [390, 844, "light", 2],
+  [390, 844, "dark", 3],
+] as const) {
+  test(`Catch me up keeps the exact deal and each partner's saved tour at ${width}×${height} in ${theme}`, async (t) => {
+    let actor: "joe" | "dell" = "joe";
+    let newActivity = false;
+    const tourWrites: unknown[] = [];
+    const asks: unknown[] = [];
+    const saved = new Map<string, string>();
+    const working = new Map<string, string>();
+    const { page, origin, writes } = await openDeal(t, width, height, [], fourDates(), {}, true, {
+      actor: () => actor,
+      async respond(request) {
+        const { pathname } = new URL(request.url);
+        if (pathname === `/api/engine/deals/${otherDealId}`) {
+          return Response.json({
+            id: otherDealId,
+            deal_id: otherDealId,
+            name: "Example Cedar Dental Relocation",
+            phase: "site_selection",
+            owner: "dell",
+            critical_dates: [],
+            email_follow_ups: [],
+          });
+        }
+        if (pathname === "/api/engine/doc/conversations")
+          return Response.json({ conversations: [], next_before: null });
+        if (pathname === "/api/engine/doc/turns") {
+          const ask = await request.json();
+          asks.push(ask);
+          return Response.json({
+            conversation_id: dellTurn,
+            turn: {
+              ...ask,
+              id: tourTurn,
+              position: 1,
+              created_at: "2026-11-25T17:00:00Z",
+              state: "queued",
+              answer: null,
+              confirmation: null,
+              draft_review: null,
+              waiting_reason: null,
+            },
+          });
+        }
+        const match = /^\/api\/engine\/doc\/skill-sessions\/deal\/([^/]+)\/catch_me_up$/.exec(pathname);
+        if (!match) return;
+        const id = match[1];
+        const key = `${actor}/${id}`;
+        if (request.method === "POST") {
+          const body = await request.json();
+          assert.match(body.idempotency_key, /^[\da-f-]{36}$/);
+          tourWrites.push({ actor, id, rerun: body.rerun === true });
+          assert.equal(id, dealId);
+          assert.equal(request.headers.get("x-carr-csrf"), actor === "joe" ? "synthetic-csrf" : "synthetic-csrf-dell");
+          working.set(key, actor === "dell" ? dellTurn : body.rerun ? rewrittenTurn : tourTurn);
+        }
+        const turn = saved.get(key);
+        return Response.json({
+          skill: "catch_me_up",
+          state: working.has(key) ? "working" : turn ? "done" : "not_started",
+          conversation_id: turn || working.get(key) ? dellTurn : null,
+          completed_at: turn ? "2026-11-25T17:00:00Z" : null,
+          record: { ref: { kind: "deal", id }, label: "Example Cedar Dental Relocation", href: `/deals?deal=${id}` },
+          tour: turn
+            ? {
+                turn_id: turn,
+                saved_at: "2026-11-25T17:00:00Z",
+                rewrite_suggested: turn === tourTurn && newActivity,
+                stops: tourStops.map(([kind, label, text]) => ({
+                  kind,
+                  text: `${turn === dellTurn ? "Dell" : turn === rewrittenTurn ? "Updated" : "Joe"}: ${text}`,
+                  sources: [{ ref: { kind: "deal", id }, label: `${label} source`, href: tourHref }],
+                  ask_about_this: { kind: "deal", id, tour_turn_id: turn, tour_stop: kind },
+                })),
+              }
+            : null,
+        });
+      },
+    });
+    await page.addInitScript((theme) => {
+      localStorage.setItem(
+        "doctorcre.visual-preferences",
+        JSON.stringify({ theme, walkthroughSeen: { joe: true, dell: true } }),
+      );
+    }, theme);
+    const dealUrl = `${origin}/deals?mode=live&deal=${dealId}`;
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const panel = page.getByRole("region", { name: "Catch me up" });
+    const status = panel.getByRole("status");
+    const start = panel.getByRole("button", { name: "Catch me up", exact: true });
+    const rewrite = panel.getByRole("button", { name: "Rewrite", exact: true });
+    async function finishTour(turn: string, refresh = true) {
+      const key = `${actor}/${dealId}`;
+      await expect.poll(() => working.get(key)).toBe(turn);
+      saved.set(key, turn);
+      working.delete(key);
+      if (refresh) await page.getByRole("button", { name: "Refresh deal" }).click();
+    }
+    async function verifyTour(prefix: string, turn: string) {
+      await expect(panel.getByText(`${prefix}: ${tourStops[0][2]}`, { exact: true })).toBeVisible({ timeout: 8500 });
+      assert.deepEqual(
+        await panel.getByRole("heading", { level: 3 }).allTextContents(),
+        tourStops.map(([, label]) => label),
+      );
+      const followUps = panel.getByRole("link", { name: "Ask about this", exact: true });
+      for (const [index, [kind, label, text]] of tourStops.entries()) {
+        await expect(panel.getByText(`${prefix}: ${text}`, { exact: true })).toBeVisible();
+        await expect(panel.getByRole("link", { name: `${label} source` })).toHaveAttribute("href", tourHref);
+        const href = new URL((await followUps.nth(index).getAttribute("href")) ?? "", origin);
+        assert.equal(href.pathname, "/doc-chats");
+        assert.equal(href.searchParams.get("deal"), dealId);
+        assert.equal(href.searchParams.get("tour_turn"), turn);
+        assert.equal(href.searchParams.get("tour_stop"), kind);
+      }
+    }
+
+    await start.click({ timeout: 5000 });
+    await expect(status).toHaveText("Preparing your tour…");
+    await finishTour(tourTurn, askStop !== 0);
+    await verifyTour("Joe", tourTurn);
+    await page.reload();
+    await verifyTour("Joe", tourTurn);
+    await expect(rewrite).toHaveCount(0);
+    newActivity = true;
+    await page.getByRole("button", { name: "Refresh deal" }).click();
+    await rewrite.click();
+    await expect(status).toHaveText("Rewriting your tour…");
+    await verifyTour("Joe", tourTurn);
+    assert.equal(page.url(), dealUrl);
+    await finishTour(rewrittenTurn);
+    await verifyTour("Updated", rewrittenTurn);
+
+    actor = "dell";
+    await page.reload();
+    await expect(start).toBeVisible();
+    await expect(panel.getByRole("heading", { level: 3 })).toHaveCount(0);
+    await start.click();
+    await expect(status).toHaveText("Preparing your tour…");
+    await finishTour(dellTurn);
+    await page.reload();
+    await verifyTour("Dell", dellTurn);
+
+    await page.goto(`${origin}/deals?mode=live&deal=${otherDealId}`);
+    await expect(start).toBeVisible();
+    await expect(panel.getByRole("heading", { level: 3 })).toHaveCount(0);
+    await page.goto(dealUrl);
+    await verifyTour("Dell", dellTurn);
+    await panel.getByRole("link", { name: "Ask about this", exact: true }).nth(askStop).click();
+    const [kind, label] = tourStops[askStop];
+    const question = `Tell me more about the “${label}” stop on this deal.`;
+    await expect(page.getByRole("link", { name: "Open this deal" })).toHaveAttribute("href", `${tourHref}&mode=live`);
+    await expect(page.getByRole("textbox", { name: "Question for Doc" })).toHaveValue(question);
+    assert.deepEqual(asks, []);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect
+      .poll(() => asks)
+      .toMatchObject([{ question, context: { kind: "deal", id: dealId, tour_turn_id: dellTurn, tour_stop: kind } }]);
+    await expect(page).toHaveURL(new RegExp(`[?&]chat=${dellTurn}`));
+
+    actor = "joe";
+    await page.goto(dealUrl);
+    await verifyTour("Updated", rewrittenTurn);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(tourWrites, [
+      { actor: "joe", id: dealId, rerun: false },
+      { actor: "joe", id: dealId, rerun: true },
+      { actor: "dell", id: dealId, rerun: false },
+    ]);
+  });
+}
 
 for (const [width, height] of laptops) {
   test(`the overview's first screen shows the deal's facts and next step at ${width}`, async (t) => {

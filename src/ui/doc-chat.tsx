@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { z } from "zod";
 import { centralToday } from "./central-time";
 import { documentRefusalMessages, fileExtensions, fileRefusal, sendDocument } from "./deal-document-upload";
+import { tourAskContext, tourStopLabels } from "./deal-overview-side";
 import { docQuestionDraft } from "./device-text";
 import {
   type DocLink,
@@ -46,7 +47,7 @@ const comparison = z.object({
   kind: z.literal("comparison"),
   records: z.tuple([pickerRecord.shape.ref, pickerRecord.shape.ref]),
 });
-const recordContext = z.union([dealFollowUp, emailReply, emailFiling, comparison, recordRef.strict()]);
+const recordContext = z.union([dealFollowUp, emailReply, emailFiling, comparison, tourAskContext, recordRef.strict()]);
 const filedDocument = z.object({
   document_id: z.guid(),
   extraction_id: z.guid().nullable(),
@@ -354,11 +355,25 @@ const initialDealFollowUp =
   !initialId && !initialDraft && !initialInvoice && !initialEmail
     ? dealFollowUp.safeParse({ kind: "deal", id: params.get("deal"), workflow: params.get("workflow") }).data
     : undefined;
-const initialContext = initialDraft ?? initialInvoice?.deal ?? initialEmail ?? initialDealFollowUp;
+const initialTourAsk =
+  !initialId && !initialDraft && !initialInvoice && !initialEmail && !initialDealFollowUp
+    ? tourAskContext.safeParse({
+        kind: "deal",
+        id: params.get("deal"),
+        tour_turn_id: params.get("tour_turn"),
+        tour_stop: params.get("tour_stop"),
+      }).data
+    : undefined;
+const initialContext = initialDraft ?? initialInvoice?.deal ?? initialEmail ?? initialDealFollowUp ?? initialTourAsk;
+const tourQuestion = initialTourAsk
+  ? `Tell me more about the “${tourStopLabels[initialTourAsk.tour_stop]}” stop on this deal.`
+  : "";
 const composerId =
   initialContext && "workflow" in initialContext
     ? `${initialContext.workflow}:${"proposal_id" in initialContext ? initialContext.proposal_id : initialContext.id}`
-    : (initialDraft?.id ?? initialInvoice?.key ?? initialEmail?.id ?? null);
+    : initialTourAsk
+      ? `tour:${initialTourAsk.id}:${initialTourAsk.tour_turn_id}:${initialTourAsk.tour_stop}`
+      : (initialDraft?.id ?? initialInvoice?.key ?? initialEmail?.id ?? null);
 const draftChangeText = {
   changed: "This draft has a newer revision.",
   gone: "This draft is no longer pending.",
@@ -405,6 +420,8 @@ function chatHref(id: string | null) {
   query.delete("email");
   query.delete("workflow");
   query.delete("proposal");
+  query.delete("tour_turn");
+  query.delete("tour_stop");
   if (id) query.set("chat", id);
   else query.delete("chat");
   return "/doc-chats" + (query.size ? `?${query}` : "");
@@ -2103,7 +2120,8 @@ function DocChat() {
           initialEmail && savedQuestion
             ? savedQuestion
             : (prefill ??
-              (savedQuestion || (!chatId && initialDealFollowUp ? "What needs attention on this deal?" : "")));
+              (savedQuestion ||
+                (!chatId ? (initialDealFollowUp ? "What needs attention on this deal?" : tourQuestion) : "")));
         if (prefill) {
           if (question !== savedQuestion) draft.write(question);
           history.replaceState(history.state, "", location.pathname + location.search);
@@ -2724,6 +2742,16 @@ function DocChat() {
               });
             }}
           >
+            {ready && !id && initialTourAsk && (
+              <div className="doc-chat__record-chips">
+                <a
+                  className="doc-chat__record-chip"
+                  href={`/deals?deal=${initialTourAsk.id}${params.get("mode") === "live" ? "&mode=live" : ""}`}
+                >
+                  Open this deal
+                </a>
+              </div>
+            )}
             {firstPick && (
               <div className="doc-chat__record-chips">
                 {pickedRecords.map((record) => {
