@@ -159,13 +159,13 @@
 .doc-chat__composer:has(textarea:focus-visible) { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 1px; }
 .doc-chat__tools { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); margin-block-start: var(--space-2); }
 .doc-chat__pick { margin-inline-end: auto; }
+.doc-chat__record-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block-end: var(--space-2); }
 .doc-chat__record-chip {
   display: inline-flex;
   gap: var(--space-2);
   align-items: center;
   max-inline-size: 100%;
   min-block-size: var(--touch);
-  margin-block-end: var(--space-2);
   padding: var(--space-1) var(--space-2);
   border: 0;
   border-radius: var(--radius-2);

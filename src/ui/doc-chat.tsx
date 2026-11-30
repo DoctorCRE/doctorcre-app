@@ -34,7 +34,7 @@ const contactRef = recordRef.extend({ kind: z.literal("contact") });
 const filingRef = recordRef.extend({ kind: z.literal("filing_review") });
 const knowledgeRef = recordRef.extend({ kind: z.enum(["knowledge", "knowledge_source"]) });
 const pickerRecord = z.object({
-  ref: recordRef.extend({ kind: z.enum(["deal", "lead", "client"]) }),
+  ref: recordRef.extend({ kind: z.enum(["deal", "lead", "client"]), id: z.guid().toLowerCase() }),
   label: z.string(),
   city: z.string().nullable(),
 });
@@ -251,6 +251,8 @@ const editReview = z.object({
 
 type Conversation = z.infer<typeof conversation>;
 type PickerRecord = z.infer<typeof pickerRecord>;
+type RecordPicks = [] | [PickerRecord] | [PickerRecord, PickerRecord];
+type ComparisonPicks = z.infer<typeof comparison>["records"];
 type Turn = z.infer<typeof chatTurn>;
 type Proposal = z.infer<typeof proposal>;
 type Confirmation = z.infer<typeof confirmation>;
@@ -513,10 +515,19 @@ async function docFetch<T>(
 const pickerKind = { deal: "Deal", lead: "Lead", client: "Client" };
 type PickerResult = { term: string; records: PickerRecord[] | null };
 
-function DocRecordPicker({ onClose, onPick }: { onClose: () => void; onPick: (record: PickerRecord) => void }) {
+function DocRecordPicker({
+  firstPick,
+  onClose,
+  onPick,
+}: {
+  firstPick: PickerRecord | undefined;
+  onClose: () => void;
+  onPick: (record: PickerRecord) => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<PickerResult | null>(null);
+  const [notice, setNotice] = useState("");
   const term = query.trim();
   const records = result?.term === term ? result.records : undefined;
 
@@ -568,8 +579,12 @@ function DocRecordPicker({ onClose, onPick }: { onClose: () => void; onPick: (re
         autoComplete="off"
         maxLength={200}
         value={query}
-        onChange={(event) => setQuery(event.currentTarget.value)}
+        onChange={(event) => {
+          setQuery(event.currentTarget.value);
+          setNotice("");
+        }}
       />
+      {notice && <p role="status">{notice}</p>}
       {records && records.length > 0 ? (
         <ul aria-label="Matching records">
           {records.map((record) => (
@@ -577,6 +592,14 @@ function DocRecordPicker({ onClose, onPick }: { onClose: () => void; onPick: (re
               <button
                 type="button"
                 onClick={() => {
+                  if (firstPick && record.ref.kind !== firstPick.ref.kind) {
+                    setNotice("Pick a record of the same kind.");
+                    return;
+                  }
+                  if (record.ref.id === firstPick?.ref.id) {
+                    setNotice("You already picked this record.");
+                    return;
+                  }
                   dialog.current?.close();
                   onPick(record);
                 }}
@@ -641,8 +664,31 @@ function sourceHref({ ref, href }: AnswerSource) {
     return `/knowledge?item=${revision[1]}&version=${revision[2]}`;
 }
 
-function Sources({ sources, matches }: { sources: AnswerSource[]; matches: boolean }) {
+function recordChoiceLabel<T extends { label: string; city?: string | null | undefined }>(
+  record: T,
+  choices: readonly T[],
+) {
+  const sameName = choices.filter((choice) => choice.label === record.label);
+  if (sameName.length < 2) return record.label;
+  if (record.city && sameName.filter((choice) => choice.city === record.city).length === 1) {
+    return `${record.label} · ${record.city}`;
+  }
+  return `${record.label} · Option ${sameName.indexOf(record) + 1}`;
+}
+
+function Sources({
+  sources,
+  matches,
+  comparisonPicks,
+}: {
+  sources: AnswerSource[];
+  matches: boolean;
+  comparisonPicks: ComparisonPicks | undefined;
+}) {
   if (sources.length === 0) return null;
+  const compared = sources.filter(({ ref }) =>
+    comparisonPicks?.some((pick) => pick.kind === ref.kind && pick.id === ref.id),
+  );
   return (
     <ul className="doc-chat__sources" aria-label={matches ? "Matches" : "Sources"}>
       {sources.map((item) => {
@@ -651,7 +697,9 @@ function Sources({ sources, matches }: { sources: AnswerSource[]; matches: boole
         const chip = (
           <>
             <Icon path={sourceIcon[ref.kind]} />
-            {sourceLabel(item, matches ? sources : null)}
+            {!matches && compared.includes(item)
+              ? recordChoiceLabel(item, compared)
+              : sourceLabel(item, matches ? sources : null)}
           </>
         );
         return <li key={`${ref.kind}:${ref.id}${href}`}>{path ? <a href={path}>{chip}</a> : <span>{chip}</span>}</li>;
@@ -1770,7 +1818,15 @@ function DocChat() {
   const [edit, setEdit] = useState<Turn | null>(null);
   const [question, setQuestion] = useState("");
   const privateDraft = useRef<((field: DraftField, id: string | null) => TextDraft) | null>(null);
-  const [pickedRecord, setPickedRecord] = useState<PickerRecord | null>(null);
+  const [pickedRecords, setPickedRecords] = useState<RecordPicks>([]);
+  const [firstPick, secondPick] = pickedRecords;
+  const [rejectedComparison, setRejectedComparison] = useState<ComparisonPicks>();
+  const needsReplacement =
+    rejectedComparison &&
+    (!secondPick ||
+      rejectedComparison.every((ref) =>
+        pickedRecords.some((record) => record.ref.kind === ref.kind && record.ref.id === ref.id),
+      ));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const modelPickerButton = useRef<HTMLButtonElement>(null);
@@ -1781,6 +1837,7 @@ function DocChat() {
   const [draftSendConflict, setDraftSendConflict] = useState<keyof typeof draftChangeText>();
   const retired = useRef(false);
   const active = useRef(false);
+  const saveGeneration = useRef(0);
   const conversationPane = useRef<HTMLDivElement>(null);
   const chatsPanel = useRef<HTMLElement>(null);
   const chatsToggle = useRef<HTMLButtonElement>(null);
@@ -1789,10 +1846,17 @@ function DocChat() {
   const latest = turns.at(-1);
   const review = latest?.draft_review;
   const draftId = review?.draft_id ?? initialDraft?.id;
-  const canPick = ready && !pendingAsk && !draftId && (id !== null || !initialContext);
+  const canPick = ready && !secondPick && !pendingAsk && !draftId && (id !== null || !initialContext);
+  const pickLabel = firstPick ? "Add a second record" : "Point Doc at a record";
   const draftStatus = latest?.state === "failed" ? review?.current : undefined;
   const reviewReason = draftStatus === "changed" || draftStatus === "gone" ? draftStatus : draftSendConflict;
-  const notice = status ? statusText[status] : reviewReason && draftChangeText[reviewReason];
+  const notice = status
+    ? statusText[status]
+    : reviewReason
+      ? draftChangeText[reviewReason]
+      : needsReplacement
+        ? "One record is no longer available. Remove a pick and add a replacement."
+        : null;
   const activeTurn = currentTurn(turns);
   const waiting = latest?.state === "waiting";
   const pendingTurnId = waiting ? latest.id : activeTurn?.id;
@@ -1833,6 +1897,7 @@ function DocChat() {
     macStatus !== undefined &&
     !needsModel &&
     !reviewReason &&
+    !needsReplacement &&
     status !== "loadFailed" &&
     !pendingAsk &&
     validQuestion(question, questionLength);
@@ -1922,7 +1987,8 @@ function DocChat() {
       setTitle("");
       setQuestion("");
       setPendingAsk(null);
-      setPickedRecord(null);
+      setPickedRecords([]);
+      setRejectedComparison(undefined);
       setPickerOpen(false);
       setModelPickerOpen(false);
       setMacStatus(null);
@@ -1941,12 +2007,13 @@ function DocChat() {
     let waitingReason = getWaitingReason();
     const stop = refreshWhileVisible(
       async (signal) => {
+        const generation = saveGeneration.current;
         try {
           const { turns: saved } = await docFetch(conversationPath(id), conversationDetail, {
             signal,
             boundRead: true,
           });
-          if (signal.aborted || retired.current || active.current) return;
+          if (signal.aborted || retired.current || active.current || generation !== saveGeneration.current) return;
           waitingReason = currentTurn(saved)?.waiting_reason;
           setTurns(saved);
           if (!saved.some(isPendingTurn)) return "stop";
@@ -2099,6 +2166,17 @@ function DocChat() {
           : "/turns";
       const result = await docFetch(path, sendResponse, { body: ask }).catch(async (error: unknown) => {
         if (retired.current) return;
+        if (
+          ask.context?.kind === "comparison" &&
+          latest?.idempotency_key !== ask.idempotency_key &&
+          error instanceof DocRequestFailed &&
+          error.status === 404 &&
+          docRefusal.safeParse(error.payload).data?.error === "not_found"
+        ) {
+          setRejectedComparison(ask.context.records);
+          setPendingAsk(null);
+          return;
+        }
         if (id && conflictCode(error) === "turn_waiting") {
           setPendingAsk(null);
           await refreshTurns(id);
@@ -2143,7 +2221,8 @@ function DocChat() {
       if (latest?.idempotency_key !== ask.idempotency_key) {
         privateDraft.current?.("doc-question", id ?? composerId).write("");
         setQuestion("");
-        setPickedRecord(null);
+        setPickedRecords([]);
+        setRejectedComparison(undefined);
       }
     });
   }
@@ -2331,7 +2410,11 @@ function DocChat() {
                     {turn.answer ? (
                       <>
                         <DocReply text={turn.answer.text} />
-                        <Sources sources={turn.answer.sources} matches={turn.answer.kind === "clarification"} />
+                        <Sources
+                          sources={turn.answer.sources}
+                          matches={turn.answer.kind === "clarification"}
+                          comparisonPicks={turn.context?.kind === "comparison" ? turn.context.records : undefined}
+                        />
                         {turn.state === "answered" && credited && (
                           <small className="doc-chat__note">Answered by {credited}</small>
                         )}
@@ -2364,11 +2447,12 @@ function DocChat() {
                           turnId={turn.id}
                           suggestion={suggestion}
                           storage={storage}
-                          onSaved={(result) =>
+                          onSaved={(result) => {
+                            saveGeneration.current += 1;
                             setTurns((rows) =>
                               rows.map((row) => (row.id === turn.id ? { ...row, confirmation: result } : row)),
-                            )
-                          }
+                            );
+                          }}
                         />
                       )
                     )}
@@ -2401,31 +2485,44 @@ function DocChat() {
             className="doc-chat__composer"
             onSubmit={(event) => {
               event.preventDefault();
-              const context = pickedRecord?.ref ?? (!id ? initialContext : undefined);
-              if (canSend)
-                send({
-                  question,
-                  idempotency_key: crypto.randomUUID(),
-                  ...(id && { conversation_id: id }),
-                  ...(context && { context }),
-                });
+              if (!canSend) return;
+              const context: Ask["context"] =
+                pickedRecords.length === 2
+                  ? { kind: "comparison", records: [pickedRecords[0].ref, pickedRecords[1].ref] }
+                  : (firstPick?.ref ?? (!id ? initialContext : undefined));
+              send({
+                question,
+                idempotency_key: crypto.randomUUID(),
+                ...(id && { conversation_id: id }),
+                ...(context && { context }),
+              });
             }}
           >
-            {pickedRecord && (
-              <button
-                className="doc-chat__record-chip"
-                type="button"
-                aria-label={`Remove ${pickedRecord.label}`}
-                disabled={!!pendingAsk}
-                onClick={() => {
-                  setPickedRecord(null);
-                  questionBox.current?.focus();
-                }}
-              >
-                <Icon path={sourceIcon[pickedRecord.ref.kind]} />
-                <span>{pickedRecord.label}</span>
-                <Icon path={icons.remove} />
-              </button>
+            {firstPick && (
+              <div className="doc-chat__record-chips">
+                {pickedRecords.map((record) => {
+                  const label = recordChoiceLabel(record, pickedRecords);
+                  return (
+                    <button
+                      key={record.ref.id}
+                      className="doc-chat__record-chip"
+                      type="button"
+                      aria-label={`Remove ${label}`}
+                      disabled={!!pendingAsk}
+                      onClick={() => {
+                        const remaining = pickedRecords.find((pick) => pick !== record);
+                        setPickedRecords(remaining ? [remaining] : []);
+                        if (!remaining) setRejectedComparison(undefined);
+                        questionBox.current?.focus();
+                      }}
+                    >
+                      <Icon path={sourceIcon[record.ref.kind]} />
+                      <span>{label}</span>
+                      <Icon path={icons.remove} />
+                    </button>
+                  );
+                })}
+              </div>
             )}
             <label className="sr-only" htmlFor="docQuestion">
               Question for Doc
@@ -2468,8 +2565,8 @@ function DocChat() {
                 <button
                   className="doc-chat__icon doc-chat__pick"
                   type="button"
-                  aria-label="Point Doc at a record"
-                  title="Point Doc at a record"
+                  aria-label={pickLabel}
+                  title={pickLabel}
                   aria-haspopup="dialog"
                   onClick={() => setPickerOpen(true)}
                 >
@@ -2532,9 +2629,10 @@ function DocChat() {
           )}
           {pickerOpen && (
             <DocRecordPicker
+              firstPick={firstPick}
               onClose={() => setPickerOpen(false)}
               onPick={(record) => {
-                setPickedRecord(record);
+                setPickedRecords(firstPick ? [firstPick, record] : [record]);
                 questionBox.current?.focus();
               }}
             />

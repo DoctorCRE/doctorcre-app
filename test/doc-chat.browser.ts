@@ -2112,6 +2112,297 @@ test("The default deal comparison has one readable column per deal and exact chi
   }
 });
 
+const comparisonDeals = [
+  { ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000041" }, label: "Example Dental", city: "East" },
+  { ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000042" }, label: "Example Dental", city: "West" },
+  { ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000043" }, label: "Example Clinic", city: "North" },
+] as const;
+const [eastDeal, westDeal, northDeal] = comparisonDeals;
+const eastMatch = /Example Dental.*Deal.*East/;
+const westMatch = /Example Dental.*Deal.*West/;
+const northMatch = /Example Clinic.*Deal.*North/;
+const leadMatch = /Example Dental.*Lead.*South/;
+const comparisonQuestion = "Compare the phases of these deals.";
+const tableQuestion = "Use a side-by-side table this time.";
+const sectionsQuestion = "Use one section per deal this time.";
+const comparisonTable = "| Example Dental | Example Dental |\n| --- | --- |\n| Site Selection | Legal |";
+const comparisonSections = "Example Dental (East)\nSite Selection\n\nExample Dental (West)\nLegal";
+
+async function comparisonFixture(
+  t: TestContext,
+  { width = 390, height = 844, theme = "light", savedTable = true, unavailable = false } = {},
+) {
+  const actor = theme === "light" ? "joe" : "dell";
+  const asks: unknown[] = [];
+  const preferenceWrites: string[] = [];
+  const sources = [eastDeal, unavailable ? northDeal : westDeal].map((record) => ({
+    ...record,
+    href: `/deals?deal=${record.ref.id}`,
+  }));
+  const legacyText = "The earlier single-record answer.";
+  const legacy = {
+    ...answeredTurn,
+    idempotency_key: answeredTurn.id,
+    context: eastDeal.ref,
+    answer: { ...answeredTurn.answer, text: legacyText, sources: sources.slice(0, 1) },
+  };
+  const turns = [legacy];
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      switch (path) {
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath:
+          return Response.json({ conversation, turns });
+        case "/api/engine/doc/records":
+          return Response.json({
+            records: [
+              ...comparisonDeals,
+              { ref: { ...eastDeal.ref, kind: "lead", id: savedId }, label: "Example Dental", city: "South" },
+            ],
+          });
+        case "/api/engine/doc/turns": {
+          const ask = await request.json();
+          asks.push(ask);
+          if (unavailable && asks.length === 1) return Response.json({ error: "not_found" }, { status: 404 });
+          const table = ask.question === tableQuestion || (ask.question !== sectionsQuestion && savedTable);
+          const turn = {
+            ...legacy,
+            id: ask.idempotency_key,
+            idempotency_key: ask.idempotency_key,
+            position: turns.length + 1,
+            question: ask.question,
+            context: ask.context,
+            answer: { ...legacy.answer, text: table ? comparisonTable : comparisonSections, sources },
+          };
+          turns.push(turn);
+          return Response.json({ conversation_id: id, turn });
+        }
+        default:
+          if (request.method !== "GET" && path.startsWith("/api/engine/doc/preferences")) preferenceWrites.push(path);
+          return Response.json({}, { status: 404 });
+      }
+    },
+    () => actor,
+    { viewport: { width, height }, hasTouch: width === 390 },
+  );
+  await page.addInitScript(
+    ({ theme, actor }) => {
+      localStorage.setItem(
+        "doctorcre.visual-preferences",
+        JSON.stringify({ theme, walkthroughSeen: { [actor]: true } }),
+      );
+    },
+    { theme, actor },
+  );
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await expect(page.getByText(legacyText)).toBeVisible();
+  const box = page.getByRole("textbox", { name: "Question for Doc" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const dialog = page.getByRole("dialog");
+  async function pick(button: string, match: RegExp) {
+    await page.getByRole("button", { name: button, exact: true }).click({ timeout: 2500 });
+    await dialog.getByRole("searchbox").fill("Example");
+    await dialog.getByRole("button", { name: match }).click();
+  }
+  async function pickPair() {
+    await pick("Point Doc at a record", eastMatch);
+    await pick("Add a second record", westMatch);
+  }
+  return { page, box, send, dialog, pick, pickPair, asks, preferenceWrites, sources, legacyText };
+}
+
+for (const [width, height] of [
+  [390, 844],
+  [1280, 640],
+  [1440, 900],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc compares exact same-name picks in both layouts at ${width}px in ${theme}`, async (t) => {
+      const savedTable = width === 1280 ? theme === "dark" : theme === "light";
+      const { page, box, send, pickPair, asks, preferenceWrites, sources, legacyText } = await comparisonFixture(t, {
+        width,
+        height,
+        theme,
+        savedTable,
+      });
+      const questions = [
+        [comparisonQuestion, savedTable],
+        [savedTable ? sectionsQuestion : tableQuestion, !savedTable],
+        ["How do these deals differ now?", savedTable],
+      ] as const;
+      async function checkTurn(question: string, tableExpected: boolean) {
+        const turn = page
+          .getByRole("listitem")
+          .filter({ has: page.getByText(question, { exact: true }) })
+          .first();
+        const chips = turn.getByRole("list", { name: "Sources" }).getByRole("link");
+        await expect(chips).toHaveCount(2);
+        for (const [index, source] of sources.entries()) {
+          const chip = chips.nth(index);
+          await expect(chip).toHaveText(`${source.label} · ${source.city}`);
+          await expect(chip).toHaveAttribute("href", source.href);
+          assert.ok(await chip.evaluate((element) => element.getBoundingClientRect().right <= innerWidth));
+        }
+        const table = turn.getByRole("table");
+        if (tableExpected) {
+          await expect(table.getByRole("columnheader")).toHaveText(["Example Dental", "Example Dental"]);
+          await expect(table.getByRole("cell")).toHaveText(["Site Selection", "Legal"]);
+          assert.ok(
+            await table.evaluate(
+              (element) =>
+                element.getBoundingClientRect().right <= innerWidth && element.scrollWidth <= element.clientWidth,
+            ),
+          );
+        } else {
+          await expect(table).toHaveCount(0);
+          await expect(turn.getByText(comparisonSections, { exact: true })).toBeVisible();
+        }
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
+
+      for (const [question, table] of questions) {
+        await pickPair();
+        await box.fill(question);
+        await send.click();
+        await checkTurn(question, table);
+      }
+      expect(asks).toEqual(
+        questions.map(([question]) => ({
+          question,
+          idempotency_key: expect.any(String),
+          conversation_id: id,
+          context: { kind: "comparison", records: [eastDeal.ref, westDeal.ref] },
+        })),
+      );
+      assert.deepEqual(preferenceWrites, []);
+      await page.reload();
+      await expect(page.getByText(legacyText)).toBeVisible();
+      const legacy = page.getByRole("list", { name: "Sources" }).first().getByRole("link");
+      await expect(legacy).toHaveAttribute("href", `/deals?deal=${eastDeal.ref.id}`);
+      for (const [question, table] of questions) await checkTurn(question, table);
+    });
+  }
+}
+
+for (const [scenario, match, message] of [
+  ["duplicate ID", eastMatch, /already picked/i],
+  ["mixed kinds", leadMatch, /same kind/i],
+] as const) {
+  test(`Doc refuses ${scenario} before sending a comparison`, async (t) => {
+    const { box, dialog, pick, asks } = await comparisonFixture(t);
+    await box.fill(comparisonQuestion);
+    await pick("Point Doc at a record", eastMatch);
+    await pick("Add a second record", match);
+    await expect(dialog.getByRole("status")).toHaveText(message);
+    await expect(dialog).toBeVisible();
+    await expect(box).toHaveValue(comparisonQuestion);
+    assert.deepEqual(asks, []);
+  });
+}
+
+test("Doc asks for a replacement record and keeps the question and other pick", async (t) => {
+  const { page, box, send, pick, pickPair, asks } = await comparisonFixture(t, { unavailable: true });
+  await pickPair();
+  await box.fill(comparisonQuestion);
+  await send.click();
+  const prompt = page.getByRole("status").filter({ hasText: /no longer available.*replacement/i });
+  await expect(prompt).toBeVisible();
+  await expect(box).toHaveValue(comparisonQuestion);
+  await expect(send).toBeDisabled();
+  await page.getByRole("button", { name: "Remove Example Dental · West" }).click();
+  await expect(page.getByRole("button", { name: "Remove Example Dental", exact: true })).toBeVisible();
+  await expect(send).toBeDisabled();
+  await pick("Add a second record", westMatch);
+  await expect(send).toBeDisabled();
+  await page.getByRole("button", { name: "Remove Example Dental · West" }).click();
+  await pick("Add a second record", northMatch);
+  await expect(prompt).toHaveCount(0);
+  await send.click();
+  await expect(box).toHaveValue("");
+  const chips = page.getByRole("list", { name: "Sources" }).last().getByRole("link");
+  await expect(chips).toHaveCount(2);
+  await expect(chips.nth(1)).toHaveAttribute("href", `/deals?deal=${northDeal.ref.id}`);
+  expect(asks).toEqual(
+    [westDeal.ref, northDeal.ref].map((second) => ({
+      question: comparisonQuestion,
+      idempotency_key: expect.any(String),
+      conversation_id: id,
+      context: { kind: "comparison", records: [eastDeal.ref, second] },
+    })),
+  );
+});
+
+test("A Doc poll started before a save keeps the new receipt visible", async (t) => {
+  const proposal = {
+    ...answeredTurn,
+    idempotency_key: answeredTurn.id,
+    answer: { ...answeredTurn.answer, proposal: { kind: "note", target: deal, text: "An example note" } },
+  };
+  const working = {
+    ...answeredTurn,
+    id: savedId,
+    idempotency_key: savedId,
+    position: 2,
+    question: "Check the lease.",
+    state: "working",
+    answer: null,
+  };
+  const receipt = { kind: "note", id: savedId, href: deal.href };
+  const poll = Promise.withResolvers<void>();
+  const nextPoll = Promise.withResolvers<void>();
+  let reads = 0;
+  let saved = false;
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    switch (new URL(request.url).pathname) {
+      case "/api/engine/doc/conversations":
+        return Response.json({ conversations: [conversation], next_before: null });
+      case detailPath: {
+        const snapshot = { ...proposal, confirmation: saved ? receipt : null };
+        reads += 1;
+        if (reads === 2) await poll.promise;
+        if (reads >= 3) await nextPoll.promise;
+        return Response.json({ conversation, turns: [snapshot, working] });
+      }
+      case confirmationPath:
+        saved = true;
+        return Response.json({ result: receipt });
+      default:
+        return Response.json({}, { status: 404 });
+    }
+  });
+  try {
+    await pausedClock(page, new Date(created_at));
+    await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+    const save = page.getByRole("button", { name: "Save note", exact: true });
+    await expect(save).toBeVisible();
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(5_000);
+        return reads;
+      })
+      .toBe(2);
+    await save.click();
+    const savedNote = page.getByText("Saved note on", { exact: false });
+    await expect(savedNote).toBeVisible();
+    poll.resolve();
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(5_000);
+        return reads;
+      })
+      .toBe(3);
+    await expect(savedNote).toBeVisible();
+    await expect(save).toHaveCount(0);
+  } finally {
+    poll.resolve();
+    nextPoll.resolve();
+  }
+});
+
 test("A failed answer has its Retry on the same line, and a short chat starts at the top", async (t) => {
   const { page, origin } = await docChatFixture(
     t,
