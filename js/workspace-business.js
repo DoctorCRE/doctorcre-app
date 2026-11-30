@@ -1788,7 +1788,6 @@ function wireControls() {
       card: ".record-item",
       exclude: ".row-name, .client-deals",
       rowLink: ".record-row",
-      trigger: "[data-quick-menu]",
       name: row => row.querySelector(".row-name").textContent.trim(),
       focusTarget: row => row.querySelector("[data-quick-menu]"),
       actions: row => {

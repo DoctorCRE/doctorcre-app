@@ -946,7 +946,6 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   const unbindQuickMenu = bindCardQuickMenu(board, {
     card: ".lead-card",
     exclude: "[data-lead-name]",
-    trigger: "[data-quick-menu]",
     name: card => leadTitle(leadById(card.dataset.leadId)),
     focusTarget: card => card.querySelector("[data-quick-menu]"),
     actions: card => {

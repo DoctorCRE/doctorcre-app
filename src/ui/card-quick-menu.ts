@@ -8,7 +8,6 @@ type QuickMenuOptions = {
   card: string;
   /** Selector for parts of a card that keep the browser's own menu and long-press. */
   exclude?: string;
-  trigger?: string;
   rowLink?: string;
   /** The card's controls in menu order. Missing, hidden or disabled controls are left out. */
   actions: (card: HTMLElement) => QuickAction[];
@@ -214,8 +213,9 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
   root.addEventListener(
     "click",
     (event) => {
-      if (!options.trigger || !(event.target instanceof view.Element) || !event.target.closest(options.trigger)) return;
-      const card = cardFrom(event.target);
+      const trigger = event.target instanceof view.Element ? event.target.closest("[data-quick-menu]") : null;
+      if (!trigger) return;
+      const card = cardFrom(trigger);
       if (!card) return;
       event.stopImmediatePropagation();
       openFor(card, null);
