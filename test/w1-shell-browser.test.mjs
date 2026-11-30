@@ -19,9 +19,9 @@ function assertNoWrites(calls) {
 }
 
 async function open(t, { width = 1440, height = 960, actor = 'joe', live = false, minimal = false, simulatedClock = false,
-  reducedMotion = 'no-preference', firstSignIn = false, signoutMode = 'success', engineSignIn = false, callUnavailable = false } = {}) {
+  reducedMotion = 'no-preference', hasTouch = false, firstSignIn = false, signoutMode = 'success', engineSignIn = false, callUnavailable = false } = {}) {
   const browser = await chromium.launch(); t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width, height }, reducedMotion });
+  const page = await browser.newPage({ viewport: { width, height }, reducedMotion, hasTouch });
   if (!firstSignIn) await page.addInitScript(() => {
     if (!localStorage.getItem('doctorcre.visual-preferences')) localStorage.setItem('doctorcre.visual-preferences', JSON.stringify({ walkthroughSeen: { joe: true, dell: true } }));
   });
@@ -609,4 +609,29 @@ test('rail footer controls stay separated and usable in both themes', async t =>
     await page.keyboard.press('Escape');
     if (theme === 'dark') await page.getByLabel('Dark mode', { exact: true }).click();
   }
+});
+
+for (const height of [340, 360]) test(`rail footer stays visible at 1280x${height}`, async t => {
+  const { page } = await open(t, { width: 1280, height, live: true });
+  for (const theme of ['dark', 'light']) {
+    assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
+    const boxes = await page.locator('.app-shell-controls :is(.quick-add-trigger, #selfAvatar)').evaluateAll(nodes => nodes.map(node => {
+      const r = node.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+    }));
+    assert.equal(boxes.length, 2);
+    for (const box of boxes) assert.ok(box.top >= 0 && box.bottom <= height && box.left >= 0 && box.right <= 1280, 'control fits viewport');
+    assert.ok(boxes[1].top - boxes[0].bottom >= 8, 'controls are separated');
+    if (theme === 'dark') await page.getByLabel('Dark mode', { exact: true }).click();
+  }
+});
+
+test('touch bottom bar retains its controls at 820px', async t => {
+  const { page } = await open(t, { width: 820, height: 600, hasTouch: true, live: true });
+  const controls = page.locator('.app-shell-controls');
+  assert.equal(await controls.evaluate(node => getComputedStyle(node).flexDirection), 'row');
+  const avatar = page.locator('#selfAvatar');
+  assert.equal(await avatar.evaluate(node => getComputedStyle(node).borderRadius), '50%');
+  const box = await avatar.boundingBox();
+  assert.ok(box && box.y >= 0 && box.y + box.height <= 600);
 });
