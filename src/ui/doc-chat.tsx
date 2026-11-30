@@ -37,6 +37,8 @@ const pickerRecord = z.object({
   ref: recordRef.extend({ kind: z.enum(["deal", "lead", "client"]), id: z.guid().toLowerCase() }),
   label: z.string(),
   city: z.string().nullable(),
+  phase: z.string().nullish(),
+  owner: z.string().nullish(),
 });
 const pickerResponse = z.object({ records: z.array(pickerRecord) });
 const comparison = z.object({
@@ -530,6 +532,23 @@ function DocRecordPicker({
   const [notice, setNotice] = useState("");
   const term = query.trim();
   const records = result?.term === term ? result.records : undefined;
+  const choices = records
+    ?.map((record) => ({
+      record,
+      details: [
+        pickerKind[record.ref.kind],
+        record.city?.trim(),
+        ...(record.ref.kind === "deal" ? [record.phase?.trim(), record.owner?.trim()] : []),
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    }))
+    .map((choice, _, choices) => {
+      const { record, details } = choice;
+      if (record.ref.kind !== "deal") return choice;
+      const alike = choices.filter((other) => other.record.label === record.label && other.details === details);
+      return alike.length > 1 ? { record, details: `${details} · Option ${alike.indexOf(choice) + 1}` } : choice;
+    });
 
   useEffect(() => {
     dialog.current?.showModal();
@@ -585,9 +604,9 @@ function DocRecordPicker({
         }}
       />
       {notice && <p role="status">{notice}</p>}
-      {records && records.length > 0 ? (
+      {choices && choices.length > 0 ? (
         <ul aria-label="Matching records">
-          {records.map((record) => (
+          {choices.map(({ record, details }) => (
             <li key={`${record.ref.kind}:${record.ref.id}`}>
               <button
                 type="button"
@@ -606,7 +625,7 @@ function DocRecordPicker({
               >
                 <Icon path={sourceIcon[record.ref.kind]} />
                 <span>{record.label}</span>
-                <small>{[pickerKind[record.ref.kind], record.city].filter(Boolean).join(" · ")}</small>
+                <small>{details}</small>
               </button>
             </li>
           ))}

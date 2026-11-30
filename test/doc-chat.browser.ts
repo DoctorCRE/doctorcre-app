@@ -2118,6 +2118,12 @@ const comparisonDeals = [
   { ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000043" }, label: "Example Clinic", city: "North" },
 ] as const;
 const [eastDeal, westDeal, northDeal] = comparisonDeals;
+const citylessDeals = [
+  { ...eastDeal, city: null, phase: "Site Selection", owner: "Joe" },
+  { ...westDeal, city: null, phase: "Legal", owner: "Dell" },
+  { ...northDeal, city: null, phase: "", owner: null },
+  { ...northDeal, ref: { ...northDeal.ref, id: "00000000-0000-4000-8000-000000000044" }, city: null },
+];
 const eastMatch = /Example Dental.*Deal.*East/;
 const westMatch = /Example Dental.*Deal.*West/;
 const northMatch = /Example Clinic.*Deal.*North/;
@@ -2130,7 +2136,7 @@ const comparisonSections = "Example Dental (East)\nSite Selection\n\nExample Den
 
 async function comparisonFixture(
   t: TestContext,
-  { width = 390, height = 844, theme = "light", savedTable = true, unavailable = false } = {},
+  { width = 390, height = 844, theme = "light", savedTable = true, unavailable = false, cityless = false } = {},
 ) {
   const actor = theme === "light" ? "joe" : "dell";
   const asks: unknown[] = [];
@@ -2159,7 +2165,7 @@ async function comparisonFixture(
         case "/api/engine/doc/records":
           return Response.json({
             records: [
-              ...comparisonDeals,
+              ...(cityless ? citylessDeals : comparisonDeals),
               { ref: { ...eastDeal.ref, kind: "lead", id: savedId }, label: "Example Dental", city: "South" },
             ],
           });
@@ -2213,6 +2219,41 @@ async function comparisonFixture(
     await pick("Add a second record", westMatch);
   }
   return { page, box, send, dialog, pick, pickPair, asks, preferenceWrites, sources, legacyText };
+}
+
+for (const width of [390, 1440]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc's comparison picker distinguishes same-name deals without cities at ${width}px in ${theme}`, async (t) => {
+      const { page, box, send, dialog, pick, asks } = await comparisonFixture(t, { width, theme, cityless: true });
+      await page.getByRole("button", { name: "Point Doc at a record", exact: true }).click();
+      await dialog.getByRole("searchbox").fill("Example");
+      const first = dialog.getByRole("button", { name: "Example Dental Deal · Site Selection · Joe", exact: true });
+      for (const name of [
+        "Example Dental Deal · Legal · Dell",
+        "Example Clinic Deal · Option 1",
+        "Example Clinic Deal · Option 2",
+      ]) {
+        const choice = dialog.getByRole("button", { name, exact: true });
+        await expect(choice).toBeVisible({ timeout: 2500 });
+        assert.ok(await choice.evaluate((button) => button.scrollWidth <= button.clientWidth));
+      }
+      await expect(first).toBeVisible();
+      assert.ok(await first.evaluate((button) => button.scrollWidth <= button.clientWidth));
+      await first.click();
+      await pick("Add a second record", /Example Dental Deal · Legal · Dell/);
+      await box.fill(comparisonQuestion);
+      await send.click();
+      await expect(box).toHaveValue("");
+      expect(asks).toEqual([
+        {
+          question: comparisonQuestion,
+          idempotency_key: expect.any(String),
+          conversation_id: id,
+          context: { kind: "comparison", records: [eastDeal.ref, westDeal.ref] },
+        },
+      ]);
+    });
+  }
 }
 
 for (const [width, height] of [
