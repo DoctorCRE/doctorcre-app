@@ -168,6 +168,8 @@ test("Engine Settings shows Sign-ins alongside the opening-page preference", asy
   };
   const other = { ...current, id: "phone", label: "Safari on iPhone", last_seen_at: null, current: false };
   let sessions = [other, current];
+  let denial: { status: number; session: number | "dell" } | undefined;
+  let session: number | "dell" = 200;
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
     env: {
@@ -177,9 +179,14 @@ test("Engine Settings shows Sign-ins alongside the opening-page preference", asy
         fetch: async (request: Request) => {
           const url = new URL(request.url);
           if (url.pathname === "/auth/session") {
-            return sessions.length
-              ? Response.json({ actor: { slug: "joe" }, csrf_token: csrf })
-              : Response.json({ error: "not_authenticated" }, { status: 401 });
+            if (!sessions.length) return Response.json({ error: "not_authenticated" }, { status: 401 });
+            if (session === "dell" || session === 200 || session === 202) {
+              return Response.json(
+                { actor: { slug: session === "dell" ? "dell" : "joe" }, csrf_token: csrf },
+                { status: session === "dell" ? 200 : session },
+              );
+            }
+            return Response.json({ error: "session_unavailable" }, { status: session });
           }
           if (url.pathname === "/auth/sessions" && request.method === "GET") return Response.json({ sessions });
           if (
@@ -188,6 +195,10 @@ test("Engine Settings shows Sign-ins alongside the opening-page preference", asy
             request.headers.get("x-carr-csrf") === csrf
           ) {
             if (url.pathname === "/auth/sessions/revoke-others") {
+              if (denial) {
+                session = denial.session;
+                return Response.json({ error: "forbidden" }, { status: denial.status });
+              }
               sessions = [current];
               return new Response(null, { status: 204 });
             }
@@ -206,10 +217,12 @@ test("Engine Settings shows Sign-ins alongside the opening-page preference", asy
   t.after(() => browser.close());
 
   for (const width of [390, 1440]) {
-    for (const theme of ["light", "dark"]) {
+    for (const theme of ["light", "dark"] as const) {
       await t.test(`${width}px ${theme}`, async (t) => {
         sessions = [other, current];
-        const page = await browser.newPage({ viewport: { width, height: 900 } });
+        session = 200;
+        denial = { status: 403, session: 200 };
+        const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme: theme });
         t.after(() => page.context().close());
         await page.addInitScript(
           (theme) => localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme })),
@@ -243,6 +256,21 @@ test("Engine Settings shows Sign-ins alongside the opening-page preference", asy
             true,
           );
         }
+        await confirm.press("Enter");
+        const refusal = signIns.getByText("Couldn't sign out.", { exact: true });
+        const ended = page.getByRole("heading", { name: "Session ended", exact: true });
+        await refusal.or(ended).first().waitFor();
+        assert.equal(await refusal.isVisible(), true, "a verified partner stays in Settings after a refused write");
+        assert.equal(await openingPage.isVisible(), true);
+        assert.equal(await signIns.getByRole("listitem").filter({ hasText: other.label }).isVisible(), true);
+        const refresh = signIns.getByRole("button", { name: "Refresh" });
+        assert.equal(await refresh.evaluate((button) => button === document.activeElement), true);
+        await page.keyboard.press("Enter");
+        await revokeOthers.and(page.locator(":enabled")).waitFor();
+        assert.equal(await signIns.evaluate((region) => region.contains(document.activeElement)), true);
+
+        denial = undefined;
+        await revokeOthers.click();
         await confirm.click();
         await revokeOthers.waitFor({ state: "hidden" });
         assert.equal(await signIns.getByRole("listitem").count(), 1);
@@ -250,6 +278,35 @@ test("Engine Settings shows Sign-ins alongside the opening-page preference", asy
         await currentRow.getByRole("button", { name: "Sign out", exact: true }).click();
         await page.waitForURL(`${server.origin}/public-shell/session-ended.html`);
         assert.equal(sessions.length, 0);
+
+        for (const [status, verified] of [
+          [401, 200],
+          [403, 401],
+          [403, "dell"],
+          [403, 503],
+          [403, 202],
+        ] as const) {
+          await t.test(`retires after revoke ${status} and session ${verified}`, async (t) => {
+            sessions = [other, current];
+            session = 200;
+            denial = { status, session: verified };
+            const page = await browser.newPage({
+              viewport: { width, height: 900 },
+              colorScheme: theme,
+            });
+            t.after(() => page.context().close());
+            await page.goto(`${server.origin}/settings?mode=live`);
+            await page.getByRole("button", { name: "Sign out everywhere else" }).click();
+            await page.getByRole("dialog").getByRole("button", { name: "Sign out", exact: true }).press("Enter");
+            const refusal = page.getByText("Couldn't sign out.", { exact: true });
+            const ended = page.getByRole("heading", { name: "Session ended", exact: true });
+            await ended.or(refusal).first().waitFor();
+            assert.equal(await refusal.count(), 0, "a failed session check retires Settings");
+            await page.waitForURL((url) => url.pathname === "/public-shell/session-ended.html");
+            await ended.waitFor();
+            assert.equal(await page.getByRole("region", { name: "Sign-ins", exact: true }).count(), 0);
+          });
+        }
       });
     }
   }

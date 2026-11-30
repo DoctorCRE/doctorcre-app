@@ -48,7 +48,10 @@ export function mountSignIns(host: HTMLElement, options: SignInHost) {
   });
   const status = document.createElement("p");
   status.setAttribute("role", "status");
-  const refresh = makeButton("Refresh", () => void read());
+  const refresh = makeButton("Refresh", () => {
+    heading.focus();
+    void read();
+  });
   refresh.hidden = true;
   others.hidden = true;
   host.replaceChildren(heading, list, others, status, refresh);
@@ -120,6 +123,7 @@ export function mountSignIns(host: HTMLElement, options: SignInHost) {
     if (busy || abort.signal.aborted) return;
     const endpoint =
       target.kind === "one" ? `${path}/${encodeURIComponent(target.id)}/revoke` : `${path}/revoke-others`;
+    heading.focus();
     setBusy(true);
     status.textContent = "";
     refresh.hidden = true;
@@ -130,14 +134,16 @@ export function mountSignIns(host: HTMLElement, options: SignInHost) {
       sessions = sessions.filter((row) => (target.kind === "one" ? row.id !== target.id : row.current));
       renderRows();
       status.textContent = "Signed out.";
-      heading.focus();
     } catch {
       if (!abort.signal.aborted) {
         status.textContent = "Couldn't sign out.";
         refresh.hidden = false;
       }
     } finally {
-      if (!abort.signal.aborted) setBusy(false);
+      if (!abort.signal.aborted) {
+        setBusy(false);
+        if (!refresh.hidden) refresh.focus();
+      }
     }
   }
 

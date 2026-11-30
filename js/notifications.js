@@ -790,7 +790,7 @@ async function boot() {
     void import("./ui-sign-ins.generated.js").then(({ mountSignIns }) => {
       if (session.revoked) return;
       const view = mountSignIns(signIns, {
-        request: sessionFetch,
+        request: (path, init) => session.fetch(path, init, { recheckForbidden: init?.method === "POST" }),
         signOutCurrent(event) {
           const button = $("accountSignOut");
           const avatar = $("selfAvatar");
