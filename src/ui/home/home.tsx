@@ -23,6 +23,7 @@ import {
   readCoveredDashboard,
   readDashboard,
   readPartnerAskCard,
+  saveHomeStepItem,
   savePartnerAsk,
   type TakeRequest,
   takeCoveredStep,
@@ -77,6 +78,7 @@ import {
   lateDays,
   PlaceholderTile,
   repeatsTitle,
+  StepChecklist,
   tileOf,
   useStacked,
   useTileRows,
@@ -636,6 +638,24 @@ function Inbox({
     if (item.covers) saveCovers(item, { change: "complete" });
     else act(action, [item]);
   }
+  async function changeStepItem(item: InboxItem, id: string, completed: boolean) {
+    if (!actor || !item.action_id || inFlight.current.size || pending || !navigator.onLine) return;
+    await beginSave("card");
+    showNotice("");
+    try {
+      const result = await saveHomeStepItem(actor, item.action_id, id, item.action_version, completed);
+      let message = result.message;
+      if (result.refresh) {
+        const fresh = await query.refetch();
+        if (fresh.isError) message = "Could not refresh this step. Reload Home to see the latest progress.";
+      }
+      if (mounted.current) showNotice(message, Boolean(message));
+    } catch {
+      if (mounted.current) showNotice("Could not confirm this item changed. Try again.", true);
+    } finally {
+      endSave("card");
+    }
+  }
   const [snooze, setSnooze] = useState<SnoozePreview | null>(null);
   const [online, setOnline] = useState(navigator.onLine);
   const root = useRef<HTMLElement>(null);
@@ -1052,7 +1072,10 @@ function Inbox({
     openCard(item, opener);
   }, [home, openCard, openingLocked, placed.current, route.key]);
   function row(item: InboxItem) {
-    if (home && reviewing && cardKey(reviewing) === cardKey(item)) item = reviewing;
+    if (home && reviewing && cardKey(reviewing) === cardKey(item))
+      item = reviewing.checklist
+        ? (items.find((current) => cardKey(current) === cardKey(reviewing)) ?? reviewing)
+        : reviewing;
     const covered = item.covers && coveredNames(item.covers);
     const primary =
       item.disposition === "settled" ? "Show in inbox" : item.disposition === "snoozed" ? "Wake" : "Hide from inbox";
@@ -1084,6 +1107,13 @@ function Inbox({
     const namedAction = presentation?.primaryAction;
     const feedbackReview = namedAction === "Review feedback";
     const open = reviewing?.item_id === item.item_id;
+    const checklist = item.checklist && (
+      <StepChecklist
+        checklist={item.checklist}
+        disabled={busy || !!pending || !online || item.source_state !== "needs_attention" || !actor}
+        change={(id, completed) => void changeStepItem(item, id, completed)}
+      />
+    );
     const reviewClient =
       reviewing &&
       (hasEngineReview(reviewing) || (reviewing.review_reference && reviewing.source_state === "needs_attention"))
@@ -1346,6 +1376,7 @@ function Inbox({
               </p>
               {item.knowledgeReviewUrl && due && <p className="inbox-context">Due {due}</p>}
               {deepLinked}
+              {!open && checklist}
             </div>
             {edge && <span className={daysLate ? "home-edge home-late" : "home-edge"}>{edge}</span>}
             {!open && (
@@ -1511,7 +1542,7 @@ function Inbox({
         {open && (
           <ReviewCard
             key={cardKey(reviewing)}
-            item={reviewing}
+            item={reviewing.checklist ? item : reviewing}
             docLinkRequest={docLinkRequest}
             readOnly={waitingCard || finishedElsewhere}
             {...(redesigned &&
@@ -1573,6 +1604,7 @@ function Inbox({
                   : presentation && (feedbackReview || isDoneStep(item)) && <p>{presentation.why}</p>}
                 {home && item.covers && <p>{coveredSummary(item.covers)}</p>}
                 {item.repeatMark && <p>{item.repeatMark}</p>}
+                {!finishedElsewhere && checklist}
                 {!finishedElsewhere && item.automaticResolution && (
                   <div className="inbox-actions">
                     <button
