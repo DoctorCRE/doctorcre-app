@@ -242,6 +242,22 @@
 @media (prefers-reduced-motion: reduce) { .doc-chat__send { transition: none; } }
 .doc-chat__send:disabled { color: var(--fg-quiet); background: var(--surface-3); cursor: default; }
 .doc-chat__send .app-shell-icon { stroke-width: 2.2; }
+.doc-chat__send[aria-label="Stop"] .app-shell-icon { fill: currentColor; }
+.doc-chat__waiting-edit { display: grid; gap: var(--space-2); }
+.doc-chat__waiting-edit label { display: grid; gap: var(--space-1); }
+.doc-chat__waiting-edit textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--surface-1);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+.doc-chat__waiting-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.doc-chat__waiting-actions .btn { min-height: var(--touch); }
 /* Under the typing box, one quiet line says whether Doc on the partner's Mac can answer now. */
 .doc-chat__mac {
   display: flex;

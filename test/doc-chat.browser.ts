@@ -832,7 +832,7 @@ test("A reopened Doc question keeps its place and lets the partner draft a follo
   const composer = page.getByLabel("Question for Doc");
   const send = page.getByRole("button", { name: "Send", exact: true });
   await composer.fill("Any follow-ups?");
-  await expect(send).toBeDisabled();
+  await expect(send).toBeEnabled();
 
   for (const waiting_reason of waitingLines.slice(1)) {
     waitingReason =
@@ -3803,9 +3803,253 @@ for (const width of [390, 1280, 1440]) {
       ]);
       if (!finishes) {
         await page.getByRole("link", { name: "Open previous version" }).click();
-        await expect(page.getByText("Question stopped.")).toBeVisible();
+        await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
         await expect(page.getByText(waitingQuestion.question, { exact: true })).toHaveCount(0);
       }
     });
   }
 }
+
+const liveTurn = { ...queuedTurn, idempotency_key: queuedTurn.id };
+const liveAnswer = {
+  ...liveTurn,
+  state: "answered",
+  answer: {
+    ...answeredTurn.answer,
+    sources: [{ ref: { kind: "deal", id }, label: "Example Dental", href: `/deals?deal=${id}` }],
+  },
+};
+const partialText = "[Example](/deals) <strong>Still checking</strong>\n\n| A | B |\n| --- | --- |\n| 1 | 2 |";
+type LiveTurn = Omit<typeof liveAnswer, "answer"> & {
+  answer: typeof liveAnswer.answer | null;
+  progress: { text: string; step: string | null } | null;
+};
+
+async function liveDocFixture(t: TestContext, { width = 390, theme = "light", state = "working" } = {}) {
+  let current: LiveTurn = { ...liveTurn, state, progress: null };
+  let waiting: LiveTurn | undefined;
+  const history: LiveTurn[] = [];
+  let editRaces = false;
+  let stopRaces = false;
+  let cancellationRequested = false;
+
+  function settle(state: "answered" | "failed" | "cancelled") {
+    current = { ...current, state, answer: state === "answered" ? liveAnswer.answer : null, progress: null };
+    if (!waiting) return;
+    history.push(current);
+    current = { ...waiting, state: "queued" };
+    waiting = undefined;
+  }
+
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/engine/doc/conversations") {
+        return Response.json({ conversations: [conversation], next_before: null });
+      }
+      if (path === detailPath) {
+        return Response.json({ conversation, turns: [...history, current, ...(waiting ? [waiting] : [])] });
+      }
+      if (path === "/api/engine/doc/turns") {
+        const body = await request.json();
+        assert.equal(body.conversation_id, id);
+        if (waiting) return Response.json({ error: "turn_waiting" }, { status: 409 });
+        waiting = {
+          ...liveTurn,
+          ...waitingQuestion,
+          idempotency_key: body.idempotency_key,
+          position: current.position + 1,
+          question: body.question,
+          progress: null,
+        };
+        return Response.json({ conversation_id: id, turn: waiting }, { status: 202 });
+      }
+      if (path === `/api/engine/doc/turns/${waitingTurnId}/question`) {
+        const body = await request.json();
+        assert.deepEqual(body, { question: body.question });
+        if (editRaces) settle("answered");
+        if (!waiting) return Response.json({ error: "turn_started" }, { status: 409 });
+        waiting = { ...waiting, question: body.question };
+        return Response.json({ turn: waiting });
+      }
+      if (path === `/api/engine/doc/turns/${waitingTurnId}/cancel` && waiting) {
+        assert.deepEqual(await request.json(), {});
+        const removed = { ...waiting, state: "cancelled" };
+        waiting = undefined;
+        return Response.json({ turn: removed });
+      }
+      if (path === `/api/engine/doc/turns/${liveTurn.id}/cancel`) {
+        assert.deepEqual(await request.json(), {});
+        cancellationRequested = true;
+        if (stopRaces) {
+          settle("answered");
+          return Response.json({ error: "turn_finished" }, { status: 409 });
+        }
+        if (current.state === "queued") settle("cancelled");
+        return Response.json({ turn: current });
+      }
+      return Response.json({}, { status: 404 });
+    },
+    undefined,
+    { viewport: { width, height: 844 } },
+  );
+  await page.addInitScript((theme) => {
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+  }, theme);
+  await pausedClock(page, new Date(created_at));
+  const url = `${origin}/doc-chats?mode=live&chat=${id}`;
+  await page.goto(url);
+  return {
+    page,
+    url,
+    settle,
+    setProgress(text: string) {
+      current = { ...current, progress: { text, step: "Looking up Example Dental" } };
+    },
+    raceEdit() {
+      editRaces = true;
+    },
+    raceStop() {
+      stopRaces = true;
+    },
+    get cancellationRequested() {
+      return cancellationRequested;
+    },
+  };
+}
+
+for (const width of [390, 1280, 1440]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc live progress stays plain text at ${width}px in ${theme}`, async (t) => {
+      const fixture = await liveDocFixture(t, { width, theme });
+      const { page } = fixture;
+      const turn = page.locator(".doc-chat__turns > li");
+      const working = turn.getByText(/^Doc is working · /);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(working).toBeVisible({ timeout: 2500 });
+      fixture.setProgress("");
+      await page.clock.runFor(5000);
+      await expect(turn.getByText(/^Looking up Example Dental · /)).toBeVisible({ timeout: 2500 });
+
+      fixture.setProgress(partialText);
+      await page.clock.runFor(5000);
+      await expect(turn.getByText(partialText, { exact: true })).toBeVisible({ timeout: 2500 });
+      await expect(turn.getByRole("link")).toHaveCount(0);
+      await expect(turn.getByRole("list", { name: "Sources" })).toHaveCount(0);
+      await expect(turn.getByRole("button", { name: /Confirm/ })).toHaveCount(0);
+      await expect(turn.locator("strong, figure, table")).toHaveCount(0);
+      await expect(working).toHaveCount(0);
+
+      fixture.settle("answered");
+      await page.clock.runFor(5000);
+      await expect(turn.getByText(liveAnswer.answer.text)).toBeVisible();
+      await expect(turn.getByRole("link", { name: "Example Dental" })).toBeVisible();
+      await expect(turn.getByText(partialText, { exact: true })).toHaveCount(0);
+    });
+  }
+}
+
+for (const state of ["queued", "working", "finished first"]) {
+  test(`Doc Stop settles a question ${state}`, async (t) => {
+    const fixture = await liveDocFixture(t, { state: state === "queued" ? "queued" : "working" });
+    const { page } = fixture;
+    const stop = page.getByRole("button", { name: "Stop", exact: true });
+    await expect(stop).toBeVisible({ timeout: 2500 });
+    const size = await stop.boundingBox();
+    assert.ok(size && size.width === size.height && size.width >= 44);
+    if (state === "finished first") fixture.raceStop();
+    await stop.click();
+    if (state === "working") {
+      await expect.poll(() => fixture.cancellationRequested).toBe(true);
+      await expect(stop).toBeEnabled();
+      fixture.settle("cancelled");
+      await page.clock.runFor(5000);
+    }
+    const result = page.getByText(state === "finished first" ? liveAnswer.answer.text : "Stopped", { exact: true });
+    await expect(result).toBeVisible({ timeout: 2500 });
+    await expect(stop).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Question for Doc" }).fill("Check the lease.");
+    await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+    await page.reload();
+    await expect(result).toBeVisible();
+  });
+}
+
+for (const settlement of ["answered", "failed", "cancelled"] as const) {
+  test(`One waiting Doc question can be edited, removed and promoted after ${settlement}`, async (t) => {
+    const fixture = await liveDocFixture(t);
+    const { page } = fixture;
+    const box = page.getByRole("textbox", { name: "Question for Doc" });
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    const waitingLine = page.getByText("Sends when Doc finishes", { exact: true });
+    const edit = page.getByRole("button", { name: "Edit", exact: true });
+
+    await box.fill("Check the east suite.");
+    await expect(send).toBeEnabled({ timeout: 2500 });
+    await send.click();
+    await expect(waitingLine).toBeVisible();
+    await box.fill("Check the west suite.");
+    await expect(send).toBeDisabled();
+    await edit.click();
+    const waitingBox = page.getByRole("textbox", { name: "Waiting question" });
+    await expect(waitingBox).toBeFocused();
+    await waitingBox.fill("Check the north suite.");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Check the north suite.", { exact: true })).toBeVisible();
+    await expect(edit).toBeFocused();
+    await expect(box).toHaveValue("Check the west suite.");
+    await page.getByRole("button", { name: "Remove", exact: true }).click();
+    await expect(page.getByText("Check the north suite.", { exact: true })).toHaveCount(0);
+    await expect(send).toBeEnabled();
+
+    await send.click();
+    await expect(waitingLine).toBeVisible();
+    if (settlement === "answered") {
+      await edit.click();
+      await page.getByRole("textbox", { name: "Waiting question" }).fill("This edit is too late.");
+      fixture.raceEdit();
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+    } else {
+      fixture.settle(settlement);
+      await page.clock.runFor(5000);
+    }
+    await expect(waitingLine).toHaveCount(0, { timeout: 2500 });
+    await expect(edit).toHaveCount(0);
+    await expect(page.getByText("Check the west suite.", { exact: true })).toBeVisible();
+    await expect(page.getByText("This edit is too late.", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
+  });
+}
+
+test("A Doc poll unlocks Send when a second tab removes the waiting question", async (t) => {
+  const { page, url } = await liveDocFixture(t);
+  const box = page.getByRole("textbox", { name: "Question for Doc" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const waitingLine = page.getByText("Sends when Doc finishes", { exact: true });
+  const otherTab = await page.context().newPage();
+  await pausedClock(otherTab, new Date(created_at));
+  await otherTab.goto(url);
+  const otherBox = otherTab.getByRole("textbox", { name: "Question for Doc" });
+  await otherBox.fill("Check the roof from the second tab.");
+  await box.fill("Check the balcony.");
+  await expect(send).toBeEnabled({ timeout: 2500 });
+  await send.click();
+  await expect(waitingLine).toBeVisible();
+
+  const otherSend = otherTab.getByRole("button", { name: "Send", exact: true });
+  await otherSend.click();
+  await expect(otherTab.getByText("Sends when Doc finishes", { exact: true })).toBeVisible();
+  await expect(otherSend).toBeDisabled();
+  await expect(otherBox).toHaveValue("Check the roof from the second tab.");
+  await otherTab.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(otherTab.getByText("Check the balcony.", { exact: true })).toHaveCount(0);
+
+  await box.fill("Check the roof.");
+  await expect(send).toBeDisabled();
+  await page.clock.runFor(5000);
+  await expect(waitingLine).toHaveCount(0, { timeout: 2500 });
+  await expect(send).toBeEnabled();
+  await expect(box).toHaveValue("Check the roof.");
+  await expect(page).toHaveURL(url);
+});

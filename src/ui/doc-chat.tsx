@@ -214,6 +214,7 @@ const chatTurn = z
     answered_by: z.string().nullable().optional(),
     confirmation: confirmation.nullable(),
     approval: approvalScope.nullish(),
+    progress: z.object({ text: z.string(), step: z.string().nullable() }).nullish(),
     failure_reason: z.string().nullish(),
     waiting_reason: z.string().nullable(),
     waiting_reason_code: z.string().nullish(),
@@ -234,7 +235,8 @@ const conversationList = z.object({ conversations: z.array(conversation), next_b
 const forkOrigin = z.object({ conversation_id: z.guid(), turn_id: z.guid(), revised_turn_id: z.guid() });
 const conversationDetail = z.object({ conversation, turns: z.array(chatTurn), forked_from: forkOrigin.nullish() });
 const savedModelChoice = z.object({ choice: docChoices });
-const sendResponse = z.object({ conversation_id: z.guid(), turn: chatTurn });
+const turnResponse = z.object({ turn: chatTurn });
+const sendResponse = turnResponse.extend({ conversation_id: z.guid() });
 const editReview = z.object({
   error: z.enum(["turn_in_progress", "version_conflict"]),
   review_token: z.string().regex(/^[a-f0-9]{64}$/),
@@ -328,6 +330,9 @@ const statusText = {
   signIn: "Sign in again to open your chats.",
   loadFailed: "Chats couldn’t be loaded.",
   sendFailed: "The question couldn’t be sent. Try again.",
+  stopFailed: "The question couldn’t be stopped. Try again.",
+  editFailed: "The waiting question couldn’t be updated. Try again.",
+  removeFailed: "The waiting question couldn’t be removed. Try again.",
   unavailable: "Conversation unavailable",
   older: "This older conversation wasn't kept",
 };
@@ -418,6 +423,7 @@ const icons = {
   at: "M16 8v5a2.5 2.5 0 0 0 5 0v-1a9 9 0 1 0-3.4 7M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
   remove: "M6 6l12 12M18 6 6 18",
   send: "M12 19V5M5 12l7-7 7 7",
+  stop: "M7 7h10v10H7z",
   check: "M5 12l5 5L20 7",
 };
 const sourceIcon = {
@@ -654,8 +660,98 @@ function Sources({ sources, matches }: { sources: AnswerSource[]; matches: boole
   );
 }
 
+function WaitingQuestion({
+  turn,
+  busy,
+  onEdit,
+  onRemove,
+}: {
+  turn: Turn;
+  busy: boolean;
+  onEdit: (question: string) => Promise<boolean | undefined>;
+  onRemove: () => void;
+}) {
+  const [question, setQuestion] = useState<string | null>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const restoreFocus = useRef(false);
+  const editing = question !== null;
+
+  useLayoutEffect(() => {
+    if (editing) editor.current?.focus();
+    else if (restoreFocus.current) editButton.current?.focus();
+  }, [editing]);
+
+  return (
+    <>
+      {question === null ? (
+        <p className="doc-chat__question">{turn.question}</p>
+      ) : (
+        <form
+          className="doc-chat__waiting-edit"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (!busy && validQuestion(question) && (await onEdit(question))) setQuestion(null);
+          }}
+        >
+          <label>
+            Waiting question
+            <textarea
+              ref={editor}
+              rows={3}
+              value={question}
+              readOnly={busy}
+              onChange={(event) => setQuestion(event.target.value)}
+            />
+          </label>
+          <div className="doc-chat__waiting-actions">
+            <button type="button" className="btn" disabled={busy} onClick={() => setQuestion(null)}>
+              Cancel
+            </button>
+            <button type="submit" className="btn" disabled={busy || !validQuestion(question)}>
+              Save
+            </button>
+          </div>
+        </form>
+      )}
+      <div className="doc-chat__waiting-actions">
+        <p className="doc-chat__status">Sends when Doc finishes</p>
+        {!editing && (
+          <>
+            <button
+              type="button"
+              className="btn"
+              ref={editButton}
+              disabled={busy}
+              onClick={() => {
+                restoreFocus.current = true;
+                setQuestion(turn.question);
+              }}
+            >
+              Edit
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={onRemove}>
+              Remove
+            </button>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+function isActiveTurn(turn: Turn) {
+  return turn.state === "queued" || turn.state === "working";
+}
+
 function isPendingTurn(turn: Turn) {
-  return turn.state === "queued" || turn.state === "working" || turn.state === "waiting";
+  return isActiveTurn(turn) || turn.state === "waiting";
+}
+
+function currentTurn(turns: Turn[]) {
+  const latest = turns.at(-1);
+  const current = latest?.state === "waiting" ? turns.at(-2) : latest;
+  return current && isActiveTurn(current) ? current : undefined;
 }
 
 function TurnStatus({
@@ -669,8 +765,7 @@ function TurnStatus({
   onResend?: (() => void) | undefined;
   busy: boolean;
 }) {
-  if (turn.state === "cancelled") return <p className="doc-chat__status">Question stopped.</p>;
-  if (turn.state === "waiting") return <p className="doc-chat__status">Waiting to start.</p>;
+  if (turn.state === "cancelled") return <p className="doc-chat__status">Stopped</p>;
   if (turn.state === "failed")
     return (
       <p className="doc-chat__status" data-tone="failed">
@@ -682,11 +777,18 @@ function TurnStatus({
         )}
       </p>
     );
+  const progress = turn.state === "working" ? turn.progress : null;
+  if (progress?.text)
+    return (
+      <p className="doc-chat__reply" aria-live="off">
+        {progress.text}
+      </p>
+    );
   if (turn.waiting_reason) return <p className="doc-chat__status">{turn.waiting_reason}</p>;
   return (
     <p className="doc-chat__status" data-tone="working" aria-live="off">
       <Icon path={icons.spinner} />
-      Doc is working · {elapsed(turn.created_at, now)}
+      {progress?.step || "Doc is working"} · {elapsed(turn.created_at, now)}
     </p>
   );
 }
@@ -912,8 +1014,8 @@ function readProposalDraft(storage: TextDraft, suggestion: Proposal): ProposalDr
 }
 
 const saveResponse = z.object({ result: confirmation });
-const saveRefusal = z.object({
-  error: z.string(),
+const docRefusal = z.object({ error: z.string() });
+const saveRefusal = docRefusal.extend({
   href: z.string().optional(),
   fields: z.array(z.string()).optional(),
   hint: z.string().optional(),
@@ -921,9 +1023,14 @@ const saveRefusal = z.object({
 });
 const saveUncertain = "Doc couldn’t tell if this saved. Try again.";
 
+function conflictCode(error: unknown) {
+  if (error instanceof DocRequestFailed && error.status === 409) {
+    return docRefusal.safeParse(error.payload).data?.error;
+  }
+}
+
 function draftConflict(error: unknown) {
-  if (!(error instanceof DocRequestFailed) || error.status !== 409) return;
-  const code = saveRefusal.safeParse(error.payload).data?.error;
+  const code = conflictCode(error);
   if (code === "version_conflict") return "changed";
   if (code === "draft_changed") return "gone";
 }
@@ -1686,11 +1793,13 @@ function DocChat() {
   const draftStatus = latest?.state === "failed" ? review?.current : undefined;
   const reviewReason = draftStatus === "changed" || draftStatus === "gone" ? draftStatus : draftSendConflict;
   const notice = status ? statusText[status] : reviewReason && draftChangeText[reviewReason];
-  const waiting = latest && isPendingTurn(latest);
-  const waitingTurnId = waiting ? latest?.id : undefined;
-  const now = useNow(!!waiting && !latest?.waiting_reason);
+  const activeTurn = currentTurn(turns);
+  const waiting = latest?.state === "waiting";
+  const pendingTurnId = waiting ? latest.id : activeTurn?.id;
+  const stopTurn = question === "" ? activeTurn : undefined;
+  const now = useNow(!!activeTurn && !activeTurn.waiting_reason && !activeTurn.progress?.text);
   const revised = latest && forkedFrom?.revised_turn_id === latest.id ? forkedFrom : null;
-  const getWaitingReason = useEffectEvent(() => latest?.waiting_reason);
+  const getWaitingReason = useEffectEvent(() => activeTurn?.waiting_reason);
   const [macStatus, setMacStatus] = useState<DocLink | null>();
   const modelPicker = macStatus?.picker;
   const firstChoice = modelPicker?.choice.first;
@@ -1735,19 +1844,20 @@ function DocChat() {
   }, []);
 
   const run = useCallback(
-    async (operation: "load" | "send", work: () => Promise<void>) => {
+    async (failure: keyof typeof statusText, work: () => Promise<void>) => {
       if (active.current || retired.current) return;
       active.current = true;
       setBusy(true);
       setStatus(null);
       try {
         await work();
+        return !retired.current;
       } catch (error) {
         if (retired.current) return;
         if (error instanceof ConversationUnavailable) {
           showUnavailable();
         } else {
-          setStatus(operation === "load" ? "loadFailed" : "sendFailed");
+          setStatus(failure);
         }
       } finally {
         active.current = false;
@@ -1759,7 +1869,7 @@ function DocChat() {
 
   const load = useCallback(
     async (chatId: string | null) => {
-      await run("load", async () => {
+      await run("loadFailed", async () => {
         const { conversations, next_before } = await docFetch("/conversations", conversationList);
         if (retired.current) return;
         setRecent(conversations);
@@ -1827,7 +1937,7 @@ function DocChat() {
   }, [load]);
 
   useEffect(() => {
-    if (!id || !waitingTurnId || retired.current) return;
+    if (!id || !pendingTurnId || busy || retired.current) return;
     let waitingReason = getWaitingReason();
     const stop = refreshWhileVisible(
       async (signal) => {
@@ -1836,12 +1946,10 @@ function DocChat() {
             signal,
             boundRead: true,
           });
-          if (signal.aborted || retired.current) return;
-          const turn = saved.find((row) => row.id === waitingTurnId);
-          if (!turn) return;
-          waitingReason = turn.waiting_reason;
-          setTurns((rows) => rows.map((row) => (row.id === turn.id ? turn : row)));
-          if (!isPendingTurn(turn)) return "stop";
+          if (signal.aborted || retired.current || active.current) return;
+          waitingReason = currentTurn(saved)?.waiting_reason;
+          setTurns(saved);
+          if (!saved.some(isPendingTurn)) return "stop";
         } catch (error) {
           if (!(error instanceof ConversationUnavailable) || signal.aborted || retired.current) return;
           showUnavailable();
@@ -1866,7 +1974,7 @@ function DocChat() {
       window.removeEventListener("doctorcre-session-invalidated", stop);
       stop();
     };
-  }, [id, waitingTurnId, showUnavailable]);
+  }, [id, pendingTurnId, busy, showUnavailable]);
 
   useEffect(() => {
     if (!ready || !otherWorkingChats) return;
@@ -1944,7 +2052,7 @@ function DocChat() {
 
   function loadOlder() {
     if (!nextBefore) return;
-    void run("load", async () => {
+    void run("loadFailed", async () => {
       try {
         const page = await docFetch(`/conversations?before=${encodeURIComponent(nextBefore)}`, conversationList);
         if (retired.current) return;
@@ -1958,17 +2066,46 @@ function DocChat() {
     });
   }
 
+  async function refreshTurns(chatId: string) {
+    const { turns: saved } = await docFetch(conversationPath(chatId), conversationDetail, { boundRead: true });
+    if (!retired.current) setTurns(saved);
+  }
+
+  function changeTurn(turn: Turn, change: { kind: "stop" | "remove" } | { kind: "edit"; question: string }) {
+    if (!id) return Promise.resolve(undefined);
+    const failure = change.kind === "edit" ? "editFailed" : change.kind === "remove" ? "removeFailed" : "stopFailed";
+    return run(failure, async () => {
+      const path = `/turns/${encodeURIComponent(turn.id)}`;
+      try {
+        if (change.kind === "edit") {
+          await docFetch(`${path}/question`, turnResponse, { body: { question: change.question } });
+        } else {
+          await docFetch(`${path}/cancel`, turnResponse, { body: {} });
+        }
+      } catch (error) {
+        const expected = change.kind === "edit" ? "turn_started" : "turn_finished";
+        if (conflictCode(error) !== expected) throw error;
+      }
+      if (!retired.current) await refreshTurns(id);
+    });
+  }
+
   function send(ask: Ask) {
-    void run("send", async () => {
+    void run("sendFailed", async () => {
       setPendingAsk(ask);
       const path =
         revised && latest?.idempotency_key === ask.idempotency_key
           ? editPath(revised.conversation_id, revised.turn_id)
           : "/turns";
-      const result = await docFetch(path, sendResponse, { body: ask }).catch((error: unknown) => {
+      const result = await docFetch(path, sendResponse, { body: ask }).catch(async (error: unknown) => {
+        if (retired.current) return;
+        if (id && conflictCode(error) === "turn_waiting") {
+          setPendingAsk(null);
+          await refreshTurns(id);
+          return;
+        }
         const conflict = draftConflict(error);
         if (!conflict) throw error;
-        if (retired.current) return;
         if (latest?.state === "failed" && review) {
           setTurns((rows) =>
             rows.map((turn) =>
@@ -2085,7 +2222,7 @@ function DocChat() {
               const timestamp = chat.last_message_at ?? chat.created_at;
               const time = chatTime(timestamp, today);
               const mark = current
-                ? waiting
+                ? pendingTurnId
                   ? "working"
                   : latest.answer?.kind === "clarification" ||
                       turns.some((turn) => turn.answer?.proposal && !turn.confirmation)
@@ -2153,6 +2290,18 @@ function DocChat() {
             {newEmptyChat && <p className="doc-chat__empty">What do you need?</p>}
             <ol className="doc-chat__turns" aria-live="polite">
               {turns.map((turn) => {
+                if (turn.state === "waiting") {
+                  return (
+                    <li key={turn.id}>
+                      <WaitingQuestion
+                        turn={turn}
+                        busy={busy}
+                        onEdit={(question) => changeTurn(turn, { kind: "edit", question })}
+                        onRemove={() => void changeTurn(turn, { kind: "remove" })}
+                      />
+                    </li>
+                  );
+                }
                 const suggestion = turn.state === "answered" && turn.answer?.kind === "answer" && turn.answer.proposal;
                 const storage = ready && privateDraft.current?.("doc-proposal", turn.id);
                 const provider = docProvider.safeParse(turn.answered_by).data;
@@ -2228,7 +2377,7 @@ function DocChat() {
               })}
             </ol>
           </div>
-          <p role="status">{busy ? (pendingAsk ? "Sending question…" : "Loading chats…") : notice}</p>
+          <p role="status">{busy && pendingAsk ? "Sending question…" : busy && !ready ? "Loading chats…" : notice}</p>
           <div className="doc-chat__actions">
             {!pendingAsk && status === "loadFailed" && (
               <button
@@ -2345,9 +2494,22 @@ function DocChat() {
                   {questionLength.toLocaleString("en-US")} / {questionLimit.toLocaleString("en-US")}
                 </small>
               )}
-              <button className="doc-chat__send" type="submit" disabled={!canSend} aria-label="Send" title="Send">
-                <Icon path={icons.send} />
-              </button>
+              {stopTurn ? (
+                <button
+                  className="doc-chat__send"
+                  type="button"
+                  disabled={busy || !!pendingAsk}
+                  aria-label="Stop"
+                  title="Stop"
+                  onClick={() => void changeTurn(stopTurn, { kind: "stop" })}
+                >
+                  <Icon path={icons.stop} />
+                </button>
+              ) : (
+                <button className="doc-chat__send" type="submit" disabled={!canSend} aria-label="Send" title="Send">
+                  <Icon path={icons.send} />
+                </button>
+              )}
             </div>
           </form>
           {ready && id && edit && <EditQuestion chatId={id} turn={edit} onClose={() => setEdit(null)} />}
