@@ -248,6 +248,33 @@ for (const width of [390, 1440]) {
     await expect(page.locator("#deal")).toBeFocused();
   });
 
+  test(`${width}px reopens beside after jumping back from the expanded page to an unmanaged host`, async (t) => {
+    const page = await open(t, width, leads);
+    await click(page, "board");
+    await expect(page).toHaveURL(origin + board);
+    await fixture(page, "unmanageHost");
+    await click(page, "deal");
+    const beside = `${origin + board}&beside=deal%3Adeal-one&beside-source=next_step%3Astep-one`;
+    await expect(page).toHaveURL(beside);
+    await page.getByRole("button", { name: "Open as page" }).click();
+    await expect(page).toHaveURL(`${origin}/deals?deal=deal-one`);
+
+    await page.evaluate(() => history.go(-2));
+    await expect(page).toHaveURL(origin + board);
+    await expect(title(page)).toBeHidden();
+    await expect(reopen(page)).toBeHidden();
+
+    await page.goForward();
+    await expect(page).toHaveURL(beside);
+    await expect(title(page)).toHaveText("Example deal");
+    await expect(title(page)).toBeFocused();
+    await expect(reopen(page)).toBeHidden();
+    await close(page);
+    await expect(page).toHaveURL(origin + board);
+    await expect(page.locator("#deal")).toBeFocused();
+    await expect(reopen(page)).toBeVisible();
+  });
+
   test(`${width}px reopens only eligible closes and rereads each host under current access`, async (t) => {
     const page = await open(t, width);
     await click(page, "deal");

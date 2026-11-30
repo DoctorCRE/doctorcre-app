@@ -30,12 +30,11 @@ const positionSchema = z.object({
   loadedExtent: z.number().int().nonnegative(),
   scroll: z.record(z.string(), z.number()),
 });
-const originSchema = z.object({
-  path: localPath,
+const pointSchema = z.object({ path: localPath, index: z.number().int().nonnegative() });
+const originSchema = pointSchema.partial({ index: true }).extend({
   returnKey: z.string().nullable(),
   position: positionSchema,
 });
-const pointSchema = z.object({ path: localPath, index: z.number().int().nonnegative() });
 const entrySchema = pointSchema.extend({
   partner: z.string().nullable(),
   scope: z.string(),
@@ -430,10 +429,11 @@ export function mountRecordPanel(options: Options) {
       return;
     }
     const previous = entry.previous;
-    const restoreHost = !incoming && restore && previous?.path === path;
+    const hostIndex = restore?.index ?? (previous?.path === path ? previous.index : undefined);
+    const restoreHost = !incoming && restore && hostIndex !== undefined;
     // Keep the known host in this history scope so Forward can reopen the record.
     const next = restoreHost
-      ? { ...entry, ...previous, previous: null, origin: null, beside: null }
+      ? { ...entry, path, index: hostIndex, previous: null, origin: null, beside: null }
       : fresh(partner, incoming ? pathOf(fallback(path)) : path);
     if (restoreHost) rememberClose(path);
     store(next, "replaceState");
@@ -446,8 +446,10 @@ export function mountRecordPanel(options: Options) {
       if (selection.mode !== "host" && !replacing) return;
       const hostRoute = fallback(entry.path);
       if (!options.hostFor(hostRoute).besideKinds.includes(exact.parent.kind)) return;
-      const path = currentOrigin()?.path ?? pathOf(hostRoute);
-      const origin = { path, returnKey, position: options.capturePosition() };
+      const previousOrigin = currentOrigin();
+      const path = previousOrigin?.path ?? pathOf(hostRoute);
+      const index = replacing ? previousOrigin?.index : entry.index;
+      const origin = { path, index, returnKey, position: options.capturePosition() };
       write(besidePath(hostRoute, exact), replacing ? "replaceState" : "pushState", { origin, beside: null });
     });
   }
@@ -455,7 +457,7 @@ export function mountRecordPanel(options: Options) {
   function openAsPage(parent: Parent, returnKey: string | null) {
     return move(() => {
       if (selection.mode !== "host") return;
-      const origin = { path: entry.path, returnKey, position: options.capturePosition() };
+      const origin = { path: entry.path, index: entry.index, returnKey, position: options.capturePosition() };
       write(pagePath(parent), "pushState", { origin, beside: null });
     });
   }
