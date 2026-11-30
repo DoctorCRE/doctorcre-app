@@ -2,6 +2,8 @@
 
 Home at `/` shows **Reminders**, **In motion and waiting**, and **Today's meetings** in a responsive grid. Open a card by its title. Each tile previews five cards. **See all** expands the tile's remaining work. Empty tiles and finished work stay off Home.
 
+In **Settings → Open on**, choose Home, Deals, or Calendar for this browser on this device. Home is the default. A fresh visit to the bare app URL uses the saved choice. Links, reloads, and Back and Forward keep their destinations. Run `node --test test/settings-navigation.browser.ts` to check the setting and launch at 1440px and 390px.
+
 Run `node --test test/home-sections-browser.test.mjs` against synthetic data at 390px and 1440px in both themes. Check that a 90-character action title appears in full on the first card view, with no type label above it. Check that a scheduled refresh adds and removes cards while retaining the scroll position, active control, and unsaved review text. Set `HOME_GRID_SCREENSHOTS` to retain the four captures.
 
 Open a suggestion or reply-draft link at `/inbox/card/:item_id` without loading Home. Check that all the card's decisions are actionable and the email thread appears once. Reopen a dropped or replaced draft and check its saved disposition and reason. Open the same link as the other partner and require an unavailable message with no review text. The Home browser suite covers both widths and the existing `/?card=` link.
@@ -25,3 +27,5 @@ The shared walkthrough runs in `test/w1-shell-browser.test.mjs`. Open the accoun
 ## Review workflows
 
 At desktop width and 390px, open an old `/review-workflows` bookmark with a query and fragment. The guidance should link to Home, Deals and Calendar. Follow Home and check that the dashboard loads. The browser cases in `test/partner-sign-in.browser.ts` also exercise the old bookmark under synthetic CARR sign-in.
+
+Home’s Deals heading reads the open local count from `review.open_deals.count`. In `test/home-columns.browser.ts`, verify that an unplaced deal still contributes to Monday review progress but not to the published revision 2 open count. If the engine cannot supply the count, the heading says it is unavailable and review progress still shows.

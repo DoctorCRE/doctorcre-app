@@ -1,6 +1,10 @@
-import type { Browser, LaunchOptions, Page } from "playwright";
+import type { Browser, BrowserContextOptions, LaunchOptions, Page } from "playwright";
 export declare const chromium: {
-  launch(options?: LaunchOptions): Promise<Pick<Browser, "newContext" | "newPage" | "close">>;
+  launch(options?: LaunchOptions): Promise<
+    Pick<Browser, "newContext" | "newPage" | "close"> & {
+      newRoutedPage(options?: BrowserContextOptions): Promise<{ page: Page; close(): Promise<void> }>;
+    }
+  >;
 };
 export function componentDocument(
   page: Page,

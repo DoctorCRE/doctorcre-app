@@ -175,11 +175,18 @@ test('W5 Back restores cached query rows while its read is pending',async t=>{
  for(const r of held)await r.fulfill({json:directoryFixture(r.request().url())});
 });
 test('W5 failed continuous page is visible and polling retries without scroll',async t=>{
- const {page}=await open(t);let fail=true;
- await page.route('**/api/v1/business/vendors?**',r=>new URL(r.request().url()).searchParams.get('page')==='2'&&fail?r.fulfill({status:503,json:{error:'DEPENDENCY_UNAVAILABLE'}}):r.fallback());
- await page.goto(origin+'/vendors?all=true&mode=live', {waitUntil:'domcontentloaded'});await page.waitForSelector('.record-row');await page.evaluate(()=>{document.getElementById('appMainSlot').scrollTo(0,1e6);scrollTo(0,1e6);});await page.waitForTimeout(150);
+ const {page}=await open(t);let fail=true,failedPage;
+ await page.route('**/api/v1/business/vendors?**',r=>{
+  if(new URL(r.request().url()).searchParams.get('page')!=='2'||!fail)return r.fallback();
+  failedPage=r;
+ });
+ await page.goto(origin+'/vendors?all=true&mode=live', {waitUntil:'domcontentloaded'});await page.waitForSelector('.record-row');await page.evaluate(()=>{document.getElementById('appMainSlot').scrollTo(0,1e6);scrollTo(0,1e6);});await settles(()=>assert.ok(failedPage));
+ assert.match(await page.locator('#noticeRegion').innerText(),/Loading more/);
+ await failedPage.fulfill({status:503,json:{error:'DEPENDENCY_UNAVAILABLE'}});
+ await page.getByText('Could not load more',{exact:true}).waitFor();
+ await page.clock.pauseAt(await page.evaluate(()=>Date.now()+1000));
  assert.match(await page.locator('#noticeRegion').innerText(),/Could not load more/);assert.equal(await page.locator('.record-row').count(),25);
- fail=false;await page.clock.fastForward(31000);await page.waitForFunction(()=>document.querySelectorAll('.record-row').length>=50);
+ fail=false;await page.clock.runFor(60000);await page.waitForFunction(()=>document.querySelectorAll('.record-row').length>=50);
 });
 test('W5 missing original details never displays summary as original',async t=>{
  const {page}=await open(t);await page.route('**/api/v1/business/vendors/*',r=>{const p=directoryFixture(r.request().url());p.record.relationship.recent_entries[0].detail=null;return r.fulfill({json:p});});

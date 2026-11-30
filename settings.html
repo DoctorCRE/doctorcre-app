@@ -24,6 +24,20 @@
 
   <main id="main" class="shell settings">
     <h1 class="sr-only">Settings</h1>
+    <div class="settings-group">
+      <div class="setting-row">
+        <div class="setting-text">
+          <label class="setting-name" for="openingPage">Open on</label>
+          <span class="setting-hint" id="openingPageHint">Applies on this device</span>
+        </div>
+        <select id="openingPage" aria-describedby="openingPageHint" disabled>
+          <option value="/">Home</option>
+          <option value="/deals">Deals</option>
+          <option value="/calendar">Calendar</option>
+        </select>
+      </div>
+      <p class="caption pref-message" id="openingPageMessage" role="status"></p>
+    </div>
     <section class="settings-group" data-section="quiet_hours" id="quietHoursBlock" aria-labelledby="quietHoursTitle">
       <h2 id="quietHoursTitle">Notifications</h2>
       <div class="state-block" id="prefState" data-state="loading">

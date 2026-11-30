@@ -31,6 +31,8 @@ Existing coverage: `test/local-deals-browser.test.mjs`, `test/dealroom-acceptanc
 
 - With engine sign-in, open **Review calls** in the deal overview's Next steps to see recent calls, quoted evidence, and suggestion decisions. Accept or Dismiss a pending suggestion. The review shows why Accept is unavailable for a private note or an assignee with an open next step, and still offers Dismiss. The review is complete when no suggestions are pending. An unanswered decision keeps its original key when the partner returns to the deal. From the Deals board, open Call Mode after a recording files. The report reviews the activity on every deal named in the filing receipt and only shows the summary when that activity appears in the signed-in partner’s call list. The engine cases and the Carr control run in `test/partner-sign-in.browser.ts`.
 
+- A failed note save restores the draft on the originating deal. With two deals on the Board, submit a note on the first and delay the response, then open the second and type another note. When the first save is refused, the second draft stays unchanged and the first reappears when that deal is reopened. Edit the restored note in Overview, switch to Activity and save. Activity shows and saves the revised text. `test/deal-overview.browser.ts` covers 390px and 1440px.
+
 - On the new deal read, Next steps lists Open steps (a circle marks one done), then Suggested: each with where it came from, Accept, Edit for a step's wording and date, Dismiss, and the cleaned email under the first suggestion from that email. `test/deal-next-steps.browser.ts` covers it at 1440, 1280 and 500 in light and dark.
 - On the old read, Email follow-ups appears inside each deal room. Review the quoted evidence, choose Confirm, inspect the fresh replacement preview, then Confirm change. Dismiss requires a reason. Refresh deal reloads the pending list. `test/email-followups-browser.test.mjs` covers the scoped deal flow, unavailable reads and empty states at phone and desktop widths. The shared module tests cover pagination, stale preview refusal and uncertain-write recovery.
 
@@ -43,6 +45,9 @@ Existing coverage: `test/local-deals-browser.test.mjs`, `test/dealroom-acceptanc
 - With legacy deal reads, Documents lists canonical deal files through `listDealDocuments` and `deal-documents.v1`. Open a deal, then select Documents. Rows show stored metadata and canonical UUID/hash identity, with no download or sharing controls. `node --test test/deal-documents-browser.test.mjs` verifies 390px and 1440px in both themes, loading, empty and unavailable states, retry, session expiry, bounded pagination and a late response after leaving the deal. Synthetic captures are under `out/test-artifacts/deal-documents/`.
 
 - With engine Deals reads, select Documents to download a filed file or open its extracted text. The text viewer preserves blank pages. With engine Deals saves enabled, use **Upload to this deal** to file a document. `node --test test/partner-sign-in.browser.ts` drives upload, text and download under both sign-in modes.
+
+- In Overview, People keeps distinct party IDs visible even when names and roles match. Open each link and check its record ID.
+- In Lost deals, a missing loss reason displays **Not recorded before this system** under **Reason for loss**. A recorded reason stays visible.
 
 ## Gotchas
 
@@ -82,3 +87,5 @@ companion at start. If the recording's report is still `awaiting_context`
 when this page next looks at it — the page was closed at start, or the index
 failed — it is supplied again then, and the companion processes the
 transcript it already has.
+
+The unfiltered Local Deals headline uses `board.open_deals.count` when the engine supplies it. Owner and shortcut filters count their own visible board cards. The parked count is independent of whether its lane is open. `test/dealroom-acceptance-browser.test.mjs` covers the headline and filters at phone and desktop widths.

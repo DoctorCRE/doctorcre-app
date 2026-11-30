@@ -116,6 +116,7 @@ const state = {
   nextDealSaves: false,
   boardFromEngine: false,
   boardRead: false,
+  openDealCount: undefined,
   prospectCount: null,
   unplaced: 0,
 };
@@ -446,7 +447,8 @@ function renderBoardMessage(status = state.boardSync?.status()) {
     return;
   }
   if (!state.boardRead) { say('Updating…'); return; }
-  const headline = boardHeadline(groupByColumn(visibleBoardDeals()));
+  const unfiltered = !state.personalScope && state.filter === 'all' && state.scopeFilter === 'all';
+  const headline = boardHeadline(groupByColumn(visibleBoardDeals()), unfiltered ? state.openDealCount : undefined);
   // Deals without a next step leave prospects out: they are not deals yet.
   const count = state.scopeFilter === 'no-next-step' ? null : state.prospectCount;
   say(typeof count === 'number' ? `${headline} · ${count} prospect${count === 1 ? '' : 's'}` : headline);
@@ -819,6 +821,9 @@ function applyBoardSnapshot(board) {
   const boardFromEngine = board.board_from_engine === true;
   const boardSourceChanged = state.boardFromEngine !== boardFromEngine;
   state.boardFromEngine = boardFromEngine;
+  const count = board.open_deals?.count;
+  // Legacy boards do not return a metric; an unavailable metric must not be recomputed.
+  state.openDealCount = board.open_deals === undefined ? undefined : Number.isSafeInteger(count) && count >= 0 ? count : null;
   $('mondayReviewLink').hidden = board.engine_prospects !== true;
   syncProspects(board.engine_prospects === true);
   if (boardSourceChanged || saveSwitchChanged) renderReceipts();
@@ -1470,6 +1475,7 @@ function bindDraftActor(actor) {
   draftActor = actor;
   updateDrafts.clear();
   requirementDrafts.clear();
+  activityNoteDrafts = new Map();
   updateDraft = null;
   for (const key of Object.keys(commandState)) {
     if (key.startsWith('deal-update:')) dock.forget(key);
@@ -1663,25 +1669,35 @@ async function saveUpdate(id) {
   } finally { draft.sending = false; }
 }
 let activityNoteSending = false;
-// Overview's and Activity's note boxes share one draft and one save.
+function writeActivityNoteDraft(id, draft) {
+  if (draft === undefined) activityNoteDrafts.delete(id);
+  else activityNoteDrafts.set(id, draft);
+  if (state.panelDeal !== id) return;
+  const value = draft ?? '';
+  for (const field of [$('overviewNote'), $('activityNote')]) {
+    if (field && field.value !== value) field.value = value;
+  }
+}
 async function saveActivityNote(id, formId) {
-  const field = $(formId)?.elements.text;
-  const text = field?.value.trim();
-  const status = $(formId)?.querySelector('[role="status"]');
+  const drafts = activityNoteDrafts;
+  const draft = drafts.get(id) ?? '';
+  const text = draft.trim();
   if (!text || !state.selfActor || activityNoteSending) {
+    const status = $(formId)?.querySelector('[role="status"]');
     if (status && !text) status.textContent = 'Enter a note';
     return;
   }
   activityNoteSending = true;
-  activityNoteDraft = '';
-  field.value = '';
+  writeActivityNoteDraft(id, undefined);
   try {
     const result = await runFollowUp(`activity-note:${id}`, { verb: 'add-deal-note', args: { deal: id, text }, summary: 'Deal note' });
+    if (drafts !== activityNoteDrafts) return;
     if (result?.status !== 'ok') {
-      activityNoteDraft = text;
-      const again = $(formId)?.elements.text;
-      if (again) again.value = text;
-      if (status) status.textContent = result?.message || 'Note not confirmed';
+      if (!drafts.has(id)) writeActivityNoteDraft(id, draft);
+      if (state.panelDeal === id) {
+        const status = $(formId)?.querySelector('[role="status"]');
+        if (status) status.textContent = result?.message || 'Note not confirmed';
+      }
       return;
     }
     state.boardSync.requestRefresh('deal-update');
@@ -1726,7 +1742,8 @@ let workspaceTab = 'overview', pendingWorkspaceTab = null;
 let boardScroll = 0;
 let timelineType = '';
 let activityFilter = 'all';
-let activityNoteDraft = '';
+/** @type {Map<string, string>} */
+let activityNoteDrafts = new Map();
 history.scrollRestoration = 'manual';
 let workspaceHistory = history.state;
 function writeWorkspaceHistory(data, url, push = false) {
@@ -2253,7 +2270,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     <div class="deal-freshness"><time id="detailUpdated" title="Last updated"></time><button class="btn icon-btn" type="button" data-refresh-detail aria-label="Refresh deal" title="Refresh">↻</button></div><p id="detailReadStatus" role="status"></p>
     ${fromEngine ? `<p id="detailStepStatus" role="status"></p><div class="deal-parked-line" data-detail-read="parked">${parked ? `${parkingSummary}${controlsAvailable ? `<button type="button" class="btn" data-revive="${esc(d.id)}">Revive</button>` : ''}` : ''}</div>` : ''}
     <div data-detail-read="path">${dealPathHtml({ phases: COLUMNS, current: columnByValue(d.phase)?.slug ?? null, checklist: detail.checklist, showTodos: fromEngine, today, canMove: controlsAvailable && !parked, focusedItem: focusedChecklistItem(d.id) })}</div>${fromEngine ? `<div class="deal-overview-grid">${stepsHtml(`${snapshotHtml}${ownStep ? '' : dealUpdateFormHtml(false, today)}`)}
-      <div data-detail-read="latest">${renderLatestActivity(detail, { planTours, note: activityNoteDraft, canNote: Boolean(state.selfActor), ports: activityPorts })}</div>
+      <div data-detail-read="latest">${renderLatestActivity(detail, { planTours, note: activityNoteDrafts.get(d.id) ?? '', canNote: Boolean(state.selfActor), ports: activityPorts })}</div>
       <div class="deal-overview-side">
         <div data-detail-read="invoice">${dealInvoiceHtml(detail.invoice, dateCaption)}</div>
         <div data-detail-read="vendors">${dealPeopleHtml(d, detail.participants)}</div>
@@ -2282,7 +2299,7 @@ const activityPorts = {
 };
 function activityPanel(detail, planTours) {
   const view = renderDealActivity(detail, {
-    planTours, now: new Date(), fold: foldEmailBody, filter: activityFilter, note: activityNoteDraft,
+    planTours, now: new Date(), fold: foldEmailBody, filter: activityFilter, note: activityNoteDrafts.get(detail.deal.id) ?? '',
     canNote: Boolean(state.selfActor), link: text => linkRecordNames(text, detail.record_links),
     open: activityOpen, emailHtml: id => activityEmailHtml(detail, id), ports: activityPorts,
   });
@@ -2758,7 +2775,6 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   const linkedTab = scope.get('deal') === dealId ? requestedDealTab(scope) : 'overview';
   timelineType = '';
   activityFilter = 'all';
-  activityNoteDraft = '';
   activityOpen = null;
   activityFullEmails = false;
   ++panelReadSequence;
@@ -3519,7 +3535,8 @@ function wire() {
       Object.assign(draft, Object.fromEntries(new FormData($('requirementEmailForm'))));
       requirementDrafts.set(state.panelDeal, draft);
     }
-    if (['activityNote', 'overviewNote'].includes(e.target.id)) activityNoteDraft = e.target.value;
+    if (state.panelDeal && state.selfActor && ['activityNote', 'overviewNote'].includes(e.target.id))
+      writeActivityNoteDraft(state.panelDeal, e.target.value);
     if (e.target.closest('#detailUpdateForm') && updateDraft && ['text','step'].includes(e.target.name)) {
       updateDraft[e.target.name] = e.target.value;
       if (e.target.name === 'text') updateTextDraft(updateDraft.id).write(updateDraft.text);

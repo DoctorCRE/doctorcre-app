@@ -159,7 +159,8 @@ export function autoHtml(deal) {
   return day ? `<div class="auto-move"><span>${esc(move.label)}</span> <time datetime="${day}">${formatCalendarDate(day)}</time></div>` : '';
 }
 export function lossReasonLabel(reason) {
-  return reason === 'not recorded before this system' ? 'Not recorded before this system' : reason || 'Not recorded';
+  const recorded = reason?.trim();
+  return !recorded || recorded.toLowerCase() === 'not recorded before this system' ? 'Not recorded before this system' : recorded;
 }
 
 export function dealTypeFacts(deal, dealTypeLabel) {
@@ -194,7 +195,7 @@ export function renderEndedDealList(view, {
       ...(fromEngine ? dealTypeFacts(deal, dealTypeLabel) : [{ label: 'Type', value: deal.type || 'Not recorded' }]),
       { label: 'Close date', value: closeDate },
     ];
-    if (lost && deal.lost_reason) {
+    if (lost) {
       facts.push({ label: fromEngine ? 'Reason for loss' : 'Reason', value: lossReasonLabel(deal.lost_reason) });
     }
     facts.push({ label: 'Owner', value: ACTOR_LABEL[deal.owner] || deal.owner || 'Unassigned' });

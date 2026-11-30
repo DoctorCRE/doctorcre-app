@@ -86,17 +86,43 @@ function browserEngine(engine) {
           });
           return context;
       }
+      /**
+       * @param {import('playwright').BrowserContextOptions} [options]
+       * @param {Set<Promise<void>>} [pendingRoutes]
+       */
+      async function newPage(options = {}, pendingRoutes) {
+        const context = await newContext(options);
+        /** @type {import('playwright').Page} */
+        const page = await context.newPage();
+        if (throttle > 1 && engine === playwrightChromium) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: throttle });
+        if (jitter > 0 || pendingRoutes) {
+          const route = page.route.bind(page);
+          page.route = (url, handler, options) => route(url, (...args) => {
+            const handled = (async () => {
+              if (jitter > 0) await delay(Math.random() * jitter);
+              return handler(...args);
+            })();
+            if (!pendingRoutes) return handled;
+            pendingRoutes.add(handled);
+            return handled.finally(() => pendingRoutes.delete(handled));
+          }, options);
+        }
+        return page;
+      }
       return {
         newContext,
-        async newPage(options = {}) {
-          const context = await newContext(options);
-          const page = await context.newPage();
-          if (throttle > 1 && engine === playwrightChromium) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: throttle });
-          if (jitter > 0) {
-            const route = page.route.bind(page);
-            page.route = (url, handler, options) => route(url, async (...args) => { await delay(Math.random() * jitter); return handler(...args); }, options);
-          }
-          return page;
+        newPage: (options = {}) => newPage(options),
+        async newRoutedPage(options = {}) {
+          const pendingRoutes = new Set();
+          const page = await newPage(options, pendingRoutes);
+          return {
+            page,
+            async close() {
+              // Unrouting can resume a request while its handler is still running.
+              while (pendingRoutes.size) await Promise.allSettled(pendingRoutes);
+              await page.context().close();
+            },
+          };
         },
         close() {
           return closing ??= (async () => {

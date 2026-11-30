@@ -1,8 +1,15 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { codeRuleIssues } from "./client-lint-rules.mjs";
+
+function markerUnavailable(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    (error.code === "EACCES" || error.code === "EROFS" || error.code === "EPERM" || error.code === "ENOENT")
+  );
+}
 
 const rules =
   "Use unknown and narrow it. No any, suppression directives, non-null assertions, enum, namespace, or parameter properties. Validate external data. A needed cast gets an adjacent one-line why. Comments explain only a hidden why. Pin exact dependencies.";
@@ -20,15 +27,22 @@ const session = args.shift();
 if (!session || args.length === 0) throw Error("Usage: node scripts/agent-typescript-hook.ts SESSION FILE...");
 const files = args.filter((path) => /\.[cm]?tsx?$/.test(path));
 if (files.length) {
-  const digest = createHash("sha256").update(session).digest("hex");
-  const state = execFileSync("git", ["rev-parse", "--git-path", `typescript-hook-${digest}`], {
-    encoding: "utf8",
-  }).trim();
+  const cache = resolve("node_modules/.cache");
+  const state = resolve(cache, "typescript-hook-session");
+  let previous: string | undefined;
   try {
-    writeFileSync(state, "", { flag: "wx" });
-    process.stdout.write(`${rules}\n`);
+    previous = readFileSync(state, "utf8");
   } catch (error) {
-    if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
+    if (!markerUnavailable(error)) throw error;
+  }
+  if (previous !== session) {
+    try {
+      mkdirSync(cache, { recursive: true });
+      writeFileSync(state, session);
+    } catch (error) {
+      if (!markerUnavailable(error)) throw error;
+    }
+    process.stdout.write(`${rules}\n`);
   }
   for (const file of files) {
     for (const issue of codeRuleIssues(readFileSync(file, "utf8"))) {

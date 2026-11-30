@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { chromium } from './browser-harness.mjs';
 import { ownedFixtureServer as fixtureServer } from './fixture-probe.ts';
+
+const evidence = new URL('../out/test-artifacts/deal-room-agenda/', import.meta.url);
 
 test('agenda rendering preserves text, commands, focus, pending state and recoverable suggestions', async t => {
   const server = await fixtureServer(); t.after(() => server.close());
@@ -97,8 +100,8 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) {
     });
     assert.equal(await page.locator('#agendaReviewed').evaluate(node => node === document.activeElement), true);
     assert.match(await page.locator('#agendaCard').textContent(), /Confirm broker availability/);
-    await mkdir('/tmp/wr616-s4-j3-shots', { recursive: true });
-    await page.screenshot({ path: `/tmp/wr616-s4-j3-shots/agenda-${width}-${theme}.png`, fullPage: true });
+    await mkdir(evidence, { recursive: true });
+    await page.screenshot({ path: fileURLToPath(new URL(`agenda-${width}-${theme}.png`, evidence)), fullPage: true });
     await page.locator('#agendaReviewed').click();
     await page.waitForFunction(() => document.querySelector('#agendaReviewed').disabled);
     assert.equal(await page.locator('[data-confirm=yes]').isDisabled(), true);

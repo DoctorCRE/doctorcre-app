@@ -81,8 +81,8 @@ test("New vendor offers every category while the tiles are showing (Edit reads t
 test("a saved link to My work keeps showing the vendors recorded as yours", async (t) => {
   const view = "/vendors?scope=mine";
   const { page } = await openVendors(t, roster, { view });
-  await expectVendorScreen(page, screenFor(roster, { view }));
-  await page.locator("#scrollSentinel").scrollIntoViewIfNeeded();
+  // Page two can load automatically and hide the sentinel.
+  await page.locator("#recordList").getByRole("link").last().scrollIntoViewIfNeeded();
   await expectVendorScreen(page, screenFor(roster, { view, page: 2 }));
 });
 
