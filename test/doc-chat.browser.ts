@@ -3669,6 +3669,221 @@ for (const [width, height, hasTouch] of [
   });
 }
 
+const opinionId = "00000000-0000-4000-8000-000000000071";
+const firstModel = { provider: "claude", model: "example-first", effort: "medium" };
+const secondModel = { provider: "codex", model: "example-second", effort: "high" };
+const firstEvidence = {
+  ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000072" },
+  label: "First example deal",
+  href: "/deals/00000000-0000-4000-8000-000000000072",
+};
+const secondEvidence = {
+  ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000073" },
+  label: "Second example deal",
+  href: "/deals/00000000-0000-4000-8000-000000000073",
+};
+
+async function secondOpinionFixture(
+  t: TestContext,
+  {
+    width,
+    height,
+    theme,
+    fails,
+  }: {
+    width: number;
+    height: number;
+    theme: string;
+    fails: boolean;
+  },
+) {
+  let alternativeReady = fails;
+  let key: string | undefined;
+  let outcome: "queued" | "failed" | "answered" = "queued";
+  const requests: { idempotency_key: string; model: object }[] = [];
+  const first = {
+    ...answeredTurn,
+    idempotency_key: id,
+    answered_by: "claude",
+    answered_model: firstModel,
+    answer: { ...answeredTurn.answer, sources: [firstEvidence] },
+  };
+  function opinion() {
+    return {
+      ...answeredTurn,
+      id: opinionId,
+      position: 2,
+      idempotency_key: key,
+      second_opinion_of: first.id,
+      state: outcome,
+      failure_reason: outcome === "failed" ? "The second model could not finish." : null,
+      answered_model: outcome === "answered" ? secondModel : null,
+      answered_by: outcome === "answered" ? "codex" : null,
+      answer:
+        outcome === "answered"
+          ? {
+              ...answeredTurn.answer,
+              text: "The second model found a different example deal.",
+              sources: [secondEvidence],
+              proposal: {
+                kind: "preference",
+                key: "draft_length",
+                label: "Draft length",
+                value: "brief",
+                value_label: "Brief",
+                scope: "personal",
+              },
+            }
+          : null,
+    };
+  }
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      switch (new URL(request.url).pathname) {
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath:
+          return Response.json({ conversation, turns: key ? [first, opinion()] : [first] });
+        case "/api/engine/doc/link":
+          return Response.json({
+            status: fails ? "signed_out" : "ready",
+            choice: { first: fails ? { provider: "gemini", model: null, effort: null } : firstModel, second: null },
+            providers: [
+              {
+                provider: "claude",
+                readiness: "ready",
+                models: [
+                  { id: firstModel.model, label: "First example model", efforts: ["medium"] },
+                  ...(alternativeReady ? [{ id: "other-claude", label: "Other Claude model", efforts: [] }] : []),
+                ],
+              },
+              {
+                provider: "codex",
+                readiness: alternativeReady ? "ready" : "signed_out",
+                models: [{ id: secondModel.model, label: "Second example model", efforts: ["high"] }],
+              },
+              { provider: "grok", readiness: "ready", models: [] },
+              { provider: "gemini", readiness: fails ? "signed_out" : "plan_limited", models: [] },
+            ],
+          });
+        case `/api/engine/doc/turns/${first.id}/second-opinion`: {
+          assert.equal(request.method, "POST");
+          assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+          const body = await request.json();
+          requests.push(body);
+          key ??= body.idempotency_key;
+          if (!fails && requests.length === 1) return Response.json({ error: "unavailable" }, { status: 503 });
+          return Response.json({ conversation_id: id, turn: opinion() }, { status: 202 });
+        }
+        default:
+          return new Response(null, { status: 404 });
+      }
+    },
+    undefined,
+    { viewport: { width, height } },
+  );
+  await page.addInitScript((theme) => {
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+  }, theme);
+  await pausedClock(page, new Date(created_at));
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  return {
+    page,
+    requests,
+    first,
+    ready: () => {
+      alternativeReady = true;
+    },
+    finish: () => {
+      outcome = fails ? "failed" : "answered";
+    },
+  };
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    for (const fails of [false, true]) {
+      test(`Doc second opinion ${fails ? "failure" : "replay and sources"} at ${width}px in ${theme}`, async (t) => {
+        const { page, requests, first, ready, finish } = await secondOpinionFixture(t, { width, height, theme, fails });
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+        const action = page.getByRole("button", { name: "Get a second opinion", exact: true });
+        if (!fails) {
+          await expect(page.getByRole("button", { name: "Choose Doc model" })).toHaveText("First example model");
+          await expect(action).toBeDisabled();
+          assert.deepEqual(requests, []);
+          ready();
+          await page.reload();
+        }
+        await expect(action).toBeEnabled();
+        await action.click();
+        const picker = page.getByRole("dialog", { name: "Get a second opinion" });
+        const provider = picker.getByLabel("Provider", { exact: true });
+        const send = picker.getByRole("button", { name: "Ask for a second opinion" });
+        await expect(picker).toBeInViewport();
+        if (width === 390) assert.ok(((await send.boundingBox())?.height ?? 0) >= 44);
+        await expect(send).toBeDisabled();
+        await expect(provider.locator("option")).toHaveText(["Choose a provider", "Claude Code", "Codex"]);
+        await provider.selectOption("claude");
+        const model = picker.getByLabel("Model", { exact: true });
+        await expect(model.locator("option")).toHaveText(["Choose a model", "Other Claude model"]);
+        await expect(send).toBeDisabled();
+        await provider.selectOption("codex");
+        await model.selectOption(secondModel.model);
+        await picker.getByLabel("Effort", { exact: true }).selectOption(secondModel.effort);
+        await send.click();
+        if (!fails) {
+          await expect(picker.getByRole("alert")).toContainText("Try again");
+          await send.click();
+        }
+        await expect(picker).toHaveCount(0);
+        const result = page.getByRole("link", { name: "Second opinion", exact: true });
+        await expect(result).toHaveAttribute("href", `#doc-question-${first.id}`);
+        assert.equal(requests.length, fails ? 1 : 2);
+        const submitted = requests[0];
+        assert.ok(submitted);
+        assert.match(submitted.idempotency_key, /^[0-9a-f-]{36}$/);
+        assert.deepEqual(submitted.model, secondModel);
+        if (!fails) assert.deepEqual(requests[1], submitted);
+        finish();
+        await page.clock.runFor(5000);
+        const turns = page
+          .getByRole("region", { name: "Conversation" })
+          .getByRole("listitem")
+          .filter({
+            has: page.getByRole("link", { name: "Second opinion", exact: true }),
+          });
+        const firstAnswer = page.getByText(first.answer.text, { exact: true });
+        const firstCredit = page.getByText("Answered by Claude Code · example-first", { exact: true });
+        const firstLink = page.getByRole("link", { name: firstEvidence.label, exact: true });
+        for (const reload of [false, true]) {
+          if (reload) await page.reload();
+          await expect(firstAnswer).toBeVisible();
+          await expect(firstCredit).toBeVisible();
+          await expect(firstLink).toHaveAttribute("href", firstEvidence.href);
+          await expect(turns.getByRole("link", { name: firstEvidence.label, exact: true })).toHaveCount(0);
+          if (fails) {
+            await expect(turns.getByText("The second model could not finish.")).toBeVisible();
+            await expect(turns.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
+          } else {
+            await expect(turns.getByText("The second model found a different example deal.")).toBeVisible();
+            await expect(turns.getByText("Answered by Codex · example-second", { exact: true })).toBeVisible();
+            await expect(turns.getByRole("link", { name: secondEvidence.label, exact: true })).toHaveAttribute(
+              "href",
+              secondEvidence.href,
+            );
+            await expect(turns.getByRole("button", { name: /save|allow|approve/i })).toHaveCount(0);
+          }
+          await expect(page.locator(".doc-chat__question").filter({ hasText: question })).toHaveCount(1);
+        }
+      });
+    }
+  }
+}
+
 test("Ask Doc shows the exact preference and scope before confirmation", async (t) => {
   const proposal = {
     kind: "preference",
