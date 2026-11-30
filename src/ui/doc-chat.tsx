@@ -273,6 +273,30 @@ const chatTurn = z
 const conversationList = z.object({ conversations: z.array(conversation), next_before: z.guid().nullable() });
 const forkOrigin = z.object({ conversation_id: z.guid(), turn_id: z.guid(), revised_turn_id: z.guid() });
 const conversationDetail = z.object({ conversation, turns: z.array(chatTurn), forked_from: forkOrigin.nullish() });
+const shareSummary = z.object({ share_id: z.guid(), created_at: conversation.shape.created_at });
+const incomingShares = z.object({ shares: z.array(shareSummary) });
+const outgoingShares = incomingShares.extend({
+  recipients: z.array(z.object({ id: z.guid(), name: z.string() })),
+  shares: z.array(shareSummary.extend({ recipient_user_id: z.guid() })),
+});
+const sharedSource = source.pick({ ref: true, label: true, href: true }).extend({
+  ref: recordRef.extend({ kind: z.enum(["deal", "lead", "client", "contact", "email"]) }),
+});
+const sharedCopy = z.object({
+  read_only: z.literal(true),
+  turns: z.array(
+    z.object({
+      id: z.guid(),
+      created_at: conversation.shape.created_at,
+      question: z.string(),
+      answer: answer.extend({ sources: z.array(sharedSource), proposal: z.null() }),
+    }),
+  ),
+  withheld_turn_count: z.int().nonnegative(),
+  review_token: z.string().regex(/^[a-f0-9]{64}$/),
+});
+const shareCreated = shareSummary.pick({ share_id: true });
+const shareRevoked = shareCreated.extend({ revoked_at: shareSummary.shape.created_at });
 const savedModelChoice = z.object({ choice: docChoices });
 const storedOpinionKeys = z.union([
   z.record(z.string(), z.guid()),
@@ -282,6 +306,7 @@ const storedOpinionKeys = z.union([
 ]);
 const turnResponse = z.object({ turn: chatTurn });
 const sendResponse = turnResponse.extend({ conversation_id: z.guid() });
+const shareContinued = sendResponse.pick({ conversation_id: true });
 const editReview = z.object({
   error: z.enum(["turn_in_progress", "version_conflict"]),
   review_token: z.string().regex(/^[a-f0-9]{64}$/),
@@ -294,6 +319,10 @@ const editReview = z.object({
   ),
 });
 
+type SharedCopy = z.infer<typeof sharedCopy>;
+type ShareSummary = z.infer<typeof shareSummary>;
+type OutgoingShares = z.infer<typeof outgoingShares>;
+type ShareRecipient = OutgoingShares["recipients"][number];
 type Conversation = z.infer<typeof conversation>;
 type PickerRecord = z.infer<typeof pickerRecord>;
 type RecordPicks = [] | [PickerRecord] | [PickerRecord, PickerRecord];
@@ -344,7 +373,8 @@ const questionCountFrom = 3500;
 const params = new URLSearchParams(location.search);
 const legacyPath = /^\/doc\/conversations\/([^/]+)\/turns\/([^/]+)$/.exec(location.pathname);
 const legacyLink = params.has("id") || Boolean(legacyPath);
-const initialId = legacyPath?.[1] ?? params.get("id") ?? params.get("chat");
+const initialShare = params.get("share");
+const initialId = initialShare === null ? (legacyPath?.[1] ?? params.get("id") ?? params.get("chat")) : null;
 const initialDraft = initialId
   ? undefined
   : draftRequest.safeParse({
@@ -433,7 +463,7 @@ function useNow(ticking: boolean) {
   return now;
 }
 
-function chatHref(id: string | null) {
+function chatHref(id: string | null, shareId?: string) {
   const query = new URLSearchParams(location.search);
   query.delete("id");
   query.delete("draft");
@@ -447,6 +477,8 @@ function chatHref(id: string | null) {
   query.delete("tour_stop");
   if (id) query.set("chat", id);
   else query.delete("chat");
+  if (shareId) query.set("share", shareId);
+  else query.delete("share");
   return "/doc-chats" + (query.size ? `?${query}` : "");
 }
 
@@ -460,6 +492,8 @@ const chatTimes = {
   older: centralFormat({ month: "short", day: "numeric", year: "numeric" }),
   olderPhone: centralFormat({ month: "numeric", day: "numeric", year: "2-digit" }),
 };
+
+const shareTime = centralFormat({ month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 function chatTime(at: string, now: Date) {
   const date = new Date(at);
@@ -525,6 +559,10 @@ function draftReviewHref(id: string) {
 
 function conversationPath(id: string) {
   return `/conversations/${encodeURIComponent(id)}`;
+}
+
+function sharePath(id: string) {
+  return `/shares/${encodeURIComponent(id)}`;
 }
 
 function editPath(chatId: string, turnId: string) {
@@ -1093,6 +1131,304 @@ function DocReply({ text }: { text: string }) {
         {block}
       </p>
     ),
+  );
+}
+
+function SharedTurns({ copy, preview = false }: { copy: SharedCopy; preview?: boolean }) {
+  const withheld = copy.withheld_turn_count;
+  return (
+    <>
+      {(preview || withheld > 0) && (
+        <p className="doc-chat__note">
+          {withheld} {withheld === 1 ? "turn" : "turns"} withheld.
+        </p>
+      )}
+      {copy.turns.length === 0 ? (
+        <p>No turns are available in this copy.</p>
+      ) : (
+        <ol className="doc-chat__turns">
+          {copy.turns.map((turn) => (
+            <li key={turn.id}>
+              <p className="doc-chat__question">{turn.question}</p>
+              <DocReply text={turn.answer.text} />
+              <Sources
+                sources={turn.answer.sources}
+                matches={turn.answer.kind === "clarification"}
+                comparisonPicks={undefined}
+              />
+            </li>
+          ))}
+        </ol>
+      )}
+    </>
+  );
+}
+
+function ShareChatDialog({ chatId, onClose }: { chatId: string; onClose(): void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  const previewHeading = useRef<HTMLHeadingElement>(null);
+  const lifetime = useRef<AbortController>(null);
+  const [list, setList] = useState<OutgoingShares>();
+  const [preview, setPreview] = useState<{ recipient: ShareRecipient; copy: SharedCopy }>();
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(true);
+  const path = `${conversationPath(chatId)}/shares`;
+
+  async function loadShares(signal: AbortSignal) {
+    const next = await docFetch(path, outgoingShares, { signal });
+    if (!signal.aborted) setList(next);
+  }
+
+  const loadFirst = useEffectEvent(loadShares);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    dialog.current?.showModal();
+    void loadFirst(controller.signal)
+      .catch(() => {
+        if (!controller.signal.aborted) setNotice("Shares couldn’t be loaded.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBusy(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (preview) previewHeading.current?.focus();
+  }, [preview]);
+
+  async function run(failure: string, work: (signal: AbortSignal) => Promise<void>) {
+    const signal = lifetime.current?.signal;
+    if (busy || !signal || signal.aborted) return;
+    setNotice("");
+    setBusy(true);
+    try {
+      await work(signal);
+    } catch {
+      if (!signal.aborted) setNotice(failure);
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
+  async function review(recipient: ShareRecipient, signal: AbortSignal) {
+    setPreview(undefined);
+    const copy = await docFetch(`${path}/preview`, sharedCopy, { body: { recipient_user_id: recipient.id }, signal });
+    if (!signal.aborted) setPreview({ recipient, copy });
+  }
+
+  function confirm() {
+    if (!preview?.copy.turns.length) return;
+    const { recipient, copy } = preview;
+    void run("The copy couldn’t be shared. Preview it again.", async (signal) => {
+      setPreview(undefined);
+      try {
+        await docFetch(path, shareCreated, {
+          body: { recipient_user_id: recipient.id, review_token: copy.review_token },
+          signal,
+        });
+      } catch (error) {
+        if (!(error instanceof DocRequestFailed) || error.status !== 409) throw error;
+        await review(recipient, signal);
+        if (!signal.aborted) setNotice("The preview changed. Review it again before sharing.");
+        return;
+      }
+      if (signal.aborted) return;
+      setNotice("Copy shared.");
+      setList(undefined);
+      try {
+        await loadShares(signal);
+      } catch {
+        if (!signal.aborted) setNotice("Copy shared. Active shares couldn’t be loaded.");
+      }
+    });
+  }
+
+  function revoke(id: string) {
+    void run("The copy couldn’t be revoked. Try again.", async (signal) => {
+      await docFetch(`${sharePath(id)}/revoke`, shareRevoked, { body: {}, signal });
+      if (signal.aborted) return;
+      setList((current) => current && { ...current, shares: current.shares.filter(({ share_id }) => share_id !== id) });
+      setNotice("Copy revoked.");
+    });
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="dialog doc-chat__share-dialog"
+      aria-labelledby={heading}
+      onClose={onClose}
+      onCancel={(event) => {
+        if (busy && list) event.preventDefault();
+      }}
+    >
+      <header>
+        <h2 id={heading}>Share read-only copy</h2>
+        <button type="button" className="btn" disabled={busy && !!list} onClick={() => dialog.current?.close()}>
+          Close
+        </button>
+      </header>
+      <div className="dialog-body">
+        <p role="status">{notice || (busy && !list ? "Loading shares…" : "")}</p>
+        {list ? (
+          <>
+            {list.recipients.length === 0 && <p>No partner is available for sharing.</p>}
+            {list.recipients.map((recipient) => (
+              <button
+                className="btn"
+                disabled={busy}
+                type="button"
+                key={recipient.id}
+                onClick={() =>
+                  void run("The preview couldn’t be loaded. Try again.", (signal) => review(recipient, signal))
+                }
+              >
+                Preview for {recipient.name}
+              </button>
+            ))}
+            {preview && (
+              <div className="doc-chat__share-preview">
+                <h3 tabIndex={-1} ref={previewHeading}>
+                  Preview for {preview.recipient.name}
+                </h3>
+                <p>Check the questions and answers below, including any text you typed or pasted.</p>
+                <SharedTurns copy={preview.copy} preview />
+                <button className="btn" type="button" disabled={busy || !preview.copy.turns.length} onClick={confirm}>
+                  Confirm share
+                </button>
+              </div>
+            )}
+            {list.shares.length > 0 && (
+              <ul aria-label="Active shares">
+                {list.shares.map(({ share_id, recipient_user_id, created_at }) => {
+                  const recipient = list.recipients.find(({ id }) => id === recipient_user_id)?.name ?? "your partner";
+                  return (
+                    <li className="doc-chat__share-entry" key={share_id}>
+                      <div>
+                        <strong>Shared with {recipient}</strong>
+                        <div className="doc-chat__note">
+                          <time dateTime={created_at}>{shareTime.format(new Date(created_at))}</time>
+                        </div>
+                      </div>
+                      <button className="btn" type="button" disabled={busy} onClick={() => revoke(share_id)}>
+                        Revoke
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </>
+        ) : (
+          !busy && (
+            <button className="btn" type="button" onClick={() => void run("Shares couldn’t be loaded.", loadShares)}>
+              Retry loading shares
+            </button>
+          )
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+type SharedView = { kind: "loading" | "unavailable" | "failed" } | { kind: "ready"; copy: SharedCopy };
+
+function SharedChat({ id, onUnavailable }: { id: string; onUnavailable(): void }) {
+  const [view, setView] = useState<SharedView>({ kind: "loading" });
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const lifetime = useRef<AbortController>(null);
+  const path = sharePath(id);
+
+  function unavailable() {
+    setView({ kind: "unavailable" });
+    setNotice("");
+    onUnavailable();
+  }
+
+  async function read(signal: AbortSignal, changed = false) {
+    if (!z.guid().safeParse(id).success) return unavailable();
+    setView({ kind: "loading" });
+    setNotice("");
+    try {
+      const copy = await docFetch(path, sharedCopy, { signal });
+      if (signal.aborted) return;
+      setView({ kind: "ready", copy });
+      if (changed) setNotice("The copy changed. Review it again before continuing.");
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof DocRequestFailed && error.status === 404) unavailable();
+      else setView({ kind: "failed" });
+    }
+  }
+
+  const readFirst = useEffectEvent(read);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    void readFirst(controller.signal);
+    return () => controller.abort();
+  }, []);
+
+  async function continueChat(copy: SharedCopy) {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || busy || !copy.turns.length) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const { conversation_id } = await docFetch(`${path}/continue`, shareContinued, {
+        body: { review_token: copy.review_token },
+        signal,
+      });
+      if (!signal.aborted) location.assign(chatHref(conversation_id));
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof DocRequestFailed && error.status === 409) await read(signal, true);
+      else if (error instanceof DocRequestFailed && error.status === 404) unavailable();
+      else setNotice("Couldn’t continue this chat. Try again.");
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
+  const message = {
+    loading: "Loading shared conversation…",
+    failed: "The shared conversation couldn’t be loaded.",
+    unavailable: "Shared conversation unavailable.",
+    ready: notice,
+  }[view.kind];
+
+  return (
+    <section aria-label="Shared conversation" className="doc-chat__shared">
+      <h2>Read-only copy</h2>
+      <p role="status">{message}</p>
+      {view.kind === "ready" && (
+        <>
+          <div className="doc-chat__scroll">
+            <div>
+              <SharedTurns copy={view.copy} />
+            </div>
+          </div>
+          <div className="doc-chat__actions">
+            <button
+              className="btn"
+              type="button"
+              disabled={busy || !view.copy.turns.length}
+              onClick={() => void continueChat(view.copy)}
+            >
+              Continue in my own chat
+            </button>
+          </div>
+        </>
+      )}
+      {view.kind === "failed" && (
+        <button className="btn" type="button" onClick={() => lifetime.current && void read(lifetime.current.signal)}>
+          Retry loading
+        </button>
+      )}
+    </section>
   );
 }
 
@@ -1977,6 +2313,10 @@ function DocChat() {
   const [id, setId] = useState(initialId);
   const [recent, setRecent] = useState<Conversation[]>([]);
   const [nextBefore, setNextBefore] = useState<string | null>(null);
+  const [partner, setPartner] = useState<string>();
+  const [shared, setShared] = useState<ShareSummary[]>([]);
+  const [shareUnavailable, setShareUnavailable] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [chatsOpen, setChatsOpen] = useState(false);
   const [title, setTitle] = useState("");
   const otherWorkingChats = recent
@@ -2148,6 +2488,8 @@ function DocChat() {
         const session = await privateSession()?.verify({ fresh: false });
         if (retired.current || !session) return;
         const actor = session.actor.slug;
+        setPartner(actor);
+        if (initialShare !== null) return;
         const storage = (field: DraftField, id: string | null) =>
           field === "doc-question" ? docQuestionDraft(actor, id) : privateTextDraft(window, actor, field, id);
         privateDraft.current = storage;
@@ -2185,6 +2527,9 @@ function DocChat() {
       privateDraft.current = null;
       setId(null);
       setRecent([]);
+      setPartner(undefined);
+      setShared([]);
+      setSharing(false);
       setNextBefore(null);
       setTurns([]);
       setForkedFrom(null);
@@ -2211,6 +2556,18 @@ function DocChat() {
       window.removeEventListener("doctorcre-session-invalidated", clear);
     };
   }, [clearFiledDocuments, load]);
+
+  useEffect(() => {
+    if (!partner) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void docFetch("/shares", incomingShares, { signal })
+      .then(({ shares }) => {
+        if (!signal.aborted && !retired.current) setShared(shares);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [partner]);
 
   useEffect(() => {
     for (const turn of turns) {
@@ -2324,7 +2681,9 @@ function DocChat() {
 
   // On a slow phone the drawer can open before the list arrives; focus moves to the current chat once it shows,
   // unless the partner has moved focus since the drawer placed it.
-  const currentListed = recent.some((chat) => chat.id === id);
+  const sharedChats = shared.filter(({ share_id }) => share_id !== initialShare || !shareUnavailable);
+  const currentListed =
+    recent.some((chat) => chat.id === id) || sharedChats.some(({ share_id }) => share_id === initialShare);
   const drawerFocus = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (!chatsOpen) {
@@ -2562,7 +2921,7 @@ function DocChat() {
     else void fileDocument({ file, key: crypto.randomUUID() });
   }
 
-  const noChats = ready && recent.length === 0;
+  const noChats = ready && recent.length === 0 && sharedChats.length === 0;
   const newEmptyChat = ready && !id && !pendingAsk;
 
   useLayoutEffect(() => {
@@ -2577,6 +2936,7 @@ function DocChat() {
     box.setSelectionRange(end, end);
   }, [question]);
   const today = new Date();
+  const sharedBy = partner === "joe" ? "Dell" : partner === "dell" ? "Joe" : "your partner";
   const newChat = (className: string) => (
     <a
       className={`doc-chat__icon ${className}`}
@@ -2584,103 +2944,25 @@ function DocChat() {
       aria-label="New chat"
       title="New chat"
       onClick={() => {
-        if (id || composerId) privateDraft.current?.("doc-question", null).write("");
+        if (initialShare === null && (id || composerId)) privateDraft.current?.("doc-question", null).write("");
       }}
     >
       <Icon path={icons.newChat} />
     </a>
   );
 
-  return (
-    <>
-      {topbarStart &&
-        createPortal(
-          <button
-            ref={chatsToggle}
-            className="doc-chat__icon doc-chat__chats-toggle"
-            type="button"
-            aria-label="Recent chats"
-            title="Recent chats"
-            aria-controls="docChats"
-            aria-expanded={chatsOpen}
-            onClick={() => setChatsOpen(true)}
-          >
-            <Icon path={icons.chats} />
-          </button>,
-          topbarStart,
-        )}
-      {topbar && createPortal(newChat("doc-chat__topbar-new"), topbar)}
-      {topbarTitle &&
-        title &&
-        createPortal(
-          <span className="doc-chat__title">
-            <span className="doc-chat__separator" aria-hidden="true">
-              {" / "}
-            </span>
-            {title}
-          </span>,
-          topbarTitle,
-        )}
-      <div className="doc-chat__layout">
-        <aside
-          id="docChats"
-          ref={chatsPanel}
-          className="doc-chat__chats"
-          data-open={chatsOpen || undefined}
-          aria-label="Chats"
-        >
-          {newChat("doc-chat__list-new")}
-          <ul>
-            {recent.map((chat) => {
-              const current = chat.id === id && ready && latest;
-              const timestamp = chat.last_message_at ?? chat.created_at;
-              const time = chatTime(timestamp, today);
-              const mark = current
-                ? pendingTurnId
-                  ? "working"
-                  : latest.answer?.kind === "clarification" ||
-                      turns.some((turn) => !turn.second_opinion_of && turn.answer?.proposal && !turn.confirmation)
-                    ? "waiting_ok"
-                    : null
-                : chat.state;
-              return (
-                <li key={chat.id}>
-                  <a href={chatHref(chat.id)} aria-current={chat.id === id ? "page" : undefined}>
-                    <span className="doc-chat__chat-name">{chat.title}</span>
-                    <time dateTime={timestamp} title={time.full}>
-                      {time.short === time.full ? (
-                        time.full
-                      ) : (
-                        <>
-                          <span className="doc-chat__time-full">{time.full}</span>
-                          <span className="doc-chat__time-short">{time.short}</span>
-                        </>
-                      )}
-                    </time>
-                    {mark && (
-                      <span className="doc-chat__chat-mark" data-mark={mark}>
-                        {mark === "working" && <Icon path={icons.spinner} />}
-                        <span className="sr-only">
-                          {mark === "working" ? "Doc is working" : "Needs your attention"}
-                        </span>
-                      </span>
-                    )}
-                  </a>
-                </li>
-              );
-            })}
-          </ul>
-          {noChats && <p>No conversations yet</p>}
-          {nextBefore && (
-            <button className="doc-chat__older" type="button" aria-disabled={busy || undefined} onClick={loadOlder}>
-              Older chats
-            </button>
-          )}
-        </aside>
-        {chatsOpen && (
-          <button className="doc-chat__scrim" type="button" aria-label="Close chats" onClick={closeChats} />
-        )}
+  function renderOwnedChat() {
+    return (
+      <>
         <section aria-label="Conversation">
+          {ready && id && (
+            <div className="doc-chat__actions">
+              <button className="btn" type="button" aria-haspopup="dialog" onClick={() => setSharing(true)}>
+                Share read-only copy
+              </button>
+            </div>
+          )}
+          {ready && id && sharing && <ShareChatDialog key={id} chatId={id} onClose={() => setSharing(false)} />}
           {ready && draftId && (
             <p>
               <a className="doc-chat__action" href={draftReviewHref(draftId)}>
@@ -3129,6 +3411,123 @@ function DocChat() {
             />
           )}
         </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      {topbarStart &&
+        createPortal(
+          <button
+            ref={chatsToggle}
+            className="doc-chat__icon doc-chat__chats-toggle"
+            type="button"
+            aria-label="Recent chats"
+            title="Recent chats"
+            aria-controls="docChats"
+            aria-expanded={chatsOpen}
+            onClick={() => setChatsOpen(true)}
+          >
+            <Icon path={icons.chats} />
+          </button>,
+          topbarStart,
+        )}
+      {topbar && createPortal(newChat("doc-chat__topbar-new"), topbar)}
+      {topbarTitle &&
+        title &&
+        createPortal(
+          <span className="doc-chat__title">
+            <span className="doc-chat__separator" aria-hidden="true">
+              {" / "}
+            </span>
+            {title}
+          </span>,
+          topbarTitle,
+        )}
+      <div className="doc-chat__layout">
+        <aside
+          id="docChats"
+          ref={chatsPanel}
+          className="doc-chat__chats"
+          data-open={chatsOpen || undefined}
+          aria-label="Chats"
+        >
+          {newChat("doc-chat__list-new")}
+          <ul>
+            {recent.map((chat) => {
+              const current = chat.id === id && ready && latest;
+              const timestamp = chat.last_message_at ?? chat.created_at;
+              const time = chatTime(timestamp, today);
+              const mark = current
+                ? pendingTurnId
+                  ? "working"
+                  : latest.answer?.kind === "clarification" ||
+                      turns.some((turn) => !turn.second_opinion_of && turn.answer?.proposal && !turn.confirmation)
+                    ? "waiting_ok"
+                    : null
+                : chat.state;
+              return (
+                <li key={chat.id}>
+                  <a href={chatHref(chat.id)} aria-current={chat.id === id ? "page" : undefined}>
+                    <span className="doc-chat__chat-name">{chat.title}</span>
+                    <time dateTime={timestamp} title={time.full}>
+                      {time.short === time.full ? (
+                        time.full
+                      ) : (
+                        <>
+                          <span className="doc-chat__time-full">{time.full}</span>
+                          <span className="doc-chat__time-short">{time.short}</span>
+                        </>
+                      )}
+                    </time>
+                    {mark && (
+                      <span className="doc-chat__chat-mark" data-mark={mark}>
+                        {mark === "working" && <Icon path={icons.spinner} />}
+                        <span className="sr-only">
+                          {mark === "working" ? "Doc is working" : "Needs your attention"}
+                        </span>
+                      </span>
+                    )}
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+          {sharedChats.length > 0 && (
+            <>
+              <p id="docSharedChats">Shared with me</p>
+              <ul aria-labelledby="docSharedChats">
+                {sharedChats.map(({ share_id, created_at }) => (
+                  <li key={share_id}>
+                    <a href={chatHref(null, share_id)} aria-current={share_id === initialShare ? "page" : undefined}>
+                      <span>Read-only copy from {sharedBy}</span>
+                      <time dateTime={created_at}>{shareTime.format(new Date(created_at))}</time>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {noChats && <p>No conversations yet</p>}
+          {nextBefore && (
+            <button className="doc-chat__older" type="button" aria-disabled={busy || undefined} onClick={loadOlder}>
+              Older chats
+            </button>
+          )}
+        </aside>
+        {chatsOpen && (
+          <button className="doc-chat__scrim" type="button" aria-label="Close chats" onClick={closeChats} />
+        )}
+        {initialShare === null ? (
+          renderOwnedChat()
+        ) : status === "signIn" ? (
+          <section aria-label="Shared conversation">
+            <p role="status">{statusText.signIn}</p>
+          </section>
+        ) : (
+          <SharedChat id={initialShare} onUnavailable={() => setShareUnavailable(true)} />
+        )}
       </div>
     </>
   );

@@ -324,3 +324,37 @@ test("document uploads follow the selected record and save switches", async () =
     }
   }
 });
+
+test("Doc share routes require engine partner sign-in and forward session and CSRF", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const copy = `/api/engine/doc/shares/${id}`;
+  const outgoing = `/api/engine/doc/conversations/${id}/shares`;
+  const routes = [
+    ["GET", "/api/engine/doc/shares"], ["GET", copy], ["POST", `${copy}/continue`],
+    ["POST", `${copy}/revoke`], ["GET", outgoing], ["POST", outgoing], ["POST", `${outgoing}/preview`],
+  ];
+  const forwarded = [];
+  const env = {
+    ...environment(), PARTNER_SIGN_IN: "carr",
+    ENGINE: { fetch: async () => new Response("legacy binding") },
+    PARTNER_APP: {
+      async fetch(value) {
+        forwarded.push([value.method, new URL(value.url).pathname, value.headers.get("cookie"),
+          value.headers.get("x-carr-csrf"), await value.text()]);
+        return new Response("engine binding");
+      },
+    },
+  };
+  for (const [method, path] of routes) {
+    assert.equal((await handleDoctorcreRequest(request(path, { method }), env)).status, 404, path);
+  }
+  const cookie = "__Host-doctorcre_session=fixture";
+  env.PARTNER_SIGN_IN = "engine";
+  for (const [method, path] of routes) {
+    const headers = { cookie, "x-carr-csrf": "fixture-csrf" };
+    const body = method === "POST" ? "{}" : undefined;
+    const response = await handleDoctorcreRequest(request(path, { method, headers, body }), env);
+    assert.equal(await response.text(), "engine binding", path);
+    assert.deepEqual(forwarded.at(-1), [method, path, cookie, "fixture-csrf", body ?? ""]);
+  }
+});

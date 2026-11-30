@@ -478,3 +478,20 @@
 .doc-chat__upload p:not(:empty) { margin-block-start: var(--space-1); }
 .doc-chat__document-text { overflow-wrap: anywhere; }
 .doc-chat__document-text section p { white-space: pre-wrap; }
+
+.doc-chat__share-dialog, .doc-chat__shared { overflow-wrap: anywhere; }
+.doc-chat__share-dialog :is(h2, h3), .doc-chat__shared h2 { margin: 0; font-size: var(--font-size-2); }
+.doc-chat__share-dialog .dialog-body > :is(p, ul) { margin: 0; }
+.doc-chat__share-dialog .dialog-body > p:empty { display: none; }
+.doc-chat__share-dialog .dialog-body > .btn { justify-self: start; }
+.doc-chat__share-dialog .dialog-body > ul { padding: 0; }
+.doc-chat__share-preview .btn { margin-block-start: var(--space-3); }
+.doc-chat__share-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  border-block-start: 1px solid var(--hairline);
+  padding-block: var(--space-2);
+}
+.doc-chat__shared > :is(.doc-chat__scroll, .doc-chat__actions) { margin-block-start: var(--space-3); }
