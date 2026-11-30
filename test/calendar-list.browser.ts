@@ -356,8 +356,8 @@ test("Calendar List and move Undo", async (t) => {
     await expect(page.getByRole("dialog", { name: "Record unavailable" })).toBeVisible();
   });
 
-  await t.test("a delayed Month move refreshes List and keeps its filters through reload", async (t) => {
-    const { page } = await newPage(t);
+  await t.test("a delayed Month move refreshes both views and keeps List filters through reload", async (t) => {
+    const { page, writes } = await newPage(t);
     const release = Promise.withResolvers<void>();
     await page.route(`${app}${movePath}`, async (route) => {
       await release.promise;
@@ -367,15 +367,15 @@ test("Calendar List and move Undo", async (t) => {
     const row = page.getByRole("button", { name: /^Call the example lead/ });
     const byDeal = page.getByRole("button", { name: "By deal" });
     const dell = page.getByRole("button", { name: "Dell", exact: true });
+    const chip = page.getByRole("button", { name: /Move the example step/ });
+    let listUrl: string;
     try {
-      await Promise.all([
-        page.waitForRequest(`${app}${movePath}`),
-        page.getByRole("button", { name: /Move the example step/ }).dragTo(target),
-      ]);
+      await Promise.all([page.waitForRequest(`${app}${movePath}`), chip.dragTo(target)]);
       await list(page);
       await byDeal.click();
       await dell.click();
       await expect(row).toContainText("Thu, Oct 22, 2026");
+      listUrl = page.url();
     } finally {
       release.resolve();
     }
@@ -385,11 +385,27 @@ test("Calendar List and move Undo", async (t) => {
         const params = new URLSearchParams(location.search);
         return [params.get("view"), params.get("group"), params.get("owner")];
       });
+    await expect(page).toHaveURL(listUrl);
     assert.deepEqual(await filters(), ["list", "deal", "dell"]);
+    await page.getByRole("button", { name: "Month", exact: true }).click();
+    await expect(chip).toHaveAttribute("data-day", "2026-10-23", { timeout: 5000 });
+    await Promise.all([
+      page.waitForResponse(`${app}${movePath}`),
+      chip.dragTo(page.locator('#calGrid [role="gridcell"][data-day="2026-10-24"] .cal-day-open')),
+    ]);
+    assert.deepEqual(writes[1], {
+      idempotency_key: writes[1]?.idempotency_key,
+      due_on: "2026-10-24",
+      strict_version: true,
+      seen_change_id: 1,
+    });
+    await expect(page.getByText("Moved next step to Sat, Oct 24, 2026.", { exact: true })).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(listUrl);
     await page.reload();
     await expect(byDeal).toHaveAttribute("aria-pressed", "true");
     await expect(dell).toHaveAttribute("aria-pressed", "true");
-    await expect(row).toContainText("Fri, Oct 23, 2026");
+    await expect(row).toContainText("Sat, Oct 24, 2026");
     assert.deepEqual(await filters(), ["list", "deal", "dell"]);
   });
 

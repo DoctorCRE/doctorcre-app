@@ -505,6 +505,10 @@ async function saveStep(command, checkingOutcome = false) {
   const id = result.ok ? result.data.next_step_id : duplicate ? problem.next_step_id : command.id;
   const version = result.data?.write_change_id ?? result.data?.change_id;
   const confirmed = result.ok && (!command.id || command.id === id) && Number.isSafeInteger(version) && version >= 0;
+  if (view.state.view === "list") {
+    ++view.sequence;
+    view.result = { status: "loading" };
+  }
   const previous = view.result;
   await load();
   const entry = view.result !== previous && id ? entryByKey(`step:${id}`) : null;

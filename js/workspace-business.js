@@ -1392,7 +1392,7 @@ function renderRecordPanel() {
       void privateSession()?.verify().then(({ actor }) => {
         if (!form.isConnected) return;
         if (vendorSharedNote?.id !== record.id || vendorSharedNote.actor !== actor.slug) {
-          vendorSharedNote = { id: record.id, actor: actor.slug, mount: createSharedNote(
+          vendorSharedNote = { id: record.id, actor: actor.slug, ...createSharedNote(
             { kind: "vendor", id: record.id }, actor.slug,
             () => { if (view.recordId === record.id) void loadActivity(record.id, record); },
           ) };

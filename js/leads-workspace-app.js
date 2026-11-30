@@ -57,7 +57,7 @@ export function createSharedNote(target, actor, onSaved) {
   let value = "", typedAt = null, confirmedPrefix = null, attempt = null, saving = false, message = "";
   const forms = new Map();
   const other = actor === "joe" ? "Dell" : actor === "dell" ? "Joe" : null;
-  return (form) => {
+  function mount(form) {
     if (!form || form.dataset.sharedNote) return;
     form.dataset.sharedNote = "true";
     const field = form.elements.text;
@@ -166,7 +166,8 @@ export function createSharedNote(target, actor, onSaved) {
         if (field.isConnected && form.ownerDocument.activeElement === form.ownerDocument.body) field.focus();
       }
     });
-  };
+  }
+  return { mount, unmount: () => forms.clear() };
 }
 
 export function mountLeadsWorkspace(doc = document, client = createLeadBoardClient(), { mapFactory = mountTerritoryMap } = {}) {
@@ -679,7 +680,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     if (noteForm) {
       if (sharedNote?.detailId !== detail.id || sharedNote.actor !== state.actor) {
         const { id } = detail;
-        sharedNote = { detailId: id, actor: state.actor, mount: createSharedNote(
+        sharedNote = { detailId: id, actor: state.actor, ...createSharedNote(
           { kind: "lead", id: detail.party_id }, state.actor,
           () => { if ($("leadDetail").open && state.detailId === id) void readDetail(id, { open: false }); },
         ) };

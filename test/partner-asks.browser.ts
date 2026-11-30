@@ -222,6 +222,15 @@ for (const width of [390, 1440]) {
         await expect(note.locator("xpath=ancestor::form").getByRole("status")).toHaveText(
           "Note couldn’t be confirmed. Retry to check the save.",
         );
+        if (kind === "deal") {
+          await page.locator("#panelClose").click();
+          await page.getByRole("button", { name: "Example Deal", exact: true }).click();
+          await page.getByRole("tab", { name: "Activity" }).click();
+          await expect(note).toHaveValue(`@${name} please check the floor plan`);
+          await expect(note.locator("xpath=ancestor::form").getByRole("status")).toHaveText(
+            "Note couldn’t be confirmed. Retry to check the save.",
+          );
+        }
         const replay = page.waitForResponse("**/api/engine/activities");
         await page.getByRole("button", { name: "Add note", exact: true }).click();
         await replay;

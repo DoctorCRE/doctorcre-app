@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
+import { expect } from "@playwright/test";
 import type { Locator } from "playwright";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
@@ -256,20 +257,35 @@ async function openDeal(
   return { page, writes, noteTargets };
 }
 
-for (const width of [390, 1440]) {
-  test(`a failed note save restores only its original deal draft at ${width}`, async (t) => {
+for (const [width, engineSignIn] of [
+  [390, false],
+  [1440, false],
+  [390, true],
+  [1440, true],
+] as const) {
+  test(`a failed note save restores only its original deal draft at ${width} with ${engineSignIn ? "shared" : "legacy"} notes`, async (t) => {
     let refuseSave = true;
     const requestStarted = Promise.withResolvers<void>();
     const finishSave = Promise.withResolvers<void>();
     t.after(() => finishSave.resolve());
-    const { page, writes } = await openDeal(t, width, 820, [], [], {
-      async rejectNote() {
-        if (!refuseSave) return;
-        requestStarted.resolve();
-        await finishSave.promise;
-        return Response.json({ error: "invalid_field_value" }, { status: 422 });
+    const { page, writes } = await openDeal(
+      t,
+      width,
+      820,
+      [],
+      [],
+      {
+        async rejectNote() {
+          if (!refuseSave) return;
+          requestStarted.resolve();
+          await finishSave.promise;
+          return engineSignIn
+            ? Response.json({ error: "unavailable" }, { status: 503 })
+            : Response.json({ error: "invalid_field_value" }, { status: 422 });
+        },
       },
-    });
+      { engineSignIn },
+    );
     const note = page.getByRole("textbox", { name: "Deal note", exact: true });
     await note.fill("Unsent cedar note");
     await note.press("Enter");
@@ -278,14 +294,26 @@ for (const width of [390, 1440]) {
     await page.getByRole("button", { name: "Example Maple Practice", exact: true }).click();
     await page.getByRole("heading", { name: "Example Maple Practice", exact: true }).waitFor();
     await note.fill("New maple draft");
-    finishSave.resolve();
-    await page.locator(`[data-op="activity-note:${dealId}"][data-state="refused"]`).waitFor({ state: "attached" });
+    if (engineSignIn) {
+      const refused = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/api/engine/activities" && response.status() === 503,
+      );
+      finishSave.resolve();
+      await refused;
+    } else {
+      finishSave.resolve();
+      await page.locator(`[data-op="activity-note:${dealId}"][data-state="refused"]`).waitFor({ state: "attached" });
+    }
     assert.deepEqual(writes, [["/api/engine/activities", "Unsent cedar note"]]);
     assert.equal(await note.inputValue(), "New maple draft");
     await page.locator("#panelClose").click();
     await page.getByRole("button", { name: "Example Cedar Dental Relocation", exact: true }).click();
-    await note.waitFor();
-    assert.equal(await note.inputValue(), "Unsent cedar note");
+    await expect(note).toHaveValue("Unsent cedar note");
+    if (engineSignIn) {
+      await expect(note.locator("xpath=ancestor::form").getByRole("status")).toHaveText(
+        "Note couldn’t be confirmed. Retry to check the save.",
+      );
+    }
 
     await t.test("Activity resubmits the restored note as edited in Overview", async () => {
       const revised = "Revised cedar note";
@@ -294,10 +322,11 @@ for (const width of [390, 1440]) {
       await page.getByRole("tab", { name: "Activity" }).click();
       const activityNote = page.getByRole("textbox", { name: "Note", exact: true });
       const displayed = await activityNote.inputValue();
-      const saved = page.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname === "/mcp" &&
-          response.request().postData()?.includes('"add-deal-note"') === true,
+      const saved = page.waitForResponse((response) =>
+        engineSignIn
+          ? new URL(response.url()).pathname === "/api/engine/activities" && response.request().method() === "POST"
+          : new URL(response.url()).pathname === "/mcp" &&
+            response.request().postData()?.includes('"add-deal-note"') === true,
       );
       await page.getByRole("button", { name: "Add note", exact: true }).click();
       await saved;
@@ -306,6 +335,17 @@ for (const width of [390, 1440]) {
       await page.getByRole("button", { name: new RegExp(revised) }).waitFor();
       assert.equal(await activityNote.inputValue(), "");
     });
+    if (engineSignIn) {
+      await page.locator("#panelClose").click();
+      await page.getByRole("button", { name: "Example Maple Practice", exact: true }).click();
+      await expect(note).toHaveValue("New maple draft");
+      await page.evaluate(`import("/js/pipeline.js").then(async ({ state }) => {
+        const read = state.client.getBoard;
+        state.client.getBoard = async (...args) => ({ ...(await read(...args)), actor: "dell" });
+        await state.boardSync.refreshBoard({ reason: "synthetic-account-change" });
+      })`);
+      await expect(note).toHaveValue("");
+    }
   });
 }
 

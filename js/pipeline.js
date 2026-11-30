@@ -1551,6 +1551,7 @@ let panelReadSequence = 0;
 let panelRead = null;
 let updateDraft = null;
 const updateDrafts = new Map();
+const dealSharedNotes = new Map();
 const requirementDrafts = new Map();
 const requirementFields = [['use','Use'],['size','Size'],['location','Location'],['timing','Timing'],['budget','Budget'],['requirements','Approved requirements']];
 let draftActor = null;
@@ -1562,6 +1563,7 @@ function bindDraftActor(actor) {
   updateDrafts.clear();
   requirementDrafts.clear();
   activityNoteDrafts = new Map();
+  dealSharedNotes.clear();
   updateDraft = null;
   for (const key of Object.keys(commandState)) {
     if (key.startsWith('deal-update:')) dock.forget(key);
@@ -2496,18 +2498,22 @@ const activityPorts = {
   businessDay, compareInstants, escapeText, emailSubject, calendarDay, changeText, dateCaption,
   importedHistoryEntries, timelineActor, sourceTime, noteText,
 };
-let dealSharedNote;
 function mountDealSharedNote(detail) {
-  if (!sharedNotesOn() || !detail.next_deal_saves || !state.selfActor) return;
+  const actor = state.selfActor;
+  if (!sharedNotesOn() || !detail.next_deal_saves || !actor) return;
+  bindDraftActor(actor);
   const { id } = detail.deal;
-  if (dealSharedNote?.id !== id || dealSharedNote.actor !== state.selfActor) {
-    dealSharedNote = { id, actor: state.selfActor, mount: createSharedNote({ kind: "deal", id }, state.selfActor, () => {
+  if (!dealSharedNotes.has(id)) {
+    const note = createSharedNote({ kind: "deal", id }, actor, () => {
+      if (dealSharedNotes.get(id) !== note) return;
       activityNoteDrafts.delete(id);
       state.boardSync.requestRefresh("deal-update");
       if (state.panelDeal === id) void refreshPanel({ changed: true });
-    }) };
+    });
+    dealSharedNotes.set(id, note);
   }
-  for (const formId of ["activityNoteForm", "overviewNoteForm"]) dealSharedNote.mount($(formId));
+  const note = dealSharedNotes.get(id);
+  for (const formId of ["activityNoteForm", "overviewNoteForm"]) note.mount($(formId));
 }
 function activityPanel(detail, planTours) {
   const view = renderDealActivity(detail, {
@@ -3035,7 +3041,7 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   timelineType = '';
   closeActivityFind?.();
   activityFilter = 'all';
-  dealSharedNote = null;
+  dealSharedNotes.get(state.panelDeal)?.unmount();
   activityOpen = linkedNote ? `notes:${linkedNote}` : null;
   activityFullEmails = false;
   ++panelReadSequence;
@@ -3127,6 +3133,7 @@ async function closeWorkspace({ fromHistory = false } = {}) {
   document.body.classList.remove('workspace-open');
   document.title = 'Deals · DoctorCRE';
   automaticPhase.setOpenDeal(null);
+  dealSharedNotes.get(state.panelDeal)?.unmount();
   state.panelDeal = null; state.panelStepId = null; state.panelDetail = null;
   pageScroller().scrollTo(0, history.state?.boardScroll ?? boardScroll);
   state.panelReturnTo = null;
