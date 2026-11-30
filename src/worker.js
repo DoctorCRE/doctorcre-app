@@ -208,7 +208,9 @@ function secure(response, path) {
     : "script-src 'self'";
   headers.set("content-security-policy", [
     "default-src 'self'", "base-uri 'none'", "object-src 'none'", `frame-ancestors ${tourEditor ? "'self'" : "'none'"}`,
-    "form-action 'self'", scriptSource, "style-src 'self' https://fonts.googleapis.com",
+    "form-action 'self'", scriptSource,
+    // The sandboxed srcdoc website preview inherits this page's style policy.
+    `style-src 'self' https://fonts.googleapis.com${path === "/doc-chats.html" ? " 'unsafe-inline'" : ""}`,
     "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data:",
     "connect-src 'self' http://127.0.0.1:4682", "worker-src 'self'",
     ...(capture ? ["media-src 'self' blob:"] : []),

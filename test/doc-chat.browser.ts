@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
 import { expect, type Locator } from "@playwright/test";
@@ -7278,7 +7279,11 @@ for (const kind of ["website_preview", "website_publish", "loi_comparison"] as c
   test(`Doc skill result opens and confirms the exact ${kind} artifact`, async (t) => {
     const deal_id = "00000000-0000-4000-8000-000000000071";
     const document_id = "00000000-0000-4000-8000-000000000072";
-    const sha256 = "1".repeat(64);
+    const html =
+      '<!doctype html><style>h1{color:rgb(18,52,86)}</style><h1>Example private website</h1><img src="/preview-external-image">';
+    const sha256 = createHash("sha256")
+      .update(kind === "loi_comparison" ? "Example workbook" : html)
+      .digest("hex");
     const preview_href = `/api/engine/doc/turns/${answeredTurn.id}/skill-artifact/${sha256}`;
     const open_href = `/api/engine/deals/${deal_id}/client-website/open`;
     const href = `/api/engine/documents/${document_id}`;
@@ -7300,6 +7305,14 @@ for (const kind of ["website_preview", "website_publish", "loi_comparison"] as c
     let saved = false;
     let viewed = false;
     let opened = false;
+    const failedPreviews =
+      kind === "website_publish"
+        ? [
+            new Response(html, { status: 500, headers: { "content-type": "text/html" } }),
+            new Response("<h1>Preview unavailable</h1>", { headers: { "content-type": "text/html" } }),
+            new Response(html, { headers: { "content-type": "text/plain" } }),
+          ]
+        : [];
     const grantUrl = `https://example.com/${slug}/?grant=${document_id}`;
     const { page, origin } = await docChatFixture(t, async (request) => {
       switch (new URL(request.url).pathname) {
@@ -7321,15 +7334,21 @@ for (const kind of ["website_preview", "website_publish", "loi_comparison"] as c
               },
             ],
           });
-        case preview_href:
+        case preview_href: {
+          const failure = failedPreviews.shift();
+          if (failure) return failure;
           viewed = true;
           return kind === "loi_comparison"
             ? new Response("Example workbook", {
                 headers: { "content-disposition": `attachment; filename="${name}"` },
               })
-            : new Response("<h1>Example private website</h1>", {
-                headers: { "content-type": "text/html", "content-security-policy": "sandbox" },
+            : new Response(html, {
+                headers: {
+                  "content-type": "text/html",
+                  "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+                },
               });
+        }
         case href:
           return new Response("Filed example workbook", {
             headers: { "content-disposition": `attachment; filename="${name}"` },
@@ -7363,6 +7382,11 @@ for (const kind of ["website_preview", "website_publish", "loi_comparison"] as c
       });
     });
     await page.context().route(grantUrl, (route) => route.fulfill({ body: "Published example website" }));
+    let fetchedExternalImage = false;
+    await page.route(`${origin}/preview-external-image`, (route) => {
+      fetchedExternalImage = true;
+      return route.fulfill({ status: 204 });
+    });
     await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
     const workbook = kind === "loi_comparison";
     const approve = page.getByRole("button", { name: workbook ? "File comparison" : "Publish", exact: true });
@@ -7374,18 +7398,35 @@ for (const kind of ["website_preview", "website_publish", "loi_comparison"] as c
       ]);
       assert.equal(download.suggestedFilename(), name);
     } else {
+      if (kind === "website_publish") {
+        await page.getByLabel("Website password").fill(password);
+        await expect(approve).toBeDisabled();
+      }
       await page.getByRole("button", { name: "Open website preview" }).click({ timeout: 5000 });
+      if (kind === "website_publish") {
+        const retry = page.getByRole("button", { name: "Retry", exact: true });
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await expect(page.getByRole("alert").filter({ hasText: "Could not open the website preview" })).toBeVisible();
+          await expect(retry).toBeVisible();
+          await expect(approve).toBeDisabled();
+          await expect(page.getByTitle("Private website preview")).toHaveCount(0);
+          const response = page.waitForResponse((response) => new URL(response.url()).pathname === preview_href);
+          await retry.click();
+          await response;
+        }
+      }
       await expect(page.getByTitle("Private website preview")).toHaveAttribute("sandbox", "");
-      await expect(
-        page.frameLocator('iframe[title="Private website preview"]').getByRole("heading", {
-          name: "Example private website",
-        }),
-      ).toBeVisible();
+      const heading = page.frameLocator('iframe[title="Private website preview"]').getByRole("heading", {
+        name: "Example private website",
+      });
+      await expect(heading).toBeVisible();
+      await expect(heading).toHaveCSS("color", "rgb(18, 52, 86)");
+      assert.equal(fetchedExternalImage, false);
       if (kind === "website_preview") {
         await expect(approve).toHaveCount(0);
         return;
       }
-      await page.getByLabel("Website password").fill(password);
+      await expect(approve).toBeEnabled();
     }
     if (workbook) {
       const [filed] = await Promise.all([page.waitForEvent("download"), approve.click()]);

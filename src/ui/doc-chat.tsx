@@ -2821,6 +2821,11 @@ function matchesArtifactReceipt(result: SkillReceipt, artifact: SkillArtifact) {
   );
 }
 
+type WebsitePreview = { kind: "closed" } | { kind: "loading" } | { kind: "failed" } | { kind: "ready"; html: string };
+
+// A srcdoc frame does not receive the artifact response's security headers.
+const websitePreviewPolicy = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer">`;
+
 function SkillResultCard({
   turnId,
   artifact,
@@ -2834,7 +2839,7 @@ function SkillResultCard({
   storage: TextDraft;
   onSaved: (result: SkillReceipt) => void;
 }) {
-  const [preview, setPreview] = useState(false);
+  const [preview, setPreview] = useState<WebsitePreview>({ kind: "closed" });
   const [reviewed, setReviewed] = useState(false);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2853,6 +2858,32 @@ function SkillResultCard({
     link.href = href;
     link.download = name;
     link.click();
+  }
+
+  async function openWebsite() {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setReviewed(false);
+    setPreview({ kind: "loading" });
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
+      const response = await documentRequest(preview_href, { signal });
+      if (response.status !== 200 || !/^text\/html(?:\s*;|$)/i.test(response.headers.get("content-type") ?? ""))
+        throw Error("Website preview unavailable");
+      const bytes = await response.arrayBuffer();
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      if (Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("") !== sha256)
+        throw Error("Website preview does not match the proposal");
+      const html = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trimStart();
+      if (!html.startsWith("<") || html.includes("\0")) throw Error("Invalid website preview");
+      signal.throwIfAborted();
+      setPreview({ kind: "ready", html: websitePreviewPolicy + html.replace(/^<!doctype html\s*>/i, "") });
+    } catch {
+      if (!controller.signal.aborted) setPreview({ kind: "failed" });
+    } finally {
+      request.current = null;
+    }
   }
 
   async function openWorkbook() {
@@ -2954,16 +2985,29 @@ function SkillResultCard({
               Open comparison workbook
             </button>
           ) : (
-            <button className="btn" type="button" aria-expanded={preview} onClick={() => setPreview(!preview)}>
-              {preview ? "Close website preview" : "Open website preview"}
+            <button
+              className="btn"
+              type="button"
+              aria-expanded={preview.kind === "ready"}
+              disabled={busy || preview.kind === "loading"}
+              onClick={() => {
+                if (preview.kind === "ready") setPreview({ kind: "closed" });
+                else void openWebsite();
+              }}
+            >
+              {preview.kind === "ready" && "Close website preview"}
+              {preview.kind === "closed" && "Open website preview"}
+              {preview.kind === "loading" && "Opening website preview…"}
+              {preview.kind === "failed" && "Retry"}
             </button>
           )}
-          {preview && (
+          {preview.kind === "failed" && <p role="alert">Could not open the website preview. Try again.</p>}
+          {preview.kind === "ready" && (
             <iframe
               title="Private website preview"
               className="doc-chat__website-preview"
               sandbox=""
-              src={preview_href}
+              srcDoc={preview.html}
               onLoad={() => setReviewed(true)}
             />
           )}

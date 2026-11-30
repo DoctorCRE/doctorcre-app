@@ -1943,10 +1943,8 @@ function selectWorkspaceTab(id) {
     if ($(`workspace-${tab.id}`)) $(`workspace-${tab.id}`).hidden = !selected;
   }
   placeFreshness(id);
-  if (id === 'overview') {
-    void dealCatchUpPanel?.refresh();
-    void dealSkillsPanel?.refresh();
-  }
+  if (id === 'overview') void dealCatchUpPanel?.refresh();
+  if (['overview', 'client-portal', 'tours'].includes(id)) void dealSkillsPanel?.refresh();
   if (id === 'plan') renderPlan(state.panelDetail);
   if (id === 'documents') void dealDocumentsPanel?.load();
   if (id === 'tours') void dealToursPanel?.load();
@@ -2496,8 +2494,8 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     <div data-detail-read="client-portal">${websiteSetup}</div>
     <div data-detail-read="updates">${renderDealUpdates(detail, Date.now(), { engineSignIn: engineMode, noteHtml: text => linkRecordNames(text, detail.record_links) })}</div>`}</section>
     <section id="workspace-documents" role="tabpanel" aria-labelledby="tab-documents" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Documents</h2></div>${detail.next_deal_saves ? '<div id="deal-document-upload"></div>' : ''}<div data-detail-read="filed-documents">${filedDocumentsHtml(detail.documents)}</div>` : ''}</section>
-    <section id="workspace-client-portal" role="tabpanel" aria-labelledby="tab-client-portal" hidden>${fromEngine ? `<div data-detail-read="client-website">${clientPortalHtml({ deal: d.id, url: d.client_portal_url, clientName: d.client_name })}</div><div id="deal-client-copy"></div>` : ''}</section>
-    <section id="workspace-tours" role="tabpanel" aria-labelledby="tab-tours" hidden>${engineMode ? '<p>Not available yet</p>' : ''}</section>
+    <section id="workspace-client-portal" role="tabpanel" aria-labelledby="tab-client-portal" hidden>${fromEngine ? `<div data-detail-read="client-website">${clientPortalHtml({ deal: d.id, url: d.client_portal_url, clientName: d.client_name })}</div>${engineMode ? '<div id="dealPortalWebsiteSkill"></div>' : ''}<div id="deal-client-copy"></div>` : ''}</section>
+    <section id="workspace-tours" role="tabpanel" aria-labelledby="tab-tours" hidden>${fromEngine && engineMode && planTours ? '<div id="dealToursWebsiteSkill"></div>' : ''}<div id="dealToursContent">${engineMode ? '<p>Not available yet</p>' : ''}</div></section>
     <section id="workspace-plan" role="tabpanel" aria-labelledby="tab-plan" hidden></section>
     <section id="workspace-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Activity</h2><button class="btn btn-quiet" type="button" data-activity-find>Find in Activity</button></div>${activityPanel(detail, planTours)}` : `<div data-detail-read="events">${workspaceEventsHtml(detail, nextItem)}</div>${renderDealTimeline(detail)}
       <h2>Correspondence &amp; notes</h2>
@@ -2903,8 +2901,10 @@ function paintPanel(detail) {
     };
     dealCatchUpPanel = mountDealCatchUp(catchUp, detail.deal.id, docRequest);
     const skills = $('dealSkills');
-    if (skills) dealSkillsPanel = mountDealSkills(skills, detail.deal.id,
-      () => Boolean(state.panelDetail?.deal.client_portal_url), docRequest);
+    if (skills) dealSkillsPanel = mountDealSkills({
+      overview: skills,
+      website: [$('dealPortalWebsiteSkill'), $('dealToursWebsiteSkill')].filter(Boolean),
+    }, detail.deal.id, () => Boolean(state.panelDetail?.deal.client_portal_url), docRequest);
   }
   loadSuggestionEmails(detail);
   mountActivityPane(detail);
@@ -2930,7 +2930,7 @@ function paintPanel(detail) {
     async load() {
       if (toursDisposed || toursLoading || toursMounted) return;
       toursLoading = true;
-      const root = $('workspace-tours');
+      const root = $('dealToursContent');
       root.textContent = 'Loading tours…';
       const toursUrl = `/deals?deal=${encodeURIComponent(detail.deal.id)}&tab=tours`;
       if (engineMode && property) {

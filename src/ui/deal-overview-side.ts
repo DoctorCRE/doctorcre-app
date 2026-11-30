@@ -362,7 +362,7 @@ const skillCompletion = {
 const skillDate = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric" });
 
 export function mountDealSkills(
-  host: HTMLElement,
+  hosts: { overview: HTMLElement; website: HTMLElement[] },
   dealId: string,
   hasWebsite: () => boolean,
   request: (path: string, init: RequestInit) => Promise<Response>,
@@ -373,8 +373,13 @@ export function mountDealSkills(
   const chatHref = (chat: string) => `/doc-chats?chat=${chat}${live ? "&mode=live" : ""}`;
   const skills = dealSkill.options.map((skill) => {
     const path = `/api/engine/doc/skill-sessions/deal/${dealId}/${skill}`;
-    const row = document.createElement("div");
-    host.append(row);
+    const placements = skill === "client_website" ? [hosts.overview, ...hosts.website] : [hosts.overview];
+    const rows = placements.map((host) => {
+      const row = document.createElement("div");
+      host.append(row);
+      return row;
+    });
+    const visible = () => rows.some((row) => !row.closest("[hidden]"));
     let session: z.infer<typeof dealSkillSession> | undefined;
     let reading = false;
     let starting = false;
@@ -383,7 +388,11 @@ export function mountDealSkills(
     let markup = "";
 
     function render() {
-      const action = skill === "client_website" && hasWebsite() ? "Update client website" : dealSkillActions[skill];
+      const published = skill === "client_website" && hasWebsite();
+      if (skill === "client_website") {
+        for (const host of hosts.website) host.hidden = published;
+      }
+      const action = published ? "Update client website" : dealSkillActions[skill];
       const chat = session?.conversation_id;
       const status =
         session?.state === "working"
@@ -399,10 +408,13 @@ export function mountDealSkills(
           : `<button class="btn" type="button"${starting || (!session && !failed) ? " disabled" : ""}>${action}</button>`;
       const html = next + (failed ? '<p role="status">Could not open this Doc skill. Try again.</p>' : "");
       if (html === markup) return;
-      const focused = row.contains(document.activeElement);
       markup = html;
-      row.innerHTML = html;
-      if (focused) row.querySelector<HTMLElement>("button:not(:disabled), a")?.focus({ preventScroll: true });
+      for (const row of rows) {
+        const focused = row.contains(document.activeElement);
+        row.innerHTML = html;
+        if (focused && !row.closest("[hidden]"))
+          row.querySelector<HTMLElement>("button:not(:disabled), a")?.focus({ preventScroll: true });
+      }
     }
 
     async function read(startKey?: string) {
@@ -422,7 +434,9 @@ export function mountDealSkills(
     }
 
     async function refresh() {
-      if (signal.aborted || reading || starting || host.closest("[hidden]")) return;
+      if (signal.aborted) return;
+      render();
+      if (reading || starting || !visible()) return;
       reading = true;
       try {
         const result = await read();
@@ -438,33 +452,31 @@ export function mountDealSkills(
       }
     }
 
-    row.addEventListener(
-      "click",
-      async (event) => {
-        if (!(event.target instanceof HTMLButtonElement) || starting) return;
-        if (!session && !key) {
-          await refresh();
-          return;
-        }
-        starting = true;
-        failed = false;
-        render();
-        try {
-          key ??= crypto.randomUUID();
-          const result = await read(key);
-          if (signal.aborted) return;
-          session = result;
-          key = undefined;
-          if (result.conversation_id && !host.closest("[hidden]")) location.assign(chatHref(result.conversation_id));
-        } catch {
-          if (!signal.aborted) failed = true;
-        } finally {
-          starting = false;
-          if (!signal.aborted) render();
-        }
-      },
-      { signal },
-    );
+    async function start(event: MouseEvent) {
+      const row = event.currentTarget;
+      if (!(row instanceof HTMLElement) || !(event.target instanceof HTMLButtonElement) || starting) return;
+      if (!session && !key) {
+        await refresh();
+        return;
+      }
+      starting = true;
+      failed = false;
+      render();
+      try {
+        key ??= crypto.randomUUID();
+        const result = await read(key);
+        if (signal.aborted) return;
+        session = result;
+        key = undefined;
+        if (result.conversation_id && !row.closest("[hidden]")) location.assign(chatHref(result.conversation_id));
+      } catch {
+        if (!signal.aborted) failed = true;
+      } finally {
+        starting = false;
+        if (!signal.aborted) render();
+      }
+    }
+    for (const row of rows) row.addEventListener("click", start, { signal });
     render();
     return { refresh, working: () => session?.state === "working" };
   });

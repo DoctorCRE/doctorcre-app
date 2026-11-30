@@ -1607,12 +1607,17 @@ test("Quick add saves a critical date on the open Deal", async (t) => {
   ]);
 });
 
-test("Deal Overview launches and reopens all three exact Doc skill sessions", async (t) => {
-  const skills = [
-    ["client_website", "Build client website", "Build client website", "00000000-0000-4000-8000-000000000081"],
-    ["compare_lois", "Compare LOIs", "Compare LOIs", "00000000-0000-4000-8000-000000000082"],
-    ["requirement_email", "Draft requirement email", "Draft requirement email", "00000000-0000-4000-8000-000000000083"],
-  ] as const;
+const docSkillFixtures = [
+  ["client_website", "Build client website", "Build client website", "00000000-0000-4000-8000-000000000081"],
+  ["compare_lois", "Compare LOIs", "Compare LOIs", "00000000-0000-4000-8000-000000000082"],
+  ["requirement_email", "Draft requirement email", "Draft requirement email", "00000000-0000-4000-8000-000000000083"],
+] as const;
+
+async function openDealWithDocSkills(
+  t: TestContext,
+  skills: readonly (typeof docSkillFixtures)[number][],
+  clientPortalUrl: string | null = null,
+) {
   const launches: string[] = [];
   const states = new Map<string, "working" | "waiting_on_you" | "done">();
   const created_at = "2026-11-25T17:00:00Z";
@@ -1622,7 +1627,7 @@ test("Deal Overview launches and reopens all three exact Doc skill sessions", as
     900,
     [],
     [],
-    { client_portal_url: null },
+    { client_portal_url: clientPortalUrl },
     { engineSignIn: true },
     {
       actor: () => "joe",
@@ -1670,6 +1675,12 @@ test("Deal Overview launches and reopens all three exact Doc skill sessions", as
       },
     },
   );
+  return { page, origin, launches, states };
+}
+
+test("Deal Overview launches and reopens all three exact Doc skill sessions", async (t) => {
+  const skills = docSkillFixtures;
+  const { page, origin, launches, states } = await openDealWithDocSkills(t, skills);
   const dealPage = `${origin}/deals?mode=live&deal=${dealId}`;
   const actions = page.getByRole("region", { name: "Ask Doc about this deal" });
   await page.getByText("Draft requirement email", { exact: true }).first().waitFor();
@@ -1697,4 +1708,51 @@ test("Deal Overview launches and reopens all three exact Doc skill sessions", as
   );
   await page.locator("#requirementEmail summary").click();
   await expect(page.getByRole("button", { name: "Copy email draft" })).toBeVisible();
+});
+
+for (const [tab, name] of [
+  ["client-portal", "Client portal"],
+  ["tours", "Tours"],
+] as const) {
+  test(`${name} launches and reopens the exact client website skill session`, async (t) => {
+    const website = docSkillFixtures[0];
+    const [skill, title, , chat] = website;
+    const { page, origin, launches, states } = await openDealWithDocSkills(t, [website]);
+    const panel = page.getByRole("tabpanel", { name });
+    await page.getByRole("tab", { name, exact: true }).click();
+    if (tab === "tours") await expect(panel.getByRole("button", { name: "Plan tour" })).toBeVisible();
+    await panel.getByRole("button", { name: title, exact: true }).click({ timeout: 5000 });
+    await page.waitForURL(`**/doc-chats?*chat=${chat}*`);
+    await expect(page.getByText(`Exact ${title} chat`)).toBeVisible();
+    for (const [state, label] of [
+      ["working", "Started"],
+      ["waiting_on_you", "Needs your input"],
+      ["done", "Built Nov 25"],
+    ] as const) {
+      states.set(skill, state);
+      await page.goto(`${origin}/deals?mode=live&deal=${dealId}&tab=${tab}`);
+      await panel.getByRole("link", { name: `${title} · ${label}`, exact: true }).click({ timeout: 5000 });
+      await page.waitForURL(`**/doc-chats?*chat=${chat}*`);
+      await expect(page.getByText(`Exact ${title} chat`)).toBeVisible();
+    }
+    await page.goto(`${origin}/deals?mode=live&deal=${dealId}`);
+    await expect(page.getByRole("link", { name: `${title} · Built Nov 25`, exact: true })).toBeVisible();
+    states.set(skill, "waiting_on_you");
+    await page.getByRole("tab", { name, exact: true }).click();
+    await expect(panel.getByRole("link", { name: `${title} · Needs your input`, exact: true })).toBeVisible();
+    assert.deepEqual(launches, [skill]);
+  });
+}
+
+test("a deal with a published website offers the update skill only in Overview", async (t) => {
+  const { page } = await openDealWithDocSkills(t, [docSkillFixtures[0]], "https://example.com/portal/cedar");
+  await expect(page.getByRole("button", { name: "Update client website", exact: true })).toBeEnabled();
+  for (const name of ["Client portal", "Tours"]) {
+    await page.getByRole("tab", { name, exact: true }).click();
+    const panel = page.getByRole("tabpanel", { name });
+    await expect(
+      panel.getByRole("button", { name: name === "Tours" ? "Plan tour" : "Copy client link" }),
+    ).toBeVisible();
+    await expect(panel.getByRole("button", { name: /client website/i })).toHaveCount(0);
+  }
 });
