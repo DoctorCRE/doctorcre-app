@@ -5,6 +5,7 @@ import { expect, type Locator } from "@playwright/test";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
 import { chromium, pausedClock } from "./browser-harness.mjs";
+import { directoryFixture } from "./fixtures/vendor-directory.synthetic.mjs";
 import { FixtureHtmlRewriter } from "./fixtures/worker-html.ts";
 import { detail, emptyQuietFollowUps, lead, workspace } from "./leads-workspace-fixture.mjs";
 
@@ -5210,7 +5211,7 @@ function newEmailCard() {
   };
 }
 
-function emailTurn(card: ReturnType<typeof newEmailCard>) {
+function emailTurn<T extends { recipients: string[]; subject: string; body: string }>(card: T) {
   return {
     ...answeredTurn,
     idempotency_key: id,
@@ -5440,6 +5441,327 @@ for (const width of [1440, 1280, 390]) {
       await page.locator(`[data-lead-id="${second.id}"]`).getByRole("button", { name, exact: true }).click();
       await expect(page.getByText("No captured correspondence", { exact: true })).toBeVisible();
       await expect(filedEntry).toHaveCount(0);
+      assert.deepEqual(errors, []);
+    });
+  }
+}
+
+for (const width of [1440, 1280, 390]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Vendor outreach reopens and files on the exact vendor at ${width}px in ${theme}`, async (t) => {
+      const vendorId = "00000000-0000-4000-8000-000000000001";
+      const canonicalId = "00000000-0000-4000-8000-000000000003";
+      const name = "Example Equipment";
+      const title = `Email to ${name}`;
+      const vendorHref = `/vendors?record=${canonicalId}`;
+      const detailHref = `/vendors?record=${vendorId}&mode=live`;
+      const skill = { kind: "vendor", id: canonicalId, skill: "vendor_outreach" };
+      const skillPath = `/api/engine/doc/skill-sessions/vendor/${canonicalId}/vendor_outreach`;
+      const source = { ref: { kind: "vendor", id: canonicalId }, label: name, href: vendorHref };
+      const contacts = [
+        { contact_id: "00000000-0000-4000-8000-000000000061", name: "Example Ada", email: "ada@example.test" },
+        { contact_id: "00000000-0000-4000-8000-000000000062", name: "Example Jo", email: "jo@example.test" },
+      ] as const;
+      const hold = "Example contact requested a pause.";
+      let state = "idle";
+      let readiness = "ready";
+      let approvalHeld = false;
+      let emailSaved = false;
+      const newContact = width === 390 && theme === "dark";
+      const chooseContact = width === 1280 && theme === "dark";
+      const firstCopy = {
+        draft_id: "00000000-0000-4000-8000-000000000081",
+        attempt_id: "00000000-0000-4000-8000-000000000084",
+        version: 2,
+      };
+      const outcomes = [
+        {
+          ...firstCopy,
+          recipient: contacts[0].email,
+          outcome: "failed",
+          retry_eligible: true,
+          email_activity_id: null,
+          refusal_reason: "recipient_blocked",
+          failure_reason: hold,
+        },
+        {
+          ...firstCopy,
+          draft_id: "00000000-0000-4000-8000-000000000082",
+          attempt_id: "00000000-0000-4000-8000-000000000085",
+          recipient: contacts[1].email,
+          outcome: "confirmed_sent",
+          retry_eligible: false,
+          email_activity_id: filedEmailId,
+          refusal_reason: null,
+          failure_reason: null,
+        },
+      ];
+      const copies: typeof outcomes = [];
+      const recipients: string[] = [contacts[0].email];
+      let draft = {
+        ...newEmailCard(),
+        copies,
+        target_kind: "vendor",
+        target_id: canonicalId,
+        recipients,
+      };
+      let launches = 0;
+      const sends: string[] = [];
+      const commands: unknown[] = [];
+      const outreach = () => ({
+        state,
+        readiness,
+        conversation_id: launches ? id : null,
+        completed_at: state === "done" ? "2026-10-01T16:30:00Z" : null,
+        hold_reason: readiness === "blocked" ? hold : null,
+        eligible_contacts: readiness === "ready" ? contacts : [],
+      });
+      const { page, origin } = await docChatFixture(
+        t,
+        async (request) => {
+          const url = new URL(request.url);
+          const path = url.pathname;
+          if (path === `/api/engine/vendors/${canonicalId}/emails/${filedEmailId}`) {
+            assert.deepEqual(sends, [contacts[1].email]);
+            return Response.json({
+              thread: [{ activity_id: filedEmailId, happened_at: created_at, body: draft.body, folded: "" }],
+            });
+          }
+          if (path.startsWith("/api/engine/vendors")) {
+            url.pathname = path.replace("/api/engine", "/api/v1/business");
+            const payload = directoryFixture(url.href);
+            if (path.endsWith(vendorId) || path.endsWith(canonicalId)) {
+              assert.ok(payload.record && typeof payload.record === "object");
+              const person = (id: string, name: string, email: string | null) => ({
+                company: { id: canonicalId, name: source.label },
+                contact: { id, name, email, phone: null, cell: null },
+                office: null,
+                research: { status: "not_researched", finding_id: null, observed_at: null, expires_on: null },
+              });
+              const people = [person(contacts[0].contact_id, contacts[0].name, emailSaved ? contacts[0].email : null)];
+              if (chooseContact || readiness !== "no_email")
+                people.push(
+                  person(
+                    "00000000-0000-4000-8000-000000000089",
+                    "Example held contact",
+                    readiness === "no_email" ? null : "held@example.test",
+                  ),
+                );
+              Object.assign(payload.record, {
+                name,
+                party_id: canonicalId,
+                outreach: outreach(),
+                people: newContact && !emailSaved ? [] : people,
+              });
+            }
+            return Response.json(payload);
+          }
+          if (path === "/api/engine/parties" && request.method === "POST") {
+            assert.ok(newContact);
+            const { idempotency_key, ...contact } = await request.json();
+            assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+            assert.deepEqual(contact, {
+              kind: "person",
+              company_id: canonicalId,
+              name: contacts[0].name,
+              email: contacts[0].email,
+            });
+            emailSaved = true;
+            readiness = "ready";
+            return Response.json({ party_id: contacts[0].contact_id });
+          }
+          if (path === `/api/engine/parties/${contacts[0].contact_id}`) {
+            if (request.method === "POST") {
+              const { idempotency_key, email } = await request.json();
+              assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+              assert.deepEqual(email, { from: null, to: contacts[0].email });
+              emailSaved = true;
+              readiness = "ready";
+            }
+            return Response.json({
+              party_id: contacts[0].contact_id,
+              name: contacts[0].name,
+              email: emailSaved ? contacts[0].email : null,
+            });
+          }
+          if (path === `/api/engine/parties/${canonicalId}`)
+            return Response.json({ vendor: { relationship_level: 3, disposition: null } });
+          if (path === skillPath) {
+            if (request.method === "POST") {
+              assert.equal(state, "idle");
+              assert.equal(readiness, "ready");
+              assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+              const { idempotency_key, ...rest } = await request.json();
+              assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+              assert.deepEqual(rest, {});
+              launches++;
+              state = "working";
+            }
+            return Response.json({ skill: skill.skill, title, record: source, ...outreach() });
+          }
+          if (path === "/api/engine/doc/conversations")
+            return Response.json({ conversations: [conversation], next_before: null });
+          if (path === detailPath) {
+            const turn = emailTurn(draft);
+            return Response.json({
+              conversation,
+              turns: [
+                {
+                  ...turn,
+                  context: skill,
+                  question: title,
+                  answer: { ...turn.answer, sources: [source], proposal: { ...turn.answer.proposal, target: source } },
+                },
+              ],
+            });
+          }
+          if (path === emailDraftPath) return Response.json(draft);
+          if (path === `${emailDraftPath}/approval`) {
+            const { idempotency_key, version, recipients, subject, body } = await request.json();
+            assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+            assert.equal(version, draft.version);
+            commands.push({ recipients, subject, body });
+            if (approvalHeld)
+              return Response.json(
+                { error: "draft_changed", reason: "recipient_blocked", hold_reason: hold },
+                { status: 409 },
+              );
+            assert.deepEqual(recipients, [contacts[0].email, contacts[1].email]);
+            sends.push(contacts[1].email);
+            draft = {
+              ...draft,
+              recipients,
+              subject,
+              body,
+              approved: true,
+              version: version + 1,
+              copies: outcomes,
+            };
+            return Response.json({
+              ...draft,
+              copies: draft.copies.map((copy) => ({
+                ...copy,
+                outcome: "pending",
+                attempt_id: null,
+                retry_eligible: false,
+                email_activity_id: null,
+                refusal_reason: null,
+                failure_reason: null,
+              })),
+            });
+          }
+          return Response.json({});
+        },
+        undefined,
+        { settings: true, viewport: { width, height: 900 }, hasTouch: width === 390 },
+      );
+      await page.route("https://fonts.googleapis.com/**", (route) =>
+        route.fulfill({ contentType: "text/css", body: "" }),
+      );
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("console", (message) => {
+        if (message.type() !== "error") return;
+        if (message.location().url.endsWith(`${emailDraftPath}/approval`) && message.text().includes("409")) return;
+        errors.push(message.text());
+      });
+      page.on("response", (response) => {
+        if (response.status() === 404) errors.push(response.url());
+      });
+      await page.addInitScript((value) => {
+        document.addEventListener("securitypolicyviolation", (event) => {
+          if (event.blockedURI === "eval") console.error("Vendor outreach attempted to evaluate JavaScript");
+        });
+        localStorage.setItem(
+          "doctorcre.visual-preferences",
+          JSON.stringify({ theme: value, walkthroughSeen: { joe: true } }),
+        );
+      }, theme);
+      const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      const vendor = page.locator("#recordPanel");
+      const launch = vendor.getByRole("button", { name: "Draft email", exact: true });
+      readiness = "no_email";
+      await page.goto(origin + detailHref);
+      await expect(vendor.getByText("No email on file")).toBeVisible({ timeout: 3000 });
+      const addEmail = chooseContact
+        ? vendor.getByText("Add email", { exact: true })
+        : vendor.getByRole("button", { name: "Add email", exact: true });
+      await expect(addEmail).toBeVisible();
+      await expect(launch).toHaveCount(0);
+      await addEmail.click();
+      if (chooseContact) await vendor.getByRole("button", { name: contacts[0].name }).click();
+      const editor = page.getByRole("dialog", {
+        name: newContact ? "Add vendor contact" : "Add email for Example Ada",
+      });
+      if (newContact) await editor.getByRole("textbox", { name: "Name" }).fill(contacts[0].name);
+      await editor.getByRole("textbox", { name: "Email" }).fill(contacts[0].email);
+      await editor.getByRole("button", { name: newContact ? "Save contact" : "Save email" }).click();
+      await expect(launch).toBeVisible();
+      assert.ok(emailSaved);
+      readiness = "blocked";
+      await page.reload();
+      await expect(vendor.getByText(hold)).toBeVisible();
+      await expect(launch).toHaveCount(0);
+      assert.equal(launches, 0);
+      readiness = "ready";
+      await page.reload();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(launch).toBeVisible();
+      if (width === 390)
+        await expect.poll(async () => (await launch.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      assert.ok(await fits());
+      await launch.click();
+      await expect(page).toHaveURL(new RegExp(`/doc-chats\\?chat=${id}`));
+      for (const [active, label] of [
+        ["working", /Working/],
+        ["idle", /^Draft email$/],
+        ["needs_input", /Needs input/],
+        ["done", /Done.*Oct 1, 2026/],
+      ] as const) {
+        state = active;
+        await page.goto(origin + detailHref);
+        await page.reload();
+        await vendor.getByRole("link", { name: label }).click();
+        await expect(page).toHaveURL(new RegExp(`/doc-chats\\?chat=${id}`));
+      }
+      assert.equal(launches, 1);
+      await expect(page.locator("#docTitle")).toContainText(title);
+      const card = page.getByRole("region", { name: "Email draft" });
+      const ada = card.getByText("Example Ada", { exact: true });
+      const jo = card.getByText("Example Jo", { exact: true });
+      await expect(ada).toBeVisible();
+      await expect(jo).toBeVisible();
+      await expect(card.getByRole("checkbox")).toHaveCount(2);
+      await expect(card.getByRole("textbox", { name: "To", exact: true })).toHaveCount(0);
+      if (width === 390) {
+        const joLabel = card.locator("label").filter({ hasText: "Example Jo" });
+        await expect.poll(async () => (await joLabel.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      }
+      await ada.click();
+      await jo.click();
+      await card.getByLabel("Subject").fill("Example edited outreach");
+      await card.getByLabel("Body", { exact: true }).fill("Example vendor email filed on the exact card.");
+      const approve = card.getByRole("button", { name: "Approve and send" });
+      approvalHeld = true;
+      await approve.click();
+      await expect(card.getByRole("alert")).toHaveText(hold);
+      assert.deepEqual(sends, []);
+      approvalHeld = false;
+      await ada.click();
+      await approve.click();
+      const sent = card.getByRole("link", { name: "Confirmed sent" });
+      await expect(sent).toHaveAttribute("href", `${vendorHref}&email=${filedEmailId}`);
+      await expect(card.getByRole("listitem").filter({ hasText: contacts[0].email }).getByText(hold)).toBeVisible();
+      assert.deepEqual(commands, [
+        { recipients: [contacts[1].email], subject: draft.subject, body: draft.body },
+        { recipients: [contacts[0].email, contacts[1].email], subject: draft.subject, body: draft.body },
+      ]);
+      assert.ok(await fits());
+      await sent.click();
+      await expect(page).toHaveURL(new RegExp(`/vendors\\?record=${canonicalId}&email=${filedEmailId}`));
+      await expect(vendor.getByRole("heading", { name: "Conversations" })).toBeVisible();
+      await expect(vendor.locator(`[data-vendor-entry="${filedEmailId}"]`).getByText(draft.body)).toBeVisible();
+      assert.ok(await fits());
       assert.deepEqual(errors, []);
     });
   }

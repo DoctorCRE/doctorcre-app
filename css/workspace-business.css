@@ -778,3 +778,8 @@ body[data-card-open] .app-layout-main { padding-inline-end: calc(clamp(340px, 28
 html[data-vendor-territory-tiles] .business-shell:has(.vendor-territories:not([hidden])) .search-dock:not(:has(.field-search)) {
   display: none;
 }
+
+.vendor-outreach { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block-end: var(--space-3); overflow-wrap: anywhere; }
+.vendor-outreach p, .vendor-outreach .action { margin: 0; }
+.record-panel-body .vendor-outreach :is(.action, summary) { min-height: max(44px, var(--touch)); }
+.vendor-email-contacts { display: flex; flex-wrap: wrap; gap: var(--space-2); }

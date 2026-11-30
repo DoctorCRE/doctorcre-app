@@ -39,6 +39,7 @@ import {
 } from "./workspace-business-model.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountNotificationBadge } from "./shell.js";
+import { privateSession } from "./private-session.js";
 import { pageScroller } from "./touch-layout.js";
 import { emailConversation } from './ui-deal-suggestion-email.generated.js';
 import { activityCopy, activityRequest, activityState } from "./record-activity-model.js";
@@ -315,10 +316,17 @@ let searchTimer = null;
 let dealroomClientPromise = null;
 const initialBootMode = resolveDealroomBoot(window.location);
 // Party saves land in the new database, so the controls follow the Clients and Vendors switch.
-const partySavesOn = () => initialBootMode.mode === "live" && document.documentElement.hasAttribute("data-clients-vendors-from-engine");
+const vendorOutreachOn = () => datasetForPath(location.pathname) === "vendors" && initialBootMode.mode === "live" &&
+  document.documentElement.dataset.partnerSignIn === "engine";
+const vendorLiveQuery = vendorOutreachOn() && new URLSearchParams(location.search).get("mode") === "live";
+const partySavesOn = () => vendorOutreachOn() ||
+  (initialBootMode.mode === "live" && document.documentElement.hasAttribute("data-clients-vendors-from-engine"));
 // A deal's vendors are deal saves too, so they also need the deal-saves switch.
 const dealPartySavesOn = () => partySavesOn() && document.documentElement.hasAttribute("data-deals-saves-from-engine");
 let partyEditor = null;
+let vendorOutreachAction;
+let vendorOutreachSession;
+let openingOutreach = null;
 
 /**
  * The one dealroom client this page builds, for the MCP reads it makes (the
@@ -563,6 +571,91 @@ function loanProgramsHtml(record) {
           }).join('')}</ul>` : ''}<a href="${href}&amp;edit=1">Propose term edit</a></li>`;
       }).join('')}</ul>` : '<p>No sourced terms yet.</p>'}
     </details>`).join('')}</div>`;
+}
+
+function outreachHref(chatId) {
+  const query = new URLSearchParams({ chat: chatId });
+  if (vendorLiveQuery) query.set("mode", "live");
+  return `/doc-chats?${query}`;
+}
+
+function addVendorEmailHtml(record) {
+  const contacts = record.people?.filter(({ contact }) => !contact.email) ?? [];
+  const button = (id, label) =>
+    `<button type="button" class="action secondary-action" data-add-vendor-email="${escapeHtml(id)}">${escapeHtml(label)}</button>`;
+  if (contacts.length <= 1) {
+    return button(contacts[0]?.contact.id ?? (record.party_kind === "person" ? record.party_id ?? record.id : ""), "Add email");
+  }
+  return `<details class="record-details" data-details-key="add-email"><summary>Add email</summary><div class="vendor-email-contacts">${contacts.map(({ contact }) => button(contact.id, withoutRecordCodes(contact.name))).join("")}</div></details>`;
+}
+
+function vendorOutreachHtml(record) {
+  if (!vendorOutreachOn()) return "";
+  const action = vendorOutreachAction?.(record);
+  if (!action) return "";
+  let content;
+  switch (action.kind) {
+    case "blocked":
+      content = `<p>Do not contact${action.reason ? `: ${escapeHtml(action.reason)}` : ""}</p>`;
+      break;
+    case "add_email":
+      content = `<p>No email on file</p>${addVendorEmailHtml(record)}`;
+      break;
+    case "launch":
+      content = `<button type="button" class="action primary-action" data-launch-vendor-email${openingOutreach?.recordId === record.id ? " disabled" : ""}>Draft email</button>`;
+      break;
+    case "reopen": {
+      const status = { working: "Working", needs_input: "Needs input", done: "Done" }[action.state];
+      const date = action.state === "done" && action.completedAt && formatDay(action.completedAt);
+      content = `<a class="action primary-action" href="${escapeHtml(outreachHref(action.chatId))}">Draft email${status ? ` · ${status}` : ""}${date ? ` ${escapeHtml(date)}` : ""}</a>`;
+      break;
+    }
+  }
+  return `<div class="vendor-outreach">${content}</div>`;
+}
+
+async function launchVendorEmail() {
+  const record = view.record.payload?.record;
+  const action = vendorOutreachOn() && vendorOutreachAction?.(record);
+  if (action?.kind !== "launch" || openingOutreach?.recordId === record.id) return;
+  const session = privateSession();
+  if (!session) return;
+  const attempt = { recordId: record.id, generation: view.sessionGeneration };
+  const current = () => !view.signedOut && view.sessionGeneration === attempt.generation &&
+    view.dataset === "vendors" && view.recordId === record.id && openingOutreach === attempt;
+  openingOutreach = attempt;
+  const button = dom.panelBody.querySelector("[data-launch-vendor-email]");
+  if (button) button.disabled = true;
+  setPanelStatus("Opening Ask Doc…");
+  try {
+    const { actor } = await session.verify({ fresh: true, waitForBudget: true });
+    if (!current() || actor.slug !== view.record.payload?.viewer) return;
+    const response = await session.fetch(`/api/engine/doc/skill-sessions/vendor/${action.vendorId}/vendor_outreach`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ idempotency_key: crypto.randomUUID() }),
+      signal: AbortSignal.timeout(12_000),
+    }, { waitForBudget: true });
+    const body = await response.json();
+    const verified = await session.verify({ fresh: true, waitForBudget: true });
+    if (!current() || verified.actor.slug !== actor.slug) return;
+    if (response.status === 409 && body?.error === "target_changed") {
+      void loadRecord(record.id);
+      return;
+    }
+    const result = response.ok && vendorOutreachSession.safeParse(body).data;
+    if (!result || result.record.ref.id !== action.vendorId || !result.conversation_id)
+      throw new Error("Vendor outreach unavailable");
+    location.assign(outreachHref(result.conversation_id));
+  } catch {
+    if (current()) setPanelStatus("Couldn’t open Ask Doc. Try again.");
+  } finally {
+    if (current()) {
+      const launch = dom.panelBody.querySelector("[data-launch-vendor-email]");
+      if (launch) launch.disabled = false;
+    }
+    if (openingOutreach === attempt) openingOutreach = null;
+  }
 }
 
 function vendorContactsHtml(record) {
@@ -1372,7 +1465,7 @@ function renderRecordPanel() {
     }).join("");
   if (dom.panelBody) {
     // docs/screens/vendors.md orders the card: Relationships follows Conversations.
-    dom.panelBody.innerHTML = `${dataset === 'vendors' ? vendorContactsHtml(payload.record) + conversationsHtml(payload.record) + '<section id="cardSectionSlot"></section>' + partnershipHtml(payload.record) : '<section id="cardSectionSlot"></section>'}<div class="detail-columns">${sections}</div>${dataset === "clients" ? clientNote(payload.record) : ""}${referenceDetails}${activityHtml(payload.record.id)}<p class="observed">${escapeHtml(updatedLabel(payload.source?.observed_at, BUSINESS_TIME_ZONE))}</p>`;
+    dom.panelBody.innerHTML = `${dataset === 'vendors' ? vendorOutreachHtml(payload.record) + vendorContactsHtml(payload.record) + conversationsHtml(payload.record) + '<section id="cardSectionSlot"></section>' + partnershipHtml(payload.record) : '<section id="cardSectionSlot"></section>'}<div class="detail-columns">${sections}</div>${dataset === "clients" ? clientNote(payload.record) : ""}${referenceDetails}${activityHtml(payload.record.id)}<p class="observed">${escapeHtml(updatedLabel(payload.source?.observed_at, BUSINESS_TIME_ZONE))}</p>`;
     dom.panelBody.dataset.recordId = payload.record.id;
     dom.panelBody.querySelector("#cardSectionSlot")?.replaceWith(cardSectionHost(dataset, payload.record));
     restorePanelState();
@@ -1664,7 +1757,10 @@ function applyLocation({ reason = "initial", restoreScroll = null } = {}) {
   const linkedEmail = parsed.dataset === "vendors" && parsed.recordId ? new URLSearchParams(window.location.search).get("email") : null;
   const filedEmail = UUID.test(linkedEmail ?? "") ? linkedEmail.toLowerCase() : null;
   const email = filedEmail ?? linkedEmail;
-  const wantedHref = viewHref(parsed.query, parsed.recordId) + (email ? `&${new URLSearchParams({ email })}` : "");
+  const wanted = new URL(viewHref(parsed.query, parsed.recordId), location.origin);
+  if (email) wanted.searchParams.set("email", email);
+  if (vendorLiveQuery && parsed.dataset === "vendors") wanted.searchParams.set("mode", "live");
+  const wantedHref = wanted.pathname + wanted.search;
   if (wantedHref !== currentHref()) {
     window.history.replaceState({ ...(window.history.state || {}) }, "", wantedHref);
   }
@@ -1883,6 +1979,9 @@ function wireControls() {
     if (event.target.closest("#recordActions button")) closePanelMenu();
     const copy = event.target.closest("[data-copy-record-link]");
     if (copy) return void copyRecordLink();
+    if (event.target.closest("[data-launch-vendor-email]")) return void launchVendorEmail();
+    const addEmail = event.target.closest("[data-add-vendor-email]");
+    if (addEmail) return partyEditor?.addContactEmail(addEmail.dataset.addVendorEmail, addEmail);
     const edit = event.target.closest("[data-party-edit]");
     if (edit) return partyEditor?.edit();
     if (event.target.closest("[data-party-link]")) return partyEditor?.link(view.record.payload?.record?.name ?? "");
@@ -1940,15 +2039,17 @@ function start() {
     return;
   }
   if ("scrollRestoration" in window.history) window.history.scrollRestoration = "manual";
-  if (partySavesOn()) import("./ui-party-editor.generated.js").then(({ mountPartyEditor }) => {
-    partyEditor = mountPartyEditor({
+  if (partySavesOn()) import("./ui-party-editor.generated.js").then((module) => {
+    ({ vendorOutreachAction, vendorOutreachSession } = module);
+    partyEditor = module.mountPartyEditor({
       document, client: dealroomClient, dataset: () => view.dataset, facets: () => view.facets, phoneLabel,
       // A drawer opened by an old UUID answers that UUID as its id; party_id is the id the party saves take.
       recordParty: () => { const record = view.record.payload?.record; return record?.party_id ?? record?.id ?? null; },
       saved: (id, dataset) => {
         if (dataset !== view.dataset) return navigate(viewHref(defaultQuery(dataset), id));
-        if (view.recordId === id) loadRecord(id);
-        else navigate(viewHref(view.query, id));
+        if (view.recordId === id || (dataset === "vendors" && view.record.payload?.record?.party_id === id)) {
+          loadRecord(view.recordId);
+        } else navigate(viewHref(view.query, id));
         loadList("background");
       },
     });

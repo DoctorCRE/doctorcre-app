@@ -472,6 +472,40 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
     };
   }
 
+  async function openContactEmail(vendorId: string, contactId: string, from: Element) {
+    setOpening(true);
+    const contact = contactOf(await read(contactId));
+    setOpening(false);
+    if (recordParty() !== vendorId || dialog.open) return;
+    if (!contact) {
+      show(
+        "Add email",
+        "<p>This contact could not be opened. Try again.</p>",
+        "Close",
+        async () => dialog.close(),
+        from,
+      );
+      return;
+    }
+    const form = show(
+      `Add email for ${contact.name}`,
+      field("Email", "email", input("email", contact.email, 'required type="email" autocomplete="off"')),
+      "Save email",
+      async (form) => {
+        const email = value(form, "email");
+        if (!email) return refuse(form, { ok: false, problem: { error: "missing_required", fields: ["email"] } });
+        if (email === contact.email) return done(vendorId);
+        const result = await save(`parties/${contactId}`, "contact", "party_id", {
+          email: { from: contact.email, to: email },
+        });
+        if (result.ok) done(vendorId);
+        else refuse(form, result);
+      },
+      from,
+    );
+    form.querySelector<HTMLInputElement>("#party-email")?.focus();
+  }
+
   async function openEdit(partyId: string) {
     const kind = dataset();
     setOpening(true);
@@ -664,6 +698,37 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
     actionsHtml() {
       return `<div class="party-record-actions"><button type="button" class="action secondary-action" data-party-edit${opening ? " disabled" : ""}>${editLabel()}</button><button type="button" class="action secondary-action" data-party-link>Link to someone</button></div>`;
     },
+    addContactEmail(contactId: string, from: Element) {
+      const vendorId = recordParty();
+      if (!vendorId || opening || dialog.open) return;
+      if (contactId) void openContactEmail(vendorId, contactId, from);
+      else {
+        show(
+          "Add vendor contact",
+          field("Name", "name", input("name", "", 'required maxlength="200" autocomplete="off"')) +
+            field("Email", "email", input("email", "", 'required type="email" autocomplete="off"')),
+          "Save contact",
+          async (form) => {
+            const name = value(form, "name");
+            const email = value(form, "email");
+            if (!name || !email)
+              return refuse(form, {
+                ok: false,
+                problem: { error: "missing_required", fields: [!name ? "name" : "email"] },
+              });
+            const result = await save("parties", "contact", "party_id", {
+              kind: "person",
+              company_id: vendorId,
+              name,
+              email,
+            });
+            if (result.ok) done(vendorId);
+            else refuse(form, result);
+          },
+          from,
+        );
+      }
+    },
     edit() {
       const partyId = recordParty();
       if (partyId && !opening && !dialog.open) void openEdit(partyId);
@@ -694,3 +759,5 @@ export function mountPartyEditor({ document, client, dataset, facets, saved, rec
     },
   };
 }
+
+export { vendorOutreachAction, vendorOutreachSession } from "./vendor-relationship.ts";

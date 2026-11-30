@@ -29,6 +29,7 @@ import {
 import { ApprovalDetails, type ApprovalScope, approvalScope } from "./doc-link-settings";
 import { DocModelPicker, SecondOpinionPicker, secondOpinionProviders } from "./doc-model-picker";
 import { isTextEntry, submitOnEnter } from "./keyboard-input";
+import { vendorOutreachSession } from "./vendor-relationship.ts";
 import { refreshWhileVisible } from "./visible-refresh";
 
 // The app's Content Security Policy blocks dynamic code evaluation.
@@ -65,6 +66,7 @@ const filedDocument = z.object({
   name: z.string(),
 });
 const skillContext = recordRef.extend({ skill: z.string(), documents: z.array(filedDocument).optional() });
+const vendorOutreach = z.object({ kind: z.literal("vendor"), id: z.guid(), skill: z.literal("vendor_outreach") });
 const leadOutreach = z.object({ kind: z.literal("lead"), id: z.guid(), skill: z.literal("lead_outreach") });
 const leadOutreachSession = z.object({
   skill: leadOutreach.shape.skill,
@@ -75,8 +77,11 @@ const leadOutreachSession = z.object({
 const emailSkill = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("deal"), id: z.guid(), skill: z.literal("requirement_email") }),
   leadOutreach,
-  z.object({ kind: z.literal("vendor"), id: z.guid(), skill: z.literal("vendor_outreach") }),
+  vendorOutreach,
 ]);
+const outreachContext = z.union([leadOutreach, vendorOutreach]);
+type OutreachSession = z.infer<typeof leadOutreachSession> | z.infer<typeof vendorOutreachSession>;
+type VendorOutreachSession = z.infer<typeof vendorOutreachSession>;
 const emailField = z.enum(["recipients", "subject", "body"]);
 const emailRevisionContext = emailSkill.and(
   z.object({
@@ -1788,12 +1793,14 @@ function emailRecipients(value: string) {
 
 function EmailDraftCard({
   draft,
+  vendorOutreach,
   targetLabel,
   disabled,
   storage,
   onRevise,
 }: {
   draft: EmailDraft;
+  vendorOutreach: VendorOutreachSession | undefined;
   targetLabel: string | undefined;
   storage: (field: "doc-email-action", id: string) => TextDraft;
   disabled: boolean;
@@ -1823,6 +1830,12 @@ function EmailDraftCard({
   const pending = card.copies.some(({ outcome }) => outcome === "pending");
   const inputs = { recipients: card.recipients.join(", "), subject: card.subject, body: card.body, ...edits?.values };
   const locked = disabled || busy || notice?.kind === "uncertain" || notice?.kind === "stale";
+  const chooseVendorRecipients = card.target_kind === "vendor" && !card.approved;
+  const eligibleContacts = vendorOutreach?.eligible_contacts ?? [];
+  const selectedRecipients = emailRecipients(inputs.recipients);
+  const recipientsEligible =
+    selectedRecipients.length > 0 &&
+    selectedRecipients.every((recipient) => eligibleContacts.some(({ email }) => email === recipient));
   const version = edits?.version ?? card.version;
 
   useEffect(() => () => request.current?.abort(), []);
@@ -1923,7 +1936,7 @@ function EmailDraftCard({
   }
 
   function save(kind: "edit" | "approval") {
-    if (locked || card.approved) return;
+    if (locked || card.approved || (chooseVendorRecipients && !recipientsEligible)) return;
     const recipients = emailRecipients(inputs.recipients);
     if (!recipients.length || !inputs.subject.trim() || !inputs.body.trim()) {
       setNotice({ kind: "message", text: "Enter at least one To address, a subject and an email body." });
@@ -1978,8 +1991,39 @@ function EmailDraftCard({
         </a>{" "}
         when sent
       </p>
+      {chooseVendorRecipients && (
+        <fieldset disabled={locked} className="doc-chat__vendor-recipients">
+          <legend>To</legend>
+          {eligibleContacts.map(({ contact_id, email, name }) => (
+            <label key={`${contact_id}:${email}`}>
+              <input
+                type="checkbox"
+                checked={selectedRecipients.includes(email)}
+                onChange={(event) => {
+                  const checked = event.currentTarget.checked;
+                  const addresses = eligibleContacts
+                    .map((contact) => contact.email)
+                    .filter((address) => (address === email ? checked : selectedRecipients.includes(address)));
+                  change("recipients", [...new Set(addresses)].join(", "));
+                }}
+              />
+              <span>
+                <span>{name}</span>
+                <small>{email}</small>
+              </span>
+            </label>
+          ))}
+          {!notice && !recipientsEligible && (
+            <p role="status">
+              {vendorOutreach?.hold_reason ??
+                (eligibleContacts.length ? "Choose an eligible contact." : "No eligible contacts are available.")}
+            </p>
+          )}
+        </fieldset>
+      )}
       <fieldset disabled={!card.approved && locked}>
         {emailField.options.map((field) => {
+          if (field === "recipients" && chooseVendorRecipients) return null;
           const id = `${fieldId}-${field}`;
           const props = {
             id,
@@ -2007,7 +2051,12 @@ function EmailDraftCard({
       {!card.approved && (
         <div className="doc-chat__waiting-actions">
           {onRevise && (
-            <button type="button" className="btn" onClick={() => save("edit")} disabled={locked}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => save("edit")}
+              disabled={locked || (chooseVendorRecipients && !recipientsEligible)}
+            >
               Ask Doc to revise
             </button>
           )}
@@ -2016,7 +2065,12 @@ function EmailDraftCard({
               {emailCheckLabel[check.kind]}
             </button>
           ) : (
-            <button type="button" className="btn btn-primary" onClick={() => save("approval")} disabled={locked}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => save("approval")}
+              disabled={locked || (chooseVendorRecipients && !recipientsEligible)}
+            >
               Approve and send
             </button>
           )}
@@ -2581,12 +2635,14 @@ function turnEmailTarget(turn: Turn, draft: EmailDraft) {
 function TurnEmailCard({
   turn,
   conversationId,
+  vendorOutreach,
   storage,
   disabled,
   onRevise,
 }: {
   turn: Turn;
   conversationId: string;
+  vendorOutreach: VendorOutreachSession | undefined;
   storage: (field: "doc-email-action", id: string) => TextDraft;
   disabled: boolean;
   onRevise: (draft: EmailDraft, context: z.infer<typeof emailSkill>) => void;
@@ -2637,6 +2693,7 @@ function TurnEmailCard({
       draft={draft}
       storage={storage}
       targetLabel={label}
+      vendorOutreach={vendorOutreach?.record.ref.id === draft.target_id ? vendorOutreach : undefined}
       disabled={disabled}
       onRevise={revision ? (card) => onRevise(card, revision) : undefined}
     />
@@ -3254,7 +3311,7 @@ function DocChat() {
   const [sharing, setSharing] = useState(false);
   const [chatsOpen, setChatsOpen] = useState(false);
   const [title, setTitle] = useState("");
-  const [outreachSession, setOutreachSession] = useState<z.infer<typeof leadOutreachSession>>();
+  const [outreachSession, setOutreachSession] = useState<OutreachSession>();
   const otherWorkingChats = recent
     .filter((chat) => chat.id !== id && chat.state === "working")
     .map(({ id }) => id)
@@ -3303,9 +3360,13 @@ function DocChat() {
   const chatsToggle = useRef<HTMLButtonElement>(null);
   const questionBox = useRef<HTMLTextAreaElement>(null);
   const restoreCaret = useRef(false);
-  const outreachLeadId = leadOutreach.safeParse(turns[0]?.context).data?.id;
+  const outreach = outreachContext.safeParse(turns[0]?.context).data;
+  const outreachKind = outreach?.kind;
+  const outreachId = outreach?.id;
   const outreachOrigin =
-    outreachSession?.conversation_id === id && outreachSession.record.ref.id === outreachLeadId
+    outreachSession?.conversation_id === id &&
+    outreachSession.record.ref.id === outreachId &&
+    outreachSession.record.ref.kind === outreachKind
       ? outreachSession
       : undefined;
   const chatTitle = outreachOrigin?.title ?? title;
@@ -3547,16 +3608,21 @@ function DocChat() {
   }, [partner]);
 
   useEffect(() => {
-    if (!ready || !id || !outreachLeadId) return;
+    if (!ready || !id || !outreachKind || !outreachId) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void docFetch(`/skill-sessions/lead/${outreachLeadId}/lead_outreach`, leadOutreachSession, { signal })
+    const path = `/skill-sessions/${outreachKind}/${outreachId}/${outreachKind}_outreach`;
+    const session =
+      outreachKind === "vendor"
+        ? docFetch(path, vendorOutreachSession, { signal })
+        : docFetch(path, leadOutreachSession, { signal });
+    void session
       .then((session) => {
         if (!signal.aborted && !retired.current) setOutreachSession(session);
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [ready, id, outreachLeadId]);
+  }, [ready, id, outreachKind, outreachId]);
 
   useEffect(() => {
     for (const turn of turns) {
@@ -4025,10 +4091,10 @@ function DocChat() {
               Open previous version
             </a>
           )}
-          {ready && outreachLeadId && (
+          {ready && outreachKind && outreachId && (
             <p>
-              <a className="doc-chat__action" href={emailDestination.lead + outreachLeadId}>
-                Started from {outreachOrigin?.record.label ?? "this lead"}
+              <a className="doc-chat__action" href={emailDestination[outreachKind] + outreachId}>
+                Started from {outreachOrigin?.record.label ?? `this ${outreachKind}`}
               </a>
             </p>
           )}
@@ -4164,6 +4230,7 @@ function DocChat() {
                         turn={turn}
                         conversationId={id}
                         storage={draftStorage}
+                        vendorOutreach={outreachOrigin?.skill === "vendor_outreach" ? outreachOrigin : undefined}
                         disabled={busy || !!pendingAsk || !!pendingTurnId || (!!revisingDraft && !emailRevision?.stale)}
                         onRevise={reviseEmail}
                       />
