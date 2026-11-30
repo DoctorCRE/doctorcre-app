@@ -163,6 +163,7 @@ const planDateFields = z.object({
   source: z.string(),
   note: z.string().nullish(),
 });
+const emailValues = replyFields.extend({ recipients: z.array(z.string()) });
 const savePlan = z.object({
   kind: z.literal("save_plan"),
   lines: z
@@ -182,6 +183,11 @@ const savePlan = z.object({
           kind: z.literal("critical_date"),
           target: planTarget,
           fields: planDateFields,
+        }),
+        planLineIdField.extend({
+          kind: z.literal("requirement_email"),
+          target: planTarget,
+          fields: emailValues,
         }),
       ]),
     )
@@ -204,6 +210,7 @@ const savedPlanResult = z.discriminatedUnion("kind", [
   planResultRecord.extend({ kind: z.literal("new_deal"), fields: planDealFields.optional() }),
   planResultRecord.extend({ kind: z.literal("client_contact"), contact_label: z.string().optional() }),
   planResultRecord.extend({ kind: z.literal("critical_date"), fields: planDateFields.optional() }),
+  planResultRecord.extend({ kind: z.literal("requirement_email") }),
 ]);
 const savedPlanLine = z.discriminatedUnion("status", [
   planLineIdField.extend({
@@ -237,7 +244,6 @@ const proposalDraft = z.object({
   edits: z.union([planDraft, noteFields, stepFields, revisionFields]),
   idempotency_key: z.guid().optional(),
 });
-const emailValues = replyFields.extend({ recipients: z.array(z.string()) });
 const emailCopy = z.object({
   recipient: z.string(),
   draft_id: z.guid(),
@@ -276,6 +282,7 @@ const confirmation = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("reply_draft"), id: z.guid(), href: z.string(), existing: z.boolean() }),
   z.object({ kind: z.literal("reply_revision"), id: z.guid(), href: z.string(), version: draftVersion }),
 ]);
+type SavePlanReceipt = Extract<z.infer<typeof confirmation>, { kind: "save_plan" }>;
 const conversation = z.object({
   id: z.guid(),
   title: z.string(),
@@ -1734,6 +1741,13 @@ function emailWriteNotice(error: unknown, action: EmailAction): EmailNotice {
   return unconfirmedEmailAction(action);
 }
 
+function emailRecipients(value: string) {
+  return value
+    .split(/[\s,;]+/u)
+    .filter(Boolean)
+    .map((address) => address.toLowerCase());
+}
+
 function EmailDraftCard({
   draft,
   targetLabel,
@@ -1872,10 +1886,7 @@ function EmailDraftCard({
 
   function save(kind: "edit" | "approval") {
     if (locked || card.approved) return;
-    const recipients = inputs.recipients
-      .split(/[\s,;]+/u)
-      .filter(Boolean)
-      .map((value) => value.toLowerCase());
+    const recipients = emailRecipients(inputs.recipients);
     if (!recipients.length || !inputs.subject.trim() || !inputs.body.trim()) {
       setNotice({ kind: "message", text: "Enter at least one To address, a subject and an email body." });
       return;
@@ -2084,6 +2095,7 @@ const planLineLabels = {
   new_deal: "New deal",
   client_contact: "Link client contact",
   critical_date: "Critical date",
+  requirement_email: "Requirement email draft",
 };
 
 const planDateKinds = {
@@ -2122,10 +2134,22 @@ const planDealReasons = {
   additional_office: "Additional office",
 };
 
-function planSelection({ lines }: PlanDraft) {
-  return lines.flatMap(({ line_id, selected, edits }) =>
-    selected ? [{ line_id, ...(edits && Object.keys(edits).length > 0 && { edits }) }] : [],
-  );
+function missingPlanDeal(line: PlanLine, draft: PlanDraft) {
+  if (line.kind !== "requirement_email" || !("line_id" in line.target)) return false;
+  const dealLine = line.target.line_id;
+  return !draft.lines.some((row) => row.line_id === dealLine && row.selected);
+}
+
+function planSelection(plan: SavePlan, draft: PlanDraft) {
+  const byId = new Map(draft.lines.map((row) => [row.line_id, row]));
+  return plan.lines.flatMap((line) => {
+    const row = byId.get(line.line_id);
+    if (!row?.selected || missingPlanDeal(line, draft)) return [];
+    const { recipients, ...otherEdits } = row.edits ?? {};
+    const edits =
+      typeof recipients === "string" ? { ...otherEdits, recipients: emailRecipients(recipients) } : otherEdits;
+    return [{ line_id: line.line_id, ...(Object.keys(edits).length > 0 && { edits }) }];
+  });
 }
 
 function PlanSource({ item }: { item: AnswerSource }) {
@@ -2138,6 +2162,8 @@ function PlanInput({
   value,
   onChange,
   type = "text",
+  multiline = false,
+  maxLength = 4000,
   optional = false,
   options,
 }: {
@@ -2145,6 +2171,8 @@ function PlanInput({
   value: string;
   onChange: (value: string) => void;
   type?: "text" | "date";
+  multiline?: boolean;
+  maxLength?: number | null;
   optional?: boolean;
   options?: Record<string, string>;
 }) {
@@ -2162,13 +2190,20 @@ function PlanInput({
             </option>
           ))}
         </select>
+      ) : multiline ? (
+        <textarea
+          id={id}
+          value={value}
+          required={!optional}
+          onChange={(event) => onChange(event.currentTarget.value)}
+        />
       ) : (
         <input
           id={id}
           type={type}
           value={value}
           required={!optional}
-          maxLength={4000}
+          maxLength={maxLength ?? undefined}
           onChange={(event) => onChange(event.currentTarget.value)}
         />
       )}
@@ -2188,6 +2223,8 @@ function PlanEditor({ plan, draft, onEdit }: { plan: SavePlan; draft: PlanDraft;
       {plan.lines.map((line) => {
         const row = byId.get(line.line_id);
         if (!row) return null;
+        const missingDeal = missingPlanDeal(line, draft);
+        const selected = row.selected && !missingDeal;
         function update(next: PlanDraft["lines"][number]) {
           onEdit({ lines: draft.lines.map((other) => (other.line_id === next.line_id ? next : other)) });
         }
@@ -2196,7 +2233,8 @@ function PlanEditor({ plan, draft, onEdit }: { plan: SavePlan; draft: PlanDraft;
             <label className="doc-chat__plan-choice">
               <input
                 type="checkbox"
-                checked={row.selected}
+                checked={selected}
+                disabled={missingDeal}
                 onChange={(event) => update({ ...row, selected: event.currentTarget.checked })}
               />
               {planLineLabels[line.kind]}
@@ -2214,6 +2252,7 @@ function PlanEditor({ plan, draft, onEdit }: { plan: SavePlan; draft: PlanDraft;
                     </>
                   )}
                   {line.kind === "critical_date" && "On "}
+                  {line.kind === "requirement_email" && "For "}
                   {"line_id" in line.target ? (
                     dealNames.get(line.target.line_id) || "the proposed deal"
                   ) : (
@@ -2222,8 +2261,11 @@ function PlanEditor({ plan, draft, onEdit }: { plan: SavePlan; draft: PlanDraft;
                 </>
               )}
             </p>
+            {missingDeal && row.selected && (
+              <p className="doc-chat__proposal-for">Include the new deal to save this draft.</p>
+            )}
             {line.kind !== "client_contact" && (
-              <fieldset disabled={!row.selected}>
+              <fieldset disabled={!selected}>
                 <PlanFields line={line} edits={row.edits} onChange={(edits) => update({ ...row, edits })} />
               </fieldset>
             )}
@@ -2255,6 +2297,15 @@ function PlanFields({
       },
     };
   }
+  if (line.kind === "requirement_email") {
+    return (
+      <>
+        <PlanInput label="To" maxLength={null} {...bind("recipients", line.fields.recipients.join(", "))} />
+        <PlanInput label="Subject" {...bind("subject", line.fields.subject)} />
+        <PlanInput label="Body" multiline {...bind("body", line.fields.body)} />
+      </>
+    );
+  }
   const { fields } = line;
   return line.kind === "new_deal" ? (
     <>
@@ -2278,16 +2329,34 @@ const planSavedLabels = {
   new_deal: "Deal saved",
   client_contact: "Client contact linked",
   critical_date: "Critical date saved",
+  requirement_email: "Requirement email draft saved",
 };
 
 const planDateFormat = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
 
-function savedPlanIdentity(proposed: PlanLine, result: z.infer<typeof savedPlanResult>) {
+function savedPlanTarget(plan: SavePlan, receipt: SavePlanReceipt, target: z.infer<typeof planTarget>) {
+  if ("ref" in target) return target.label;
+  const deal = receipt.lines.find((line) => line.line_id === target.line_id);
+  const proposed = plan.lines.find((line) => line.line_id === target.line_id);
+  return (
+    (deal?.status === "applied" && deal.result.kind === "new_deal" ? deal.result.fields?.name : undefined) ??
+    (proposed?.kind === "new_deal" ? proposed.fields.name : undefined)
+  );
+}
+
+function savedPlanIdentity(
+  proposed: PlanLine,
+  result: z.infer<typeof savedPlanResult>,
+  plan: SavePlan,
+  receipt: SavePlanReceipt,
+) {
   switch (proposed.kind) {
     case "new_deal":
       return (result.kind === "new_deal" ? result.fields?.name : undefined) ?? proposed.fields.name;
     case "client_contact":
       return (result.kind === "client_contact" ? result.contact_label : undefined) ?? proposed.contact.label;
+    case "requirement_email":
+      return savedPlanTarget(plan, receipt, proposed.target) ?? "Deal";
     case "critical_date": {
       const { kind, due_on } = (result.kind === "critical_date" ? result.fields : undefined) ?? proposed.fields;
       return `${planDateKinds[kind]} on ${planDateFormat.format(new Date(due_on))}`;
@@ -2309,7 +2378,7 @@ function AppliedPlanLine({
   useEffect(() => () => request.current?.abort(), []);
 
   const { line_id, result, undo } = line;
-  const href = recordHref(result.href);
+  const href = result.kind === "requirement_email" ? emailDestination.deal + result.deal_id : recordHref(result.href);
   const undone = line.undone || state === "undone";
   const undoLabel = state === "undoing" ? "Undoing…" : state === "retry" ? "Retry Undo" : "Undo";
   async function revert() {
@@ -2346,6 +2415,7 @@ function AppliedPlanLine({
             : planSavedLabels[result.kind]}
           {" · "}
           {identity}
+          {result.kind === "requirement_email" && " · Saved for review"}
           {href && (
             <>
               {" "}
@@ -2353,17 +2423,20 @@ function AppliedPlanLine({
             </>
           )}
         </span>
-        {undo && result.kind !== "new_deal" && !undone && state !== "changed" && (
-          <button
-            className="btn"
-            type="button"
-            aria-label={`${undoLabel} ${identity}`}
-            onClick={() => void revert()}
-            disabled={state === "undoing"}
-          >
-            {undoLabel}
-          </button>
-        )}
+        {undo &&
+          (result.kind === "client_contact" || result.kind === "critical_date") &&
+          !undone &&
+          state !== "changed" && (
+            <button
+              className="btn"
+              type="button"
+              aria-label={`${undoLabel} ${identity}`}
+              onClick={() => void revert()}
+              disabled={state === "undoing"}
+            >
+              {undoLabel}
+            </button>
+          )}
       </p>
       {!undone && state === "changed" && <p role="alert">The deal has changed. Open the deal to review it.</p>}
       {!undone && state === "retry" && <p role="alert">Doc couldn’t tell if this was undone. Try again.</p>}
@@ -2383,19 +2456,15 @@ function planFailure(error: string) {
   }
 }
 
-function SavedPlan({
-  turnId,
-  plan,
-  receipt,
-}: {
-  turnId: string;
-  plan: SavePlan;
-  receipt: Extract<Confirmation, { kind: "save_plan" }>;
-}) {
+function SavedPlan({ turnId, plan, receipt }: { turnId: string; plan: SavePlan; receipt: SavePlanReceipt }) {
   const byId = new Map(receipt.lines.map((line) => [line.line_id, line]));
   const rows = plan.lines.map((proposed) => {
     const line = byId.get(proposed.line_id);
-    return { proposed, line, identity: line?.status === "applied" ? savedPlanIdentity(proposed, line.result) : "" };
+    return {
+      proposed,
+      line,
+      identity: line?.status === "applied" ? savedPlanIdentity(proposed, line.result, plan, receipt) : "",
+    };
   });
   return (
     <div className="doc-chat__proposal">
@@ -2435,6 +2504,107 @@ function SavedPlan({
   );
 }
 
+function planEmailLine(result: Confirmation | null | undefined) {
+  if (result?.kind !== "save_plan") return;
+  const line = result.lines.find((line) => line.status === "applied" && line.result.kind === "requirement_email");
+  return line?.status === "applied" ? line : undefined;
+}
+
+function turnEmailTarget(turn: Turn, draft: EmailDraft) {
+  const plan = turn.answer?.proposal;
+  const receipt = turn.confirmation;
+  const emailLine = planEmailLine(receipt);
+  if (
+    plan?.kind === "save_plan" &&
+    receipt?.kind === "save_plan" &&
+    emailLine?.status === "applied" &&
+    draft.target_kind === "deal" &&
+    emailLine.result.id === draft.id &&
+    emailLine.result.deal_id === draft.target_id
+  ) {
+    const line = plan.lines.find((line) => line.line_id === emailLine.line_id);
+    if (line?.kind === "requirement_email") {
+      return {
+        label: savedPlanTarget(plan, receipt, line.target),
+        revision: { kind: "deal", id: draft.target_id, skill: "requirement_email" } satisfies z.infer<
+          typeof emailSkill
+        >,
+      };
+    }
+  }
+  const source = turn.answer?.sources.find(({ ref }) => ref.kind === draft.target_kind && ref.id === draft.target_id);
+  const context = emailSkill.safeParse(turn.context).data;
+  return {
+    label: source?.label,
+    revision: context?.kind === draft.target_kind && context.id === draft.target_id ? context : undefined,
+  };
+}
+
+function TurnEmailCard({
+  turn,
+  conversationId,
+  storage,
+  disabled,
+  onRevise,
+}: {
+  turn: Turn;
+  conversationId: string;
+  storage: (field: "doc-email-action", id: string) => TextDraft;
+  disabled: boolean;
+  onRevise: (draft: EmailDraft, context: z.infer<typeof emailSkill>) => void;
+}) {
+  const [readback, setReadback] = useState<EmailDraft | "failed">();
+  const draft = turn.email_draft ?? (readback === "failed" ? undefined : readback);
+  const saved = planEmailLine(turn.confirmation)?.result;
+  const turnId = turn.id;
+  useEffect(() => {
+    if (draft || !saved || readback === "failed") return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void docFetch(`/email-drafts/${turnId}`, docEmailDraft, { signal, boundRead: true })
+      .then((card) => {
+        if (signal.aborted) return;
+        if (
+          card.id !== saved.id ||
+          card.conversation_id !== conversationId ||
+          card.target_kind !== "deal" ||
+          card.target_id !== saved.deal_id
+        ) {
+          throw Error("Invalid saved email draft");
+        }
+        setReadback(card);
+      })
+      .catch(() => {
+        if (!signal.aborted) setReadback("failed");
+      });
+    return () => controller.abort();
+  }, [conversationId, draft, readback, saved, turnId]);
+
+  if (!draft) {
+    return (
+      readback === "failed" && (
+        <p role="alert">
+          Doc couldn’t open the saved email draft.{" "}
+          <button className="btn" type="button" onClick={() => setReadback(undefined)}>
+            Retry loading email draft
+          </button>
+        </p>
+      )
+    );
+  }
+  if (draft.conversation_id !== conversationId) return null;
+  const { label, revision } = turnEmailTarget(turn, draft);
+  return (
+    <EmailDraftCard
+      draft={draft}
+      storage={storage}
+      targetLabel={label}
+      disabled={disabled}
+      onRevise={revision ? (card) => onRevise(card, revision) : undefined}
+    />
+  );
+}
+
 function ProposalEditor({
   turnId,
   suggestion,
@@ -2455,7 +2625,7 @@ function ProposalEditor({
   const { edits, idempotency_key } = draft;
   const { kind } = suggestion;
   const target = kind === "preference" || kind === "save_plan" ? null : suggestion.target;
-  const selected = "lines" in edits ? planSelection(edits) : null;
+  const selected = kind === "save_plan" && "lines" in edits ? planSelection(suggestion, edits) : null;
   const targetHref = target && recordHref(target.href);
   const saveLabel =
     kind === "save_plan"
@@ -3495,14 +3665,8 @@ function DocChat() {
                 const noAlternative = offersOpinion && !opinionModels(turn).providers.length;
                 const opinionReason = macStatus !== undefined && noAlternative ? `doc-opinion-reason-${turn.id}` : null;
                 const questionId = `doc-question-${turn.id}`;
-                const emailDraft = turn.email_draft;
+                const emailDraft = turn.email_draft || planEmailLine(turn.confirmation);
                 const draftStorage = privateDraft.current;
-                const emailContext = emailDraft && emailSkill.safeParse(turn.context).data;
-                const filingTarget =
-                  emailDraft &&
-                  turn.answer?.sources.find(
-                    ({ ref }) => ref.kind === emailDraft.target_kind && ref.id === emailDraft.target_id,
-                  );
                 const revisingDraft = emailRevision?.context.email_revision.draft_id;
                 return (
                   <li key={turn.id}>
@@ -3579,19 +3743,6 @@ function DocChat() {
                         }
                       />
                     )}
-                    {emailDraft && emailDraft.conversation_id === id && draftStorage && (
-                      <EmailDraftCard
-                        draft={emailDraft}
-                        storage={draftStorage}
-                        targetLabel={filingTarget?.label}
-                        disabled={busy || !!pendingAsk || !!pendingTurnId || (!!revisingDraft && !emailRevision?.stale)}
-                        onRevise={
-                          emailContext?.kind === emailDraft.target_kind && emailContext.id === emailDraft.target_id
-                            ? (card) => reviseEmail(card, emailContext)
-                            : undefined
-                        }
-                      />
-                    )}
                     {suggestion && turn.confirmation ? (
                       <SavedProposal result={turn.confirmation} suggestion={suggestion} turnId={turn.id} />
                     ) : (
@@ -3609,6 +3760,15 @@ function DocChat() {
                           }}
                         />
                       )
+                    )}
+                    {id && emailDraft && draftStorage && (
+                      <TurnEmailCard
+                        turn={turn}
+                        conversationId={id}
+                        storage={draftStorage}
+                        disabled={busy || !!pendingAsk || !!pendingTurnId || (!!revisingDraft && !emailRevision?.stale)}
+                        onRevise={reviseEmail}
+                      />
                     )}
                   </li>
                 );

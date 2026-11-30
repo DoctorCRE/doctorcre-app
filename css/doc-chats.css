@@ -390,6 +390,7 @@
 .doc-chat__plan-lines > li { min-inline-size: 0; }
 .doc-chat__plan-lines > li + li { border-block-start: 1px solid var(--hairline); padding-block-start: var(--space-2); }
 .doc-chat__plan-lines > li > fieldset { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); margin-block-start: var(--space-2); }
+.doc-chat__plan-lines > li > fieldset > label:has(textarea) { grid-column: 1 / -1; }
 .doc-chat__plan-choice { display: flex; align-items: center; gap: var(--space-2); min-block-size: var(--touch); }
 .doc-chat__plan-choice input { flex: none; margin: 0; }
 /* Once saved, the card is one line; a green check marks a new save. */

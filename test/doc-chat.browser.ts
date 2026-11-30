@@ -576,8 +576,9 @@ for (const storageBlocked of [false, true]) {
     await expect(composer).toBeEnabled();
     await expect(composer).toHaveValue("");
     if (!storageBlocked) {
+      // Leave the old account’s document before it can replace the next navigation with a session reload.
+      await page.goto("about:blank");
       actor = "joe";
-      // The session check can replace this document with a reload before its load event.
       await page.goto(chat, { waitUntil: "commit" });
       await expect(composer).toBeEnabled();
       await expect(composer).toHaveValue("");
@@ -5217,6 +5218,297 @@ function emailTurn(card: ReturnType<typeof newEmailCard>) {
       },
     },
   };
+}
+
+async function planEmailFixture(
+  t: TestContext,
+  {
+    width = 390,
+    height = 844,
+    theme = "light",
+    outcome = "saved",
+  }: { width?: number; height?: number; theme?: string; outcome?: "saved" | "existing" | "skipped" | "blocked" } = {},
+) {
+  const draft = newEmailCard();
+  const existingDeal = { ref: { kind: "deal", id: planDealId }, href: planDealHref, label: "Example existing deal" };
+  const emailLine = {
+    kind: "requirement_email",
+    line_id: "email",
+    target: outcome === "existing" ? existingDeal : { line_id: "new-site" },
+    fields: { recipients: draft.recipients, subject: draft.subject, body: draft.body },
+  };
+  const dateLine = { ...planLines[2], target: existingDeal };
+  const turn = {
+    ...answeredTurn,
+    idempotency_key: planKey,
+    answer: {
+      ...answeredTurn.answer,
+      proposal: {
+        kind: "save_plan",
+        lines:
+          outcome === "existing"
+            ? [emailLine]
+            : [planLines[0], emailLine, ...(outcome === "skipped" ? [dateLine] : [])],
+      },
+    },
+  };
+  const requests: {
+    confirmations: { idempotency_key: string; edits: unknown }[];
+    approvals: unknown[];
+    revisions: unknown[];
+  } = {
+    confirmations: [],
+    approvals: [],
+    revisions: [],
+  };
+  let card: typeof draft | null = null;
+  let confirmation: object | null = null;
+  let revision: object | null = null;
+  let draftReadFailed = false;
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      switch (path) {
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath:
+          return Response.json({
+            conversation,
+            turns: [{ ...turn, confirmation, email_draft: card }, ...(revision ? [revision] : [])],
+          });
+        case confirmationPath: {
+          const command = await request.json();
+          requests.confirmations.push(command);
+          if (outcome === "saved" && requests.confirmations.length === 1) return Response.json({}, { status: 503 });
+          const deal = planReceipt("new-site", "new_deal", planDealId);
+          const savedEmail = planReceipt("email", "requirement_email", turn.id);
+          const email = { ...savedEmail, result: { ...savedEmail.result, href: emailDraftPath } };
+          confirmation = {
+            kind: "save_plan",
+            lines:
+              outcome === "saved"
+                ? [
+                    {
+                      ...deal,
+                      result: { ...deal.result, fields: { ...planLines[0].fields, name: "Example Dental West" } },
+                    },
+                    email,
+                  ]
+                : outcome === "existing"
+                  ? [email]
+                  : outcome === "skipped"
+                    ? [
+                        { line_id: "new-site", status: "skipped" },
+                        { line_id: "email", status: "skipped" },
+                        planReceipt("inspection", "critical_date", savedId),
+                      ]
+                    : [
+                        { line_id: "new-site", status: "failed", error: "deal_name_exists" },
+                        { line_id: "email", status: "blocked" },
+                      ],
+          };
+          if (outcome === "saved" || outcome === "existing") {
+            const changes = command.edits.lines.find((line: { line_id: string }) => line.line_id === "email")?.edits;
+            card = { ...draft, ...changes, target_id: planDealId };
+          }
+          return Response.json({ result: confirmation });
+        }
+        case emailDraftPath:
+          if (outcome === "existing" && !draftReadFailed) {
+            draftReadFailed = true;
+            return Response.json({}, { status: 503 });
+          }
+          return card ? Response.json(card) : Response.json({}, { status: 404 });
+        case "/api/engine/doc/turns": {
+          assert.ok(card);
+          const command = await request.json();
+          requests.revisions.push(command);
+          card = { ...card, subject: "Revised plan subject", version: card.version + 1 };
+          revision = {
+            ...answeredTurn,
+            id: continuedChatId,
+            position: 2,
+            question: command.question,
+            idempotency_key: command.idempotency_key,
+            context: command.context,
+            answer: {
+              ...answeredTurn.answer,
+              text: "I revised the plan draft.",
+              proposal: { kind: "new_email_revision", subject: card.subject },
+            },
+          };
+          return Response.json(
+            { conversation_id: id, turn: { ...revision, state: "queued", answer: null } },
+            { status: 202 },
+          );
+        }
+        case `${emailDraftPath}/approval`: {
+          assert.ok(card);
+          assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+          const command = await request.json();
+          requests.approvals.push(command);
+          assert.equal(command.version, card.version);
+          card = {
+            ...card,
+            body: command.body,
+            version: 3,
+            approved: true,
+            copies: emailCopies(3),
+          };
+          return Response.json(card);
+        }
+        default:
+          return Response.json({}, { status: 404 });
+      }
+    },
+    undefined,
+    { viewport: { width, height } },
+  );
+  await page.addInitScript((theme) => {
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+  }, theme);
+  page.setDefaultTimeout(5000);
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  return { page, requests };
+}
+
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc requirement email in a save plan stays separate from sending at ${width}×${height} in ${theme}`, async (t) => {
+      const { page, requests } = await planEmailFixture(t, { width, height, theme });
+      const plan = page.getByRole("form", { name: "Proposed changes" });
+      const row = plan
+        .getByRole("listitem")
+        .filter({ has: page.getByRole("checkbox", { name: "Requirement email draft" }) });
+      const approvePlan = plan.getByRole("button", { name: "Approve selected changes" });
+      const recipients = approvedRecipients.join(", ");
+      const subject = "Plan subject";
+      const body = "Plan body\n\nSecond paragraph.";
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(plan).toBeVisible({ timeout: 2000 });
+      await plan.getByLabel("Deal name").fill("Example Dental West");
+      await expect(row).toContainText("Example Dental West");
+      await expect(row.getByLabel("To", { exact: true })).toHaveValue("initial@example.test");
+      await row.getByLabel("To", { exact: true }).fill(recipients);
+      await row.getByLabel("Subject", { exact: true }).fill(subject);
+      await row.getByRole("textbox", { name: "Body", exact: true }).fill(body);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.ok(await plan.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      if (width === 390) {
+        for (const target of [
+          row.locator("label").filter({ has: page.getByRole("checkbox", { name: "Requirement email draft" }) }),
+          row.getByLabel("To", { exact: true }),
+          row.getByLabel("Subject", { exact: true }),
+          row.getByRole("textbox", { name: "Body", exact: true }),
+          approvePlan,
+        ]) {
+          assert.ok(((await target.boundingBox())?.height ?? 0) >= 44);
+        }
+      }
+      await approvePlan.click();
+      await expect(plan.getByRole("button", { name: "Retry" })).toBeVisible();
+      await page.reload();
+      await expect(row.getByLabel("To", { exact: true })).toHaveValue(recipients);
+      await plan.getByRole("button", { name: "Retry" }).click();
+
+      const receipt = page.getByRole("list", { name: "Save results" }).getByRole("listitem").nth(1);
+      await expect(receipt).toContainText("Requirement email draft saved");
+      await expect(receipt.getByRole("link", { name: "Open deal" })).toHaveAttribute("href", planDealHref);
+      await expect(receipt.getByRole("button", { name: "Undo" })).toHaveCount(0);
+      assert.equal(requests.confirmations.length, 2);
+      assert.deepEqual(requests.confirmations[0], requests.confirmations[1]);
+      const confirmation = requests.confirmations[1];
+      assert.ok(confirmation);
+      assert.match(confirmation.idempotency_key, /^[a-f0-9-]{36}$/);
+      assert.deepEqual(confirmation, {
+        idempotency_key: confirmation.idempotency_key,
+        edits: {
+          lines: [
+            { line_id: "new-site", edits: { name: "Example Dental West" } },
+            { line_id: "email", edits: { recipients: [...approvedRecipients], subject, body } },
+          ],
+        },
+      });
+      assert.deepEqual(requests.approvals, []);
+      const card = page.getByRole("region", { name: "Email draft" });
+      const cardSubject = card.getByLabel("Subject", { exact: true });
+      const cardBody = card.getByLabel("Body", { exact: true });
+      await expect(cardSubject).toHaveValue(subject);
+      await page.reload();
+      await expect(cardSubject).toHaveValue(subject);
+      await expect(cardBody).toHaveValue(body);
+      await expect(card.getByLabel("To", { exact: true })).toHaveValue(recipients);
+      await expect(card.getByRole("link", { name: "Example Dental West" })).toHaveAttribute("href", planDealHref);
+      assert.ok(await card.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+
+      await card.getByRole("button", { name: "Ask Doc to revise" }).click();
+      await page.getByRole("checkbox", { name: "Subject" }).check();
+      await page.getByLabel("Question for Doc").fill("Change only the subject.");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await expect(page.getByText(/^Doc is working · /)).toBeVisible();
+      await expect(cardSubject).toHaveValue("Revised plan subject", { timeout: 10_000 });
+      assert.partialDeepStrictEqual(requests.revisions[0], {
+        conversation_id: id,
+        context: {
+          kind: "deal",
+          id: planDealId,
+          skill: "requirement_email",
+          email_revision: { draft_id: answeredTurn.id, version: 1, fields: ["subject"] },
+        },
+      });
+      assert.deepEqual(requests.approvals, []);
+      await cardBody.fill("Partner-edited body");
+      await card.getByRole("button", { name: "Approve and send" }).click();
+      await expect(card.getByRole("list", { name: "Send outcomes" }).getByRole("listitem")).toHaveCount(3);
+      assert.partialDeepStrictEqual(requests.approvals[0], {
+        version: 2,
+        recipients: [...approvedRecipients],
+        subject: "Revised plan subject",
+        body: "Partner-edited body",
+      });
+    });
+  }
+}
+
+test("Doc requirement email in a save plan keeps the receipt when opening the draft needs a retry", async (t) => {
+  const { page, requests } = await planEmailFixture(t, { outcome: "existing" });
+  const plan = page.getByRole("form", { name: "Proposed changes" });
+  await expect(plan.getByRole("link", { name: "Example existing deal" })).toHaveAttribute("href", planDealHref);
+  await plan.getByRole("button", { name: "Approve selected changes" }).click();
+
+  const receipt = page.getByRole("list", { name: "Save results" });
+  await expect(receipt).toContainText("Requirement email draft saved");
+  await expect(receipt.getByRole("link", { name: "Open deal" })).toHaveAttribute("href", planDealHref);
+  await page.getByRole("button", { name: "Retry loading email draft" }).click();
+  const card = page.getByRole("region", { name: "Email draft" });
+  await expect(card.getByRole("link", { name: "Example existing deal" })).toHaveAttribute("href", planDealHref);
+  await expect(card.getByLabel("Subject", { exact: true })).toHaveValue("Initial subject");
+  assert.equal(requests.confirmations.length, 1);
+  assert.deepEqual(requests.approvals, []);
+});
+
+for (const outcome of ["skipped", "blocked"] as const) {
+  test(`Doc requirement email in a save plan is ${outcome} when its deal is missing`, async (t) => {
+    const { page, requests } = await planEmailFixture(t, { outcome });
+    const plan = page.getByRole("form", { name: "Proposed changes" });
+    await expect(plan).toBeVisible({ timeout: 2000 });
+    if (outcome === "skipped") {
+      await plan.getByRole("checkbox", { name: "New deal" }).uncheck();
+      await expect(plan.getByRole("checkbox", { name: "Requirement email draft" })).not.toBeChecked();
+    }
+    await plan.getByRole("button", { name: "Approve selected changes" }).click();
+    const receipt = page.getByRole("list", { name: "Save results" }).getByRole("listitem").nth(1);
+    await expect(receipt).toHaveText(`Requirement email draft · ${outcome === "blocked" ? "Didn’t run" : "Skipped"}`);
+    await expect(page.getByRole("region", { name: "Email draft" })).toHaveCount(0);
+    assert.deepEqual(requests.approvals, []);
+    if (outcome === "skipped") {
+      assert.partialDeepStrictEqual(requests.confirmations[0], { edits: { lines: [{ line_id: "inspection" }] } });
+    }
+  });
 }
 
 async function docEmailFixture(
