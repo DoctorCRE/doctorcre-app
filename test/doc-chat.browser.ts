@@ -5163,6 +5163,7 @@ const emailAttemptIds = [
   "00000000-0000-4000-8000-000000000085",
   "00000000-0000-4000-8000-000000000086",
 ];
+const filedEmailId = "00000000-0000-4000-8000-000000000087";
 const emailRetryPath = `/api/engine/reply-drafts/${emailCopyIds[2]}/retry`;
 
 function emailCopies(version: number) {
@@ -5174,7 +5175,7 @@ function emailCopies(version: number) {
     outcome: ["confirmed_sent", "pending", "failed"][index],
     // Eligibility alone must never turn a Pending result into a Retry.
     retry_eligible: index !== 0,
-    email_activity_id: index === 0 ? otherId : null,
+    email_activity_id: index === 0 ? filedEmailId : null,
     refusal_reason: null,
     failure_reason: index === 2 ? "Outlook was unavailable before submitting." : null,
   }));
@@ -5218,8 +5219,15 @@ function emailTurn(card: ReturnType<typeof newEmailCard>) {
   };
 }
 
-async function docEmailFixture(t: TestContext, width: number, height: number, theme: string) {
+async function docEmailFixture(
+  t: TestContext,
+  width: number,
+  height: number,
+  theme: string,
+  dropBeforeCommit?: "approval" | "retry",
+) {
   let card = newEmailCard();
+  if (dropBeforeCommit === "retry") card = { ...card, approved: true, version: 2, copies: emailCopies(2) };
   let approvalReceipt: typeof card | undefined;
   let revision: object | undefined;
   const requests: { edits: unknown[]; approvals: unknown[]; retries: unknown[] } = {
@@ -5354,7 +5362,12 @@ async function docEmailFixture(t: TestContext, width: number, height: number, th
     await page.route(`**${path}`, async (route) => {
       if (loseResponse && route.request().method() === "POST") {
         loseResponse = false;
-        assert.ok((await route.fetch()).ok());
+        if (dropBeforeCommit && path.endsWith(`/${dropBeforeCommit}`)) {
+          const command: unknown = route.request().postDataJSON();
+          (dropBeforeCommit === "approval" ? requests.approvals : requests.retries).push(command);
+        } else {
+          assert.ok((await route.fetch()).ok());
+        }
         await route.abort();
       } else {
         await route.continue();
@@ -5428,7 +5441,7 @@ for (const [width, height] of [
       const failed = card.getByRole("listitem").filter({ hasText: approvedRecipients[2] });
       await expect(confirmed.getByRole("link", { name: "Confirmed sent" })).toHaveAttribute(
         "href",
-        `/deals?deal=${otherId}`,
+        `/deals?deal=${otherId}&tab=activity&email=${filedEmailId}`,
       );
       await expect(pending.getByText("Pending", { exact: true })).toBeVisible();
       await expect(failed.getByText("Failed", { exact: true })).toBeVisible();
@@ -5471,7 +5484,7 @@ for (const [width, height] of [
       await expect(failed.getByRole("button")).toHaveCount(0);
       await expect(confirmed.getByRole("link", { name: "Confirmed sent" })).toHaveAttribute(
         "href",
-        `/deals?deal=${otherId}`,
+        `/deals?deal=${otherId}&tab=activity&email=${filedEmailId}`,
       );
       await expect(pending.getByText("Pending", { exact: true })).toBeVisible();
       assert.deepEqual(counts(), { submissions: 3, successors: 1 });
@@ -5481,6 +5494,73 @@ for (const [width, height] of [
     });
   }
 }
+
+test("Doc email reload restores and replays an unconfirmed approval with the partner's edits", async (t) => {
+  const { page, requests, counts } = await docEmailFixture(t, 1440, 900, "light", "approval");
+  const card = page.getByRole("region", { name: "Email draft" });
+  const to = card.getByLabel("To", { exact: true });
+  const subject = card.getByLabel("Subject", { exact: true });
+  const body = card.getByLabel("Body", { exact: true });
+  await to.fill(approvedRecipients.join(", "));
+  await subject.fill("Partner subject");
+  await body.fill("Partner body\n\nPlease keep this exact text.");
+  await card.getByRole("button", { name: "Approve and send" }).click();
+  await expect(card.getByRole("alert")).toContainText("couldn’t confirm");
+  assert.deepEqual(counts(), { submissions: 0, successors: 0 });
+
+  await page.reload();
+  await expect(to).toHaveValue(approvedRecipients.join(", "));
+  await expect(subject).toHaveValue("Partner subject");
+  await expect(body).toHaveValue("Partner body\n\nPlease keep this exact text.");
+  await card.getByRole("button", { name: "Check approval" }).click();
+  await expect(card.getByRole("link", { name: "Confirmed sent" })).toBeVisible();
+  assert.equal(requests.approvals.length, 2);
+  assert.deepEqual(requests.approvals[1], requests.approvals[0]);
+  assert.partialDeepStrictEqual(requests.approvals[1], {
+    version: 1,
+    recipients: approvedRecipients,
+    subject: "Partner subject",
+    body: "Partner body\n\nPlease keep this exact text.",
+  });
+  assert.deepEqual(counts(), { submissions: 3, successors: 0 });
+});
+
+test("Doc email clears a recovered approval after the engine refuses its revision", async (t) => {
+  const { page, requests, concurrentEdit } = await docEmailFixture(t, 1440, 900, "light", "approval");
+  const card = page.getByRole("region", { name: "Email draft" });
+  const subject = card.getByLabel("Subject", { exact: true });
+  await subject.fill("Partner subject");
+  await card.getByRole("button", { name: "Approve and send" }).click();
+  await expect(card.getByRole("alert")).toContainText("couldn’t confirm");
+  concurrentEdit();
+
+  await page.reload();
+  await card.getByRole("button", { name: "Check approval" }).click();
+  await expect(card.getByRole("alert")).toContainText("draft changed");
+  await expect(subject).toHaveValue("Partner subject");
+  assert.deepEqual(requests.approvals[1], requests.approvals[0]);
+
+  await page.reload();
+  await expect(subject).toHaveValue("Subject saved in another tab");
+  await expect(card.getByRole("button", { name: "Approve and send" })).toBeEnabled();
+  await expect(card.getByRole("button", { name: "Check approval" })).toHaveCount(0);
+});
+
+test("Doc email reload replays the exact unconfirmed per-copy retry", async (t) => {
+  const { page, requests, counts } = await docEmailFixture(t, 1440, 900, "light", "retry");
+  const card = page.getByRole("region", { name: "Email draft" });
+  const failed = card.getByRole("listitem").filter({ hasText: approvedRecipients[2] });
+  await failed.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(card.getByRole("alert")).toContainText("couldn’t confirm");
+  assert.deepEqual(counts(), { submissions: 0, successors: 0 });
+
+  await page.reload();
+  await failed.getByRole("button", { name: /^(Check retry|Retry)$/ }).click();
+  await expect(failed.getByText("Pending", { exact: true })).toBeVisible();
+  assert.equal(requests.retries.length, 2);
+  assert.deepEqual(requests.retries[1], requests.retries[0]);
+  assert.deepEqual(counts(), { submissions: 0, successors: 1 });
+});
 
 test("A read-only shared Doc copy has no private email draft or send controls", async (t) => {
   const requestedDrafts: string[] = [];

@@ -8,7 +8,7 @@ const leadId = id(1);
 const fallback = "Could not copy link. Copy the address from your browser.";
 
 /** Opens a made-up lead drawer on /leads, with clipboard access. */
-async function openLeadDrawer(t: TestContext) {
+async function openLeadDrawer(t: TestContext, email?: string) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
@@ -17,13 +17,19 @@ async function openLeadDrawer(t: TestContext) {
   });
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://localhost" });
   await routeLeads(page);
-  const url = `http://localhost/leads?lead=${encodeURIComponent(leadId)}`;
+  const url = `http://localhost/leads?lead=${encodeURIComponent(leadId)}${email ? `&email=${email}` : ""}`;
   await page.goto(url);
   const dialog = page.locator("#leadDetail");
   await dialog.getByRole("heading", { name: "Dr. Example 1" }).waitFor();
   assert.equal(await dialog.evaluate((node: HTMLDialogElement) => node.open), true);
   return { page, dialog, url };
 }
+
+test("a lead link opens the exact captured email", async (t) => {
+  const { dialog } = await openLeadDrawer(t, id(600));
+  await dialog.getByText("Synthetic original email: please show available dental space.").waitFor({ timeout: 5000 });
+  assert.equal(await dialog.getByText("Synthetic calendar entry: 2,000 square feet.").isVisible(), false);
+});
 
 test("Copy link writes the lead URL and shows Link copied", async (t) => {
   const { page, dialog, url } = await openLeadDrawer(t);

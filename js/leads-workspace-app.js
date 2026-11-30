@@ -332,12 +332,14 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   }
   async function openRequestedLead() {
     if (state.openedRequestedLead || !state.board) return;
-    const ref = new URL(win.location.href).searchParams.get("lead");
+    const params = new URLSearchParams(win.location.search);
+    const ref = params.get("lead");
     if (!ref) return;
+    const linkedEmail = params.get("email");
     state.openedRequestedLead = true;
     const lead = state.board.leads.find(row => row.registry_ref === ref || row.id === ref);
     if (lead) {
-      if (eligibleLead(lead)) return readDetail(lead.id);
+      if (eligibleLead(lead)) return readDetail(lead.id, { linkedEmail });
       return;
     }
     if (!UUID.test(ref)) return;
@@ -347,7 +349,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       if (detailEpoch !== state.detailEpoch || actor !== state.actor || !state.identityReady || !detail?.party_id) return;
       // The engine echoes the requested UUID; party_id identifies the board record.
       const row = state.board?.leads.find(lead => lead.party_id === detail.party_id && eligibleLead(lead));
-      if (row && eligibleLead(detail)) return readDetail(row.id, { resolvedDetail: { ...detail, id: row.id } });
+      if (row && eligibleLead(detail)) return readDetail(row.id, { linkedEmail, resolvedDetail: { ...detail, id: row.id } });
     } catch (error) {
       if (detailEpoch === state.detailEpoch && actor === state.actor) authorizationFailure(error);
     }
@@ -608,7 +610,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     copyLinkTimer = setTimeout(() => setCopyLinkStatus(""), 2000);
   }
 
-  async function readDetail(id, { open = true, intent = null, resolvedDetail = null } = {}) {
+  async function readDetail(id, { open = true, intent = null, resolvedDetail = null, linkedEmail = null } = {}) {
     const lead = leadById(id), epoch = ++state.detailEpoch, actor = state.actor;
     state.historyRequest = null;
     if (open) state.historyError = null;
@@ -648,6 +650,13 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       if (failedKind && !response.detail[`${failedKind}_page`]?.has_more) state.historyError = null;
       const unchanged = JSON.stringify(state.detail) === JSON.stringify(response.detail);
       state.detail = response.detail; if (!unchanged || !researchView) paintDetail(response.detail, intent);
+      if (linkedEmail && UUID.test(linkedEmail)) {
+        const entry = $("detailBody").querySelector(`.correspondence details[data-entry-key="${CSS.escape(linkedEmail)}"]`);
+        if (entry) {
+          entry.open = true;
+          entry.querySelector("summary")?.focus();
+        }
+      }
       state.resumeDetail = null;
       if ($("leadDetail").open && state.identityReady) void acknowledgeDrawerEmail(state.detail, actor);
     } catch (error) { if (epoch !== state.detailEpoch || authorizationFailure(error)) return; clearGuidance(); state.detail = null; const unreachable = error?.code === "network_error" || error?.code === "read_timeout"; $("detailBody").innerHTML = `<p class="empty" role="alert">${unreachable ? "Connection interrupted · reconnecting…" : "Lead details were refused."}</p>`; }

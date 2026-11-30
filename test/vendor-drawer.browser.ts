@@ -115,3 +115,18 @@ test("a vendor card's subtitle joins firm and category on one line and puts Owne
   );
   assert.ok(owner && category && owner.top > category.top, "Owner is on its own line");
 });
+
+test("a vendor link opens the exact conversation entry", async (t) => {
+  const server = await startFixtureServer();
+  t.after(() => server.stop());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route("https://**", (r) => r.abort());
+  await page.route("**/api/v1/business/**", (r) => r.fulfill({ json: personVendor(r.request().url(), vendorId) }));
+  await page.goto(`${server.url}/vendors?record=${vendorId}&email=demo-entry`);
+  await page
+    .getByText("Original synthetic email: We discussed the new office and the equipment financing options.")
+    .waitFor({ timeout: 5000 });
+  assert.equal(new URL(page.url()).searchParams.get("email"), "demo-entry");
+});

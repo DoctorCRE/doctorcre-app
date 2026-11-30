@@ -2582,10 +2582,11 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   const focusStep = scope.get('deal') === dealId && scope.get('focus') === 'next-step';
   state.panelStepId = focusStep ? scope.get('step') : null;
   const linkedTab = scope.get('deal') === dealId ? requestedDealTab(scope) : 'overview';
+  const linkedEmail = linkedTab === 'activity' ? scope.get('email') : null;
   timelineType = '';
   activityFilter = 'all';
   activityNoteDraft = '';
-  activityOpen = null;
+  activityOpen = linkedEmail ? `emails:${linkedEmail}` : null;
   activityFullEmails = false;
   ++panelReadSequence;
   automaticPhase.setOpenDeal(dealId);
@@ -2618,6 +2619,7 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   await refreshPanel();
   if (state.panelDeal === dealId && history.state?.doctorcreDocumentText)
     openFiledDocumentText(history.state.doctorcreDocumentText, {fromHistory:true});
+  if (linkedEmail && state.panelDeal === dealId) $('activityPaneTitle')?.focus();
   if (focusStep && state.panelDeal === dealId) {
     if (document.readyState !== 'complete') await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
     await document.fonts.ready;
@@ -2666,7 +2668,7 @@ async function closeWorkspace({ fromHistory = false } = {}) {
   disposePanelEmailFollowups();
   if (!fromHistory) {
     const url = new URL(location.href);
-    for (const key of ['deal', 'checklist', 'property', 'tab', 'tour', 'focus', 'step', 'item']) url.searchParams.delete(key);
+    for (const key of ['deal', 'checklist', 'property', 'tab', 'tour', 'focus', 'step', 'item', 'email']) url.searchParams.delete(key);
     writeWorkspaceHistory({},url,true);
   }
   closeFiledDocumentText();

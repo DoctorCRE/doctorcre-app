@@ -244,6 +244,7 @@ const emailCopy = z.object({
   version: draftVersion,
   attempt_id: z.guid().nullable(),
   outcome: z.enum(["confirmed_sent", "pending", "failed"]),
+  email_activity_id: z.guid().nullish(),
   // eslint-disable-next-line no-restricted-syntax -- The Engine flag only permits a manual retry of a proven-unsent copy.
   retry_eligible: z.boolean(),
   refusal_reason: z.string().nullish(),
@@ -382,7 +383,7 @@ type Turn = z.infer<typeof chatTurn>;
 type Proposal = z.infer<typeof proposal>;
 type Confirmation = z.infer<typeof confirmation>;
 type ProposalDraft = z.infer<typeof proposalDraft>;
-type DraftField = "doc-question" | "doc-proposal" | "doc-second-opinion";
+type DraftField = "doc-question" | "doc-proposal" | "doc-second-opinion" | "doc-email-action";
 type Ask = Pick<Turn, "question" | "idempotency_key"> & {
   conversation_id?: string;
   context?:
@@ -1648,11 +1649,17 @@ type EmailRevision = z.infer<typeof emailRevisionContext>;
 type EmailRevisionSelection = { context: EmailRevision; stale: boolean };
 type EmailInputs = Record<EmailField, string>;
 type EmailEdits = { version: number; values: Partial<EmailInputs> };
-type EmailCommand = { idempotency_key: string; version: number };
-type EmailAction =
-  | { kind: "edit"; body: EmailCommand & Partial<EmailValues> }
-  | { kind: "approval"; body: EmailCommand & EmailValues }
-  | { kind: "retry"; copyId: string; body: EmailCommand & { attempt_id: string; previous_attempt_id: string } };
+const emailCommand = z.object({ idempotency_key: z.guid(), version: draftVersion });
+const pendingEmailAction = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("approval"), body: emailCommand.extend(emailValues.shape) }),
+  z.object({
+    kind: z.literal("retry"),
+    copyId: z.guid(),
+    body: emailCommand.extend({ attempt_id: z.guid(), previous_attempt_id: z.guid() }),
+  }),
+]);
+type PendingEmailAction = z.infer<typeof pendingEmailAction>;
+type EmailAction = { kind: "edit"; body: z.infer<typeof emailCommand> & Partial<EmailValues> } | PendingEmailAction;
 type EmailNotice =
   | { kind: "message" | "stale"; text: string }
   | { kind: "uncertain"; text: string; action: EmailAction };
@@ -1670,6 +1677,37 @@ const emailFailureReasons = new Map([
   ["recipient_blocked", "This recipient is blocked from receiving email."],
   ["destination_unavailable", "The record this email belongs to is no longer available."],
 ]);
+
+function unconfirmedEmailAction(action: EmailAction): EmailNotice {
+  return { kind: "uncertain", text: "Doc couldn’t confirm what happened. Check the same request again.", action };
+}
+
+function readPendingEmailAction(storage: TextDraft) {
+  try {
+    const text = storage.read();
+    return text ? pendingEmailAction.safeParse(JSON.parse(text)).data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function recoverEmailAction(draft: EmailDraft, storage: (id: string) => TextDraft) {
+  if (!draft.approved) {
+    const action = readPendingEmailAction(storage(draft.id));
+    return action?.kind === "approval" ? action : undefined;
+  }
+  for (const copy of draft.copies) {
+    if (copy.outcome !== "failed") continue;
+    const action = readPendingEmailAction(storage(copy.draft_id));
+    if (
+      action?.kind === "retry" &&
+      action.copyId === copy.draft_id &&
+      action.body.previous_attempt_id === copy.attempt_id
+    ) {
+      return action;
+    }
+  }
+}
 
 function emailWriteNotice(error: unknown, action: EmailAction): EmailNotice {
   if (error instanceof DocRequestFailed) {
@@ -1693,23 +1731,37 @@ function emailWriteNotice(error: unknown, action: EmailAction): EmailNotice {
       };
     }
   }
-  return { kind: "uncertain", text: "Doc couldn’t confirm what happened. Check the same request again.", action };
+  return unconfirmedEmailAction(action);
 }
 
 function EmailDraftCard({
   draft,
   targetLabel,
   disabled,
+  storage,
   onRevise,
 }: {
   draft: EmailDraft;
   targetLabel: string | undefined;
+  storage: (field: "doc-email-action", id: string) => TextDraft;
   disabled: boolean;
   onRevise: ((draft: EmailDraft) => void) | undefined;
 }) {
+  const actionStorage = useCallback((id: string) => storage("doc-email-action", id), [storage]);
   const [updated, setUpdated] = useState<EmailDraft>();
-  const [edits, setEdits] = useState<EmailEdits>();
-  const [notice, setNotice] = useState<EmailNotice>();
+  const [notice, setNotice] = useState<EmailNotice | undefined>(() => {
+    const recovered = recoverEmailAction(draft, actionStorage);
+    return recovered && unconfirmedEmailAction(recovered);
+  });
+  const [edits, setEdits] = useState<EmailEdits | undefined>(() => {
+    const approval = notice?.kind === "uncertain" && notice.action.kind === "approval" ? notice.action.body : undefined;
+    return (
+      approval && {
+        version: approval.version,
+        values: { recipients: approval.recipients.join(", "), subject: approval.subject, body: approval.body },
+      }
+    );
+  });
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController>(null);
   const fieldId = useId();
@@ -1722,6 +1774,19 @@ function EmailDraftCard({
   const version = edits?.version ?? card.version;
 
   useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (card.approved) actionStorage(card.id).write("");
+    for (const copy of card.copies) {
+      const slot = actionStorage(copy.draft_id);
+      const action = readPendingEmailAction(slot);
+      if (
+        action?.kind === "retry" &&
+        (copy.outcome !== "failed" || copy.attempt_id !== action.body.previous_attempt_id)
+      ) {
+        slot.write("");
+      }
+    }
+  }, [card, actionStorage]);
   useEffect(() => {
     if (!pending || busy || notice?.kind === "uncertain") return;
     return refreshWhileVisible(
@@ -1757,6 +1822,9 @@ function EmailDraftCard({
   function submit(action: EmailAction) {
     void work(async (signal) => {
       setNotice(undefined);
+      const slot =
+        action.kind === "edit" ? undefined : actionStorage(action.kind === "retry" ? action.copyId : card.id);
+      slot?.write(JSON.stringify(action));
       try {
         if (action.kind === "retry") {
           const receipt = await docFetch(`/api/engine/reply-drafts/${action.copyId}/retry`, emailRetryReceipt, {
@@ -1789,9 +1857,14 @@ function EmailDraftCard({
           }
         }
       } catch (error) {
-        if (!signal.aborted) setNotice(emailWriteNotice(error, action));
+        if (!signal.aborted) {
+          const next = emailWriteNotice(error, action);
+          if (next.kind !== "uncertain") slot?.write("");
+          setNotice(next);
+        }
         return;
       }
+      slot?.write("");
       const current = await docFetch(path, docEmailDraft, { signal, boundRead: true }).catch(() => null);
       if (current && !signal.aborted) setUpdated(current);
     });
@@ -1905,6 +1978,10 @@ function EmailDraftCard({
           {card.copies.map((copy) => {
             const { label, icon } = emailOutcomes[copy.outcome];
             const previous = copy.attempt_id;
+            const filedEmail = copy.email_activity_id;
+            const filedLink = filedEmail
+              ? `${destination}${card.target_kind === "deal" ? "&tab=activity" : ""}&email=${filedEmail}`
+              : destination;
             const failure = copy.failure_reason || copy.refusal_reason;
             const reason = failure && (emailFailureReasons.get(failure) ?? failure);
             const replay =
@@ -1915,11 +1992,7 @@ function EmailDraftCard({
               <li key={copy.draft_id}>
                 <span>{copy.recipient}</span>
                 {copy.outcome === "confirmed_sent" ? (
-                  <a
-                    className="doc-chat__email-outcome doc-chat__action"
-                    data-outcome={copy.outcome}
-                    href={destination}
-                  >
+                  <a className="doc-chat__email-outcome doc-chat__action" data-outcome={copy.outcome} href={filedLink}>
                     <Icon path={icon} /> {label}
                   </a>
                 ) : (
@@ -3423,6 +3496,7 @@ function DocChat() {
                 const opinionReason = macStatus !== undefined && noAlternative ? `doc-opinion-reason-${turn.id}` : null;
                 const questionId = `doc-question-${turn.id}`;
                 const emailDraft = turn.email_draft;
+                const draftStorage = privateDraft.current;
                 const emailContext = emailDraft && emailSkill.safeParse(turn.context).data;
                 const filingTarget =
                   emailDraft &&
@@ -3505,9 +3579,10 @@ function DocChat() {
                         }
                       />
                     )}
-                    {emailDraft && emailDraft.conversation_id === id && (
+                    {emailDraft && emailDraft.conversation_id === id && draftStorage && (
                       <EmailDraftCard
                         draft={emailDraft}
+                        storage={draftStorage}
                         targetLabel={filingTarget?.label}
                         disabled={busy || !!pendingAsk || !!pendingTurnId || (!!revisingDraft && !emailRevision?.stale)}
                         onRevise={

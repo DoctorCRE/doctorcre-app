@@ -585,7 +585,7 @@ function vendorContactsHtml(record) {
 
 function conversationsHtml(record) {
   const entries = record.relationship?.recent_entries || [];
-  return entries.length ? `<section class="record-section"><h3>Conversations</h3><ol class="network-list">${[...entries].sort((a,b) => compareInstants(a.when,b.when)).map(entry => `<li>${vendorNote(entry.summary) ? `<p class="note-summary">${escapeHtml(shortNote(vendorNote(entry.summary)))}</p>` : ''}${entry.when ? `<time>${escapeHtml(formatMoment(entry.when))}</time>` : ''}${vendorNote(entry.detail) ? `<details class="record-details" data-details-key="entry-${escapeHtml(entry.id)}"><summary>Details</summary><p class="entry-detail">${escapeHtml(vendorNote(entry.detail))}</p></details>` : ''}</li>`).join('')}</ol></section>` : '';
+  return entries.length ? `<section class="record-section"><h3>Conversations</h3><ol class="network-list">${[...entries].sort((a,b) => compareInstants(a.when,b.when)).map(entry => `<li data-vendor-entry="${escapeHtml(entry.id)}">${vendorNote(entry.summary) ? `<p class="note-summary">${escapeHtml(shortNote(vendorNote(entry.summary)))}</p>` : ''}${entry.when ? `<time>${escapeHtml(formatMoment(entry.when))}</time>` : ''}${vendorNote(entry.detail) ? `<details class="record-details" data-details-key="entry-${escapeHtml(entry.id)}"><summary>Details</summary><p class="entry-detail">${escapeHtml(vendorNote(entry.detail))}</p></details>` : ''}</li>`).join('')}</ol></section>` : '';
 }
 
 function partnershipHtml(record) {
@@ -1590,6 +1590,13 @@ async function loadRecord(id, { focusOnOpen = false } = {}) {
     }
     settle("ready", null, payload);
     if (acceptsResponse(view.record.sequence, sequence) && view.recordId === id) {
+      const email = view.dataset === "vendors" && new URLSearchParams(window.location.search).get("email");
+      if (email && focusOnOpen) {
+        const entry = dom.panelBody.querySelector(`[data-vendor-entry="${CSS.escape(email)}"]`);
+        const details = entry?.querySelector("details");
+        if (details) details.open = true;
+        entry?.scrollIntoView({ block: "center", behavior: "instant" });
+      }
       loadActivity(id, payload.record);
       void loadRole(id);
     }
@@ -1611,7 +1618,8 @@ function applyLocation({ reason = "initial", restoreScroll = null } = {}) {
   // form is what stops a bookmarked `?scope=everyone&owner=dell&page=0` from
   // living on in the address bar beside an empty chip bar. It rewrites within
   // the route it was already on and never invents a destination.
-  const wantedHref = viewHref(parsed.query, parsed.recordId);
+  const email = parsed.dataset === "vendors" && parsed.recordId && new URLSearchParams(window.location.search).get("email");
+  const wantedHref = viewHref(parsed.query, parsed.recordId) + (email ? `&${new URLSearchParams({ email })}` : "");
   if (wantedHref !== currentHref()) {
     window.history.replaceState({ ...(window.history.state || {}) }, "", wantedHref);
   }
