@@ -16,11 +16,14 @@ import {
 } from "./doc-link";
 import { ApprovalDetails, type ApprovalScope, approvalScope } from "./doc-link-settings";
 import { DocModelPicker } from "./doc-model-picker";
+import { DocVisuals, docVisuals, mermaidDiagramRenderer } from "./doc-visuals";
 import { submitOnEnter } from "./keyboard-input";
 import { refreshWhileVisible } from "./visible-refresh";
 
 // The app's Content Security Policy blocks dynamic code evaluation.
 z.config({ jitless: true });
+
+const renderDocDiagram = mermaidDiagramRenderer(async () => (await import("mermaid")).default);
 
 const recordRef = z.object({
   kind: z.enum(["deal", "lead", "client", "email"]),
@@ -85,6 +88,7 @@ const answer = z.object({
   text: z.string(),
   sources: z.array(source),
   proposal: proposal.nullable(),
+  visuals: docVisuals,
 });
 const confirmation = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("preference") }),
@@ -1530,6 +1534,9 @@ function DocChat() {
                     {turn.answer ? (
                       <>
                         <DocReply text={turn.answer.text} />
+                        {turn.state === "answered" && turn.answer.kind === "answer" && (
+                          <DocVisuals blocks={turn.answer.visuals} renderDiagram={renderDocDiagram} />
+                        )}
                         <Sources sources={turn.answer.sources} matches={turn.answer.kind === "clarification"} />
                         {turn.state === "answered" && credited && (
                           <small className="doc-chat__note">Answered by {credited}</small>

@@ -1,4 +1,5 @@
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
+import { readFile } from "node:fs/promises";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -86,7 +87,10 @@ export const UI_ENTRIES = {
   'ui-name-match': 'name-match',
   'ui-party-editor': 'party-editor',
 };
-export const isUiAsset = path => path === 'public-shell/sw.js' || /^js\/ui-[^/]*\.generated\.js$/.test(path);
+const MERMAID_ASSET = '/public-shell/mermaid-runtime.generated.js';
+export const isUiAsset = path => path === 'public-shell/sw.js'
+  || /^js\/ui-[^/]*\.generated\.js$/.test(path)
+  || /^public-shell\/mermaid-[^/]*\.generated\.js$/.test(path);
 
 export async function uiBundle(readSource, entry = UI_ENTRY) {
   const result = await buildUi(readSource, { entryPoints: [entry] });
@@ -94,14 +98,22 @@ export async function uiBundle(readSource, entry = UI_ENTRY) {
 }
 
 export async function uiAssets(readSource) {
-  const result = await buildUi(readSource, {
-    entryPoints: Object.fromEntries(Object.entries(UI_ENTRIES).map(([name, path]) => [
-      name, `${UI_SOURCE}/${path}`,
-    ])),
-    splitting: true, outdir: 'js', entryNames: '[name].generated', chunkNames: 'ui-shared-[hash].generated',
-  });
-  const assets = new Map(result.outputFiles.map(file => [posix.relative(INSTALL, file.path), Buffer.from(file.contents)]));
-  const worker = await buildUi(readSource, { entryPoints: [`${UI_SOURCE}/worker/service-worker.ts`], format: 'iife' });
+  const [app, mermaid, worker] = await Promise.all([
+    buildUi(readSource, {
+      entryPoints: Object.fromEntries(Object.entries(UI_ENTRIES).map(([name, path]) => [
+        name, `${UI_SOURCE}/${path}`,
+      ])),
+      splitting: true, outdir: 'js', entryNames: '[name].generated', chunkNames: 'ui-shared-[hash].generated',
+    }),
+    buildUi(readSource, {
+      entryPoints: { 'mermaid-runtime': 'mermaid' },
+      splitting: true, outdir: 'public-shell', entryNames: '[name].generated', chunkNames: 'mermaid-[hash].generated',
+    }),
+    buildUi(readSource, { entryPoints: [`${UI_SOURCE}/worker/service-worker.ts`], format: 'iife' }),
+  ]);
+  const assets = new Map([...app.outputFiles, ...mermaid.outputFiles].map(file => [
+    posix.relative(INSTALL, file.path), Buffer.from(file.contents),
+  ]));
   assets.set('public-shell/sw.js', Buffer.from(worker.outputFiles[0].contents));
   return assets;
 }
@@ -119,6 +131,16 @@ async function buildUi(readSource, options) {
     tsconfigRaw: "{}", define: { "process.env.NODE_ENV": '"production"' },
     ...options,
     plugins: [{ name: "ui-source", setup(builder) {
+      builder.onLoad({ filter: /elkjs\/lib\/elk\.bundled\.js$/ }, async ({ path }) => {
+        // ELK's self-contained browser bundle falls back to a global Node loader.
+        const { code } = await transform(await readFile(path, 'utf8'), {
+          define: { require: 'undefined' }, minifySyntax: true,
+        });
+        return { contents: code, resolveDir: posix.dirname(path) };
+      });
+      builder.onResolve({ filter: /^mermaid$/ }, args => {
+        if (args.namespace === "ui-source") return { path: MERMAID_ASSET, external: true };
+      });
       // Island imports are relative and extensionless; each must name an
       // admitted .tsx or .ts file under src/ui/, or the shared read budget.
       builder.onResolve({ filter: /^\.|^src\/ui\// }, async (args) => {

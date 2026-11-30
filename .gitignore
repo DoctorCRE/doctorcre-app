@@ -22,5 +22,6 @@ mobile-a11y-evidence/
 /playwright/.auth/
 
 /public-shell/sw.js
+/public-shell/mermaid-*.generated.js
 
 /tsconfig.*.generated.json
