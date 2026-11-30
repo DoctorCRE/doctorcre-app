@@ -95,9 +95,10 @@
 .doc-chat__visual { min-inline-size: 0; }
 .doc-chat__visual h3 { margin: 0 0 var(--space-2); font-size: inherit; }
 .doc-chat__visual .doc-chat__table { min-inline-size: max(100%, 18rem); table-layout: auto; }
-.doc-chat__chart { position: relative; inline-size: 360px; max-inline-size: 100%; color: var(--fg-muted); }
+.doc-chat__chart { inline-size: 360px; max-inline-size: 100%; color: var(--fg-muted); }
 .doc-chat__chart svg { display: block; inline-size: 100%; }
-.doc-chat__chart button { position: absolute; border: 0; padding: 0; background: transparent; cursor: pointer; }
+.doc-chat__chart-target { cursor: pointer; }
+.doc-chat__chart-target:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
 .doc-chat__chart-selection { margin-block: var(--space-2); padding: var(--space-2); background: var(--surface-1); border-radius: var(--radius-2); }
 .doc-chat__chart-values { margin-block: var(--space-2) 0; padding-inline-start: var(--space-5); }
 .doc-chat__chart-values > li { margin-block-end: var(--space-2); }

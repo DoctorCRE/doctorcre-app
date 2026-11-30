@@ -1,5 +1,5 @@
 import type { ELK, ElkExtendedEdge, ElkNode, ElkPoint, ElkPort, ElkShape } from "elkjs/lib/elk.bundled.js";
-import { useEffect, useId, useMemo, useState } from "react";
+import { type SVGProps, useEffect, useId, useMemo, useState } from "react";
 import { z } from "zod";
 
 const citation = z.object({
@@ -83,7 +83,7 @@ function PointDetails({ point, unit }: { point: Chart["points"][number]; unit: C
   );
 }
 
-function ChartBody({ chart, points, unit }: Chart) {
+function ChartBody({ chart, points, title, unit }: Chart) {
   const [selectedIndex, selectPoint] = useState<number>();
   const selected = selectedIndex === undefined ? undefined : points[selectedIndex];
   const magnitude = Math.max(1, ...points.map(({ value }) => Math.abs(value)));
@@ -97,10 +97,12 @@ function ChartBody({ chart, points, unit }: Chart) {
   const slot = width / points.length;
   const marks = points.map(({ label, value }, index) => ({ label, x: (index + 0.5) * slot, y: y(value / magnitude) }));
   const baseline = y(0);
+  const targetHeight = chart === "bar" ? height : 60;
   return (
     <>
       <div className="doc-chat__chart">
-        <svg viewBox={`0 0 ${width} ${height}`} width={width} aria-hidden="true">
+        <svg viewBox={`0 0 ${width} ${height}`} width={width}>
+          <title>{title}</title>
           {chart === "bar" ? (
             <path d={`M0 ${baseline}h${width}`} stroke="currentColor" opacity="0.35" />
           ) : (
@@ -111,41 +113,52 @@ function ChartBody({ chart, points, unit }: Chart) {
               fill="none"
             />
           )}
-          {marks.map(({ x, y }, index) => {
-            const fill = index === selectedIndex ? "var(--fg)" : "currentColor";
-            return chart === "bar" ? (
-              <rect
-                key={x}
-                x={x - slot / 3}
-                y={Math.min(y, baseline)}
-                height={Math.max(1, Math.abs(baseline - y))}
-                width={(slot * 2) / 3}
-                fill={fill}
-              />
-            ) : (
-              <circle key={x} cx={x} cy={y} r="4" fill={fill} />
+          {marks.map(({ label, x, y }, index) => {
+            const selected = index === selectedIndex;
+            const fill = selected ? "var(--fg)" : "currentColor";
+            const select = () => selectPoint(index);
+            // SVG has no native button element.
+            const button: SVGProps<SVGRectElement> = {
+              role: "button",
+              tabIndex: 0,
+              "aria-label": label,
+              "aria-pressed": selected,
+              onMouseEnter: select,
+              onFocus: select,
+              onClick: select,
+              onKeyDown: (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  select();
+                }
+              },
+            };
+            return (
+              <g key={x}>
+                {chart === "bar" ? (
+                  <rect
+                    x={x - slot / 3}
+                    y={Math.min(y, baseline)}
+                    height={Math.max(1, Math.abs(baseline - y))}
+                    width={(slot * 2) / 3}
+                    fill={fill}
+                  />
+                ) : (
+                  <circle cx={x} cy={y} r="4" fill={fill} />
+                )}
+                <rect
+                  className="doc-chat__chart-target"
+                  x={x - slot / 2}
+                  y={Math.max(0, Math.min(y - targetHeight / 2, height - targetHeight))}
+                  width={slot}
+                  height={targetHeight}
+                  fill="transparent"
+                  {...button}
+                />
+              </g>
             );
           })}
         </svg>
-        {marks.map(({ label, x, y }, index) => (
-          <button
-            key={x}
-            type="button"
-            aria-label={label}
-            aria-pressed={selectedIndex === index}
-            style={{
-              left: `${((x - slot / 2) / width) * 100}%`,
-              width: `${(slot / width) * 100}%`,
-              top: chart === "bar" ? 0 : `${((y - 12) / height) * 100}%`,
-              height: chart === "bar" ? "100%" : "20%",
-            }}
-            onPointerEnter={(event) => {
-              if (event.pointerType === "mouse") selectPoint(index);
-            }}
-            onFocus={() => selectPoint(index)}
-            onClick={() => selectPoint(index)}
-          />
-        ))}
       </div>
       {selected && (
         <section aria-label="Selected point" className="doc-chat__chart-selection">
@@ -235,7 +248,7 @@ function parseFlowStatement(statement: string) {
 function parseFlow(lines: string[], initialDirection: Direction) {
   const root: FlowGroup = { kind: "group", id: "", label: "", direction: initialDirection, children: [] };
   const groups = [{ group: root, openedAt: 0 }];
-  const nodes = new Map<string, FlowNode>();
+  const nodes = new Map<string, { node: FlowNode; group: FlowGroup }>();
   const groupIds = new Set<string>();
   const edges: FlowEdge[] = [];
   let statements = 0;
@@ -269,11 +282,16 @@ function parseFlow(lines: string[], initialDirection: Direction) {
         const existing = nodes.get(id);
         if (!existing) {
           const node: FlowNode = { kind: "node", id, label: label ?? id };
-          nodes.set(id, node);
+          nodes.set(id, { node, group });
           group.children.push(node);
-        } else if (label !== undefined) {
-          existing.label = label;
+          continue;
         }
+        if (existing.group === root && group !== root) {
+          root.children = root.children.filter((child) => child !== existing.node);
+          group.children.push(existing.node);
+          existing.group = group;
+        }
+        if (label !== undefined) existing.node.label = label;
       }
       edges.push(...flow.edges);
     }

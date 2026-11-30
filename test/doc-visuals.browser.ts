@@ -98,7 +98,7 @@ const browserModules = async () => {
   return result.outputFiles;
 };
 
-async function visualsPage(t: TestContext, width: number, theme = "light") {
+async function visualsPage(t: TestContext, width: number, theme = "light", hasTouch = false) {
   const origin = "http://localhost";
   const env = {
     APP_ENV: "staging",
@@ -112,7 +112,7 @@ async function visualsPage(t: TestContext, width: number, theme = "light") {
   assert.match(policy, /script-src 'self'/);
   const modules = await browserModules();
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
+  const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 }, hasTouch });
   const violations: string[] = [];
   await page.exposeFunction("recordCspViolation", (directive: string) => violations.push(directive));
   await page.addInitScript(() => {
@@ -180,7 +180,7 @@ for (const width of [390, 1440]) {
       assert.deepEqual(await area.getByRole("link").allTextContents(), [suiteA.label, suiteB.label]);
       const months = host.getByRole("region", { name: line.title });
       assert.match((await months.textContent()) ?? "", /2026-10.*1.*2026-11.*2/);
-      assert.equal(await area.locator("rect").count(), 2);
+      assert.equal(await area.locator("rect:not([role])").count(), 2);
       assert.equal(await months.locator("polyline").count(), 1);
     }
 
@@ -241,6 +241,53 @@ for (const width of [390, 1440]) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   });
 }
+
+test("Doc chart marks show exact sourced values under Worker CSP without inline styles", async (t) => {
+  for (const width of [390, 1440]) {
+    await t.test(`${width}px`, async (t) => {
+      const hasTouch = width === 390;
+      const page = await visualsPage(t, width, "light", hasTouch);
+      const host = page.locator("#visuals");
+      await showAnswer(page, [table, bar, line]);
+      assert.equal(await host.locator("[style]").count(), 0, "tables and charts must have no inline styles");
+      for (const [chart, firstLabel, firstValue, secondLabel, secondValue] of [
+        [bar, "Suite A", "2,400 sq ft", "Suite B", "1,800 sq ft"],
+        [line, "2026-10", "1", "2026-11", "2"],
+      ] as const) {
+        const region = host.getByRole("region", { name: chart.title });
+        const first = region.getByRole("button", { name: firstLabel });
+        const second = region.getByRole("button", { name: secondLabel });
+        const selection = region.getByRole("region", { name: "Selected point" });
+        await expect(selection).toHaveCount(0);
+        if (hasTouch) {
+          const target = await second.boundingBox();
+          assert.ok(target && target.width >= 44 && target.height >= 44, "chart point has a 44px touch target");
+          await second.tap();
+        } else {
+          await second.hover();
+        }
+        await expect(selection).toContainText(`${secondLabel} ${secondValue}`);
+        await expect(selection.getByRole("link", { name: suiteB.label })).toHaveAttribute("href", suiteB.href);
+
+        if (!hasTouch) {
+          await first.click();
+          await expect(selection).toContainText(`${firstLabel} ${firstValue}`);
+          await expect(selection.getByRole("link", { name: suiteA.label })).toHaveAttribute("href", suiteA.href);
+        }
+        await second.focus();
+        await page.keyboard.press("Shift+Tab");
+        await expect(first).toBeFocused();
+        await expect(first).toHaveCSS("outline-style", "solid");
+        await expect(selection).toContainText(`${firstLabel} ${firstValue}`);
+        await expect(selection.getByRole("link", { name: suiteA.label })).toHaveAttribute("href", suiteA.href);
+      }
+
+      await showAnswer(page, diagrams);
+      for (const diagram of diagrams) await expect(host.getByRole("img", { name: diagram.title })).toBeVisible();
+      assert.equal(await host.locator("[style]").count(), 0, "flowcharts and timelines must have no inline styles");
+    });
+  }
+});
 
 test("Doc shows the current text equivalent while the flowchart module loads", async (t) => {
   const page = await visualsPage(t, 1440);
@@ -624,6 +671,46 @@ C -->|Retry| B`,
             labelCount: 1,
           });
         });
+      });
+    }
+  }
+});
+
+test("Doc keeps a step inside its subgraph regardless of incoming link order", async (t) => {
+  const title = "Review plan entry";
+  const incoming = "C[Step C] --> B";
+  const subgraph = "subgraph Work[Review plan]\ndirection LR\nA[Step A] --> B[Step B]\nend";
+  for (const width of [390, 1440]) {
+    for (const theme of ["light", "dark"]) {
+      await t.test(`${width}px in ${theme}`, async (t) => {
+        const page = await visualsPage(t, width, theme);
+        for (const [order, statements] of [
+          ["after", [subgraph, incoming]],
+          ["before", [incoming, subgraph]],
+        ] as const) {
+          await t.test(`incoming link ${order} the subgraph`, async () => {
+            await showAnswer(page, [
+              { kind: "diagram", title, mermaid: ["flowchart TD", ...statements].join("\n"), sources: [suiteA] },
+            ]);
+            const image = page.getByRole("img", { name: title });
+            await expect(image.getByText("Review plan", { exact: true })).toBeVisible();
+            const group = await image.locator(".doc-chat__diagram-group").boundingBox();
+            const step = await image
+              .locator("g")
+              .filter({ hasText: /^Step B$/ })
+              .locator(".doc-chat__diagram-node")
+              .boundingBox();
+            assert.ok(
+              group &&
+                step &&
+                step.x >= group.x &&
+                step.x + step.width <= group.x + group.width &&
+                step.y >= group.y &&
+                step.y + step.height <= group.y + group.height,
+              "Step B is inside Review plan",
+            );
+          });
+        }
       });
     }
   }
