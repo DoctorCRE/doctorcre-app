@@ -47,7 +47,7 @@ import {
   createBoardSync, batchTouchesBoard, HEALTH, SYNC_STATES,
 } from './board-sync.mjs';
 import {
-  cellKey, performFieldWrite, unresolvedFieldWrites, fieldWriteMessage, nextCellBase, prepareAutomaticPhaseUndo,
+  cellKey, createPhaseObserver, performFieldWrite, unresolvedFieldWrites, fieldWriteMessage, nextCellBase, prepareAutomaticPhaseUndo,
 } from './field-write-reconciliation.mjs';
 import {
   compareInstants, escapeText, fieldLabel, readableValue, ingestChangeEvents, receiptViews, receiptListHtml,
@@ -145,6 +145,7 @@ function say(text) {
 }
 
 const dateWords = (value) => (value ? formatCalendarDate(value) || value : 'no date recorded');
+const phaseObserver = createPhaseObserver();
 
 const automaticPhase = prepareAutomaticPhaseUndo({
   state, performCommand, newKey: uuidv4, render: renderBoard, report: announce,
@@ -851,6 +852,7 @@ function applyBoardSnapshot(board) {
   state.lostDeals = Array.isArray(board.lost_deals) ? board.lost_deals : null;
   state.closedDeals = Array.isArray(board.closed_deals) ? board.closed_deals : null;
   state.deals = new Map((board.deals || []).map((deal) => [deal.id, deal]));
+  phaseObserver.observeBoard(state.deals.values());
   for (const deal of state.deals.values()) {
     for (const [field, seen] of Object.entries(deal.field_base || {})) {
       noteCellBase(cellKey(deal.id, field), seen);
@@ -1051,6 +1053,7 @@ function confirmLocalWrite(dealId, patch) {
   // The engine read supplies parking state and attribution together.
   if (!state.nextDealSaves || !Object.hasOwn(patch, 'operating_state')) {
     if (deal) Object.assign(deal, patch);
+    if (Object.hasOwn(patch, 'phase')) phaseObserver.noteLocalPhase(dealId, patch.phase);
     state.boardSync.noteLocalWrite(dealId, patch);
   }
   state.boardSync.requestRefresh('after-write');
@@ -1070,6 +1073,8 @@ async function sendFieldWrite(dealId, field, value, extra = null) {
     extra,
     base: state.fieldBase.get(cell)?.id || null,
     baseNow: () => state.fieldBase.get(cell)?.id || null,
+    phaseObserver,
+    fallbackPhase: snapshot?.phase ?? null,
     getState: () => state.fieldWrites,
     setState: (next) => { state.fieldWrites = next; },
     newKey: uuidv4,
@@ -1354,7 +1359,10 @@ async function runMoveBack(back) {
   }
   state.boardSync.requestRefresh('after-undo');
   renderBoard();
-  showToast(fieldWriteMessage(result, `${fieldLabel('phase')} on ${back.name}`) || 'Undo was not saved. Reload Deals and try again.', { error: true });
+  showToast(
+    fieldWriteMessage(result, `${fieldLabel('phase')} on ${back.name}`) || 'Undo was not saved. Reload Deals and try again.',
+    { error: result.status !== 'ok' },
+  );
 }
 
 async function runUndo(eventId) {
