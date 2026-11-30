@@ -19,7 +19,7 @@ import { engagementWriterFor } from './prospect-engagement.mjs';
 import { showToast } from './toast.js';
 import { submitOnEnter } from './ui-keyboard-input.generated.js';
 import { foldEmailBody } from './ui-email-fold.generated.js';
-import { renderDealActivity, renderLatestActivity, showActivityFilter } from './ui-deal-activity.generated.js';
+import { openActivityFind, renderDealActivity, renderLatestActivity, showActivityFilter } from './ui-deal-activity.generated.js';
 import { dealInvoiceHtml, dealPeopleHtml, mountDealDate } from './ui-deal-overview-side.generated.js';
 import { renderDealVendors } from './deal-vendors.js';
 import { openEngineClientWebsite, renderClientPortalLink } from './client-portal-link.js';
@@ -1473,6 +1473,7 @@ const requirementFields = [['use','Use'],['size','Size'],['location','Location']
 let draftActor = null;
 function bindDraftActor(actor) {
   if (draftActor === actor) return;
+  closeActivityFind?.();
   clearPrivateTextDrafts(window, draftActor);
   draftActor = actor;
   updateDrafts.clear();
@@ -1799,6 +1800,7 @@ function placeFreshness(id) {
 function selectWorkspaceTab(id) {
   pendingWorkspaceTab = null;
   if ($(`tab-${id}`).hidden) id = 'overview';
+  if (id !== 'activity') closeActivityFind?.();
   workspaceTab = id;
   for (const tab of workspaceTabs) {
     const selected = tab.id === id;
@@ -2308,7 +2310,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     <section id="workspace-client-portal" role="tabpanel" aria-labelledby="tab-client-portal" hidden>${fromEngine ? `<div data-detail-read="client-website">${clientPortalHtml({ deal: d.id, url: d.client_portal_url, clientName: d.client_name })}</div><div id="deal-client-copy"></div>` : ''}</section>
     <section id="workspace-tours" role="tabpanel" aria-labelledby="tab-tours" hidden>${engineMode ? '<p>Not available yet</p>' : ''}</section>
     <section id="workspace-plan" role="tabpanel" aria-labelledby="tab-plan" hidden></section>
-    <section id="workspace-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Activity</h2></div>${activityPanel(detail, planTours)}` : `<div data-detail-read="events">${workspaceEventsHtml(detail, nextItem)}</div>${renderDealTimeline(detail)}
+    <section id="workspace-activity" role="tabpanel" aria-labelledby="tab-activity" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Activity</h2><button class="btn btn-quiet" type="button" data-activity-find>Find in Activity</button></div>${activityPanel(detail, planTours)}` : `<div data-detail-read="events">${workspaceEventsHtml(detail, nextItem)}</div>${renderDealTimeline(detail)}
       <h2>Correspondence &amp; notes</h2>
       <details id="panelEvidenceSection"><summary>Threads &amp; meetings</summary><div id="panelEvidence"></div></details>
       <div data-detail-read="notes">${workspaceNotesHtml(detail)}</div>`}</section>`;
@@ -2331,6 +2333,31 @@ function activityPanel(detail, planTours) {
 // A filed email's cleaned conversation by deal and email: null while its read runs, 'failed' when it could not be read.
 const activityThreads = new Map();
 let activityOpen = null, activityFullEmails = false, activityAttributionPane = null;
+let closeActivityFind;
+function showActivityFind() {
+  if (!state.panelDetail || closeActivityFind) return;
+  const scroller = pageScroller();
+  const top = scroller.scrollTop;
+  const list = () => $('workspace-activity')?.querySelector('.activity-list');
+  const listTop = list()?.scrollTop ?? 0;
+  closeActivityFind = openActivityFind({
+    deal: state.panelDeal, ports: activityPorts,
+    read: async (path, signal) => {
+      const response = await fetchRead(path, { signal });
+      if (!response.ok) throw new Error('Activity unavailable');
+      return response.json();
+    },
+    onClose: restore => {
+      closeActivityFind = undefined;
+      if (!restore) return;
+      if (document.activeElement === document.body)
+        $('workspace-activity')?.querySelector('[data-activity-find]')?.focus({ preventScroll: true });
+      scroller.scrollTop = top;
+      const activityList = list();
+      if (activityList) activityList.scrollTop = listTop;
+    },
+  });
+}
 const threadKey = (detail, id) => `${detail.deal.id}:${id}`;
 function activityEmailHtml(detail, id) {
   const today = businessDay(new Date());
@@ -2801,6 +2828,7 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   state.panelStepId = focusStep ? scope.get('step') : null;
   const linkedTab = scope.get('deal') === dealId ? requestedDealTab(scope) : 'overview';
   timelineType = '';
+  closeActivityFind?.();
   activityFilter = 'all';
   activityOpen = null;
   activityFullEmails = false;
@@ -2874,6 +2902,7 @@ async function closeWorkspace({ fromHistory = false } = {}) {
     const origin = dealsPageOrigin('review') || dealsPageOrigin('national');
     if (origin) { returnToDealsPage(origin); return; }
   }
+  closeActivityFind?.();
   selectDocRecord('deal', null);
   pageDocContext?.release('getDeal');
   ++panelReadSequence;
@@ -3455,6 +3484,7 @@ function wire() {
   showScrollThumbs($('panelBody'), '.activity-list, .activity-pane, .deal-overview-grid > *');
   showScrollThumbs(document.body, '#appMainSlot:has(#workspace-overview:not([hidden]) > .deal-overview-grid)');
   $('panelBody').addEventListener('click', async e => {
+    if (e.target.closest('[data-activity-find]')) return showActivityFind();
     const chip = e.target.closest('[data-activity-filter]');
     if (chip && $('workspace-activity')?.contains(chip)) {
       activityFilter = showActivityFilter($('workspace-activity'), chip.dataset.activityFilter);
@@ -3771,7 +3801,10 @@ async function boot() {
   if (incomingScope.get('mode') === 'live') $('mondayReviewLink').href = '/deals?view=review&mode=live';
 
   addDealRequested = takeAddDealRequest();
-  window.addEventListener('doctorcre-session-invalidated', () => { addDealRequested = false; }, { once: true });
+  window.addEventListener('doctorcre-session-invalidated', () => {
+    addDealRequested = false;
+    closeActivityFind?.();
+  }, { once: true });
   try {
     state.client = resolved.mode === 'live' ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
   } catch {

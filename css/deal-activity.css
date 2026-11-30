@@ -91,3 +91,19 @@
   .activity-close-wide { display: none; }
   .activity-close-narrow { display: inline; }
 }
+
+.activity-find { max-block-size: calc(100dvh - 24px); }
+.activity-find > header { position: sticky; inset-block-start: 0; z-index: 1; align-items: center; background: var(--surface-1); }
+.activity-find [data-find-back] { margin-inline-start: calc(-1 * var(--space-4)); }
+.activity-find h2, .activity-find h3, .activity-find h4 { margin: 0; }
+.activity-find-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
+.activity-find-form label { grid-column: 1 / -1; }
+.activity-find-form input { min-inline-size: 0; }
+.activity-find [data-find-status]:empty { margin: 0; }
+.activity-find-results { list-style: none; padding: 0; }
+.activity-find-results li { border-block-end: var(--hairline-width) solid var(--hairline); }
+.activity-find-results button, .activity-find-source { overflow-wrap: anywhere; }
+.activity-find-source :is(p, mark) { white-space: pre-wrap; }
+.activity-find-source mark { color: var(--on-accent); background: var(--accent); }
+.activity-find-source h3 { margin-block: var(--space-2); }
+.activity-find-source summary { cursor: pointer; }

@@ -738,3 +738,257 @@ test("Deal notes continue dash bullets and reopen as plain text", async (t) => {
   assert.deepEqual(await reopened.locator(".activity-pane-body p").allTextContents(), pasted.split("\n"));
   assert.equal(await reopened.locator("#synthetic-markup").count(), 0);
 });
+
+test("Find in Activity opens exact authorized matches and returns to the same reading position", async (t) => {
+  const emailId = "00000000-0000-4000-8000-00000000d181";
+  const foreignId = "00000000-0000-4000-8000-00000000d182";
+  const otherDealId = "00000000-0000-4000-8000-00000000d183";
+  const noteId = "00000000-0000-4000-8000-00000000d184";
+  const callId = "00000000-0000-4000-8000-00000000d185";
+  const marker = "allowance";
+  const earlier = "📌 First allowance in the old text.\n\nThe second allowance is after <example>.";
+  const revised = "Current earlier text after the edit.";
+  const message = Array.from({ length: 80 }, (_, index) => `Example email line ${index + 1}.`).join("\n");
+  const email = { activity_id: emailId, kind: "email", happened_at: "2025-01-06T00:00:00Z" };
+  const note = { activity_id: noteId, kind: "note", happened_at: now };
+  const call = { activity_id: callId, kind: "call", happened_at: now };
+  const noteText = "Edited note with an allowance";
+  const callText = "Call summary about the allowance";
+  const nextCursor = Buffer.from("fixture-page-two").toString("base64url");
+  const hit = (item: typeof email, text: string, field: string, at = text.indexOf(marker), occurrence = 1) => ({
+    ...item,
+    excerpt: text,
+    match: {
+      field,
+      occurrence,
+      offset: Array.from(text.slice(0, at)).length,
+      length: marker.length,
+      revision: "search-revision",
+    },
+  });
+  const detail = {
+    ...many(),
+    correspondence: [
+      ...many().correspondence,
+      { kind: "email", activity_id: foreignId, subject: "Other mailbox", happened_at: now },
+    ],
+    thread: Array.from({ length: 32 }, (_, index) => ({
+      id: `note-reading-${index}`,
+      kind: "note",
+      text: `Reading position ${index}`,
+      actor: "joe",
+      created_at: now,
+    })),
+  };
+  const reads: string[] = [];
+  let current = earlier;
+  const base = `/api/engine/deals/${dealId}`;
+  const engine = {
+    fetch: async (request: Request) => {
+      const { pathname, search, searchParams } = new URL(request.url);
+      if (request.headers.get("cookie") !== "__Host-doctorcre_session=example-activity")
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+      if (pathname === "/auth/session") return Response.json(session);
+      if (pathname === "/api/engine/deals")
+        return Response.json({ schema_version: "local-deals-board.v2", actor: "joe", deals: [detail] });
+      if (pathname === base) return Response.json(detail);
+      reads.push(pathname + search);
+      if (pathname === `${base}/activity/find`) {
+        const query = searchParams.get("query");
+        if (query === "refused") return Response.json({ error: "not_found" }, { status: 404 });
+        if (query === "offline") return Response.json({ error: "unavailable" }, { status: 503 });
+        const cursor = searchParams.get("cursor");
+        if (query !== marker) return Response.json({ matches: [], next_cursor: null });
+        if (cursor === nextCursor)
+          return Response.json({
+            matches: [hit(email, earlier, "earlier_text", earlier.lastIndexOf(marker), 2)],
+            next_cursor: null,
+          });
+        assert.equal(cursor, null);
+        return Response.json({
+          matches: [
+            hit(note, noteText, "summary"),
+            hit(call, callText, "summary"),
+            hit(email, earlier, "earlier_text"),
+          ],
+          next_cursor: nextCursor,
+        });
+      }
+      if (pathname === `${base}/activity/${emailId}`)
+        return Response.json({
+          ...email,
+          fields: [
+            { field: "message", text: message, revision: "message-revision" },
+            {
+              field: "earlier_text",
+              text: current,
+              revision: current === earlier ? "search-revision" : "edited-revision",
+            },
+          ],
+        });
+      for (const [item, text] of [
+        [note, noteText],
+        [call, callText],
+      ] as const)
+        if (pathname === `${base}/activity/${item.activity_id}`)
+          return Response.json({
+            ...item,
+            fields: [{ field: "summary", text, revision: "search-revision" }],
+          });
+      if (pathname === `${base}/emails/${emailId}`)
+        return Response.json({
+          thread: [
+            ...Array.from({ length: 12 }, (_, index) => ({
+              activity_id: `00000000-0000-4000-8000-00000000e${String(index).padStart(3, "0")}`,
+              sender_name: "Example Sender",
+              happened_at: "2025-01-01T00:00:00Z",
+              body: `Earlier conversation message ${index}`,
+              folded: null,
+            })),
+            { ...email, sender_name: "Example Broker", body: message, folded: current },
+          ],
+        });
+      return Response.json({ error: "not_found" }, { status: 404 });
+    },
+  };
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(),
+    env: {
+      GIT_SHA: "0".repeat(40),
+      PARTNER_SIGN_IN: "engine",
+      ENGINE_ROUTING: { get: async () => "on" },
+      PARTNER_APP: engine,
+    },
+  });
+  t.after(() => server.close());
+  await mkdir(shots, { recursive: true });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  for (const width of [1440, 390])
+    for (const theme of ["light", "dark"] as const) {
+      await t.test(`${width}px ${theme}`, async (sub) => {
+        current = earlier;
+        reads.length = 0;
+        const context = await browser.newContext({ viewport: { width, height: 772 }, colorScheme: theme });
+        sub.after(() => context.close());
+        await context.addCookies([
+          {
+            name: "__Host-doctorcre_session",
+            value: "example-activity",
+            url: server.origin.replace("http:", "https:"),
+            secure: true,
+          },
+        ]);
+        await context.addInitScript((choice) => {
+          localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme: choice }));
+        }, theme);
+        const page = await context.newPage();
+        await page.clock.setFixedTime(new Date(now));
+        await page.goto(`${server.origin}/deals?mode=live&deal=${dealId}`);
+        await page.getByRole("tab", { name: "Activity" }).click();
+        const panel = page.getByRole("tabpanel", { name: "Activity" });
+        const launcher = panel.getByRole("button", { name: "Find in Activity" });
+        const filter = panel.getByRole("button", { name: "Notes", exact: true });
+        await filter.click();
+        const reading = panel.getByRole("button", { name: /Reading position 15\b/ });
+        await reading.scrollIntoViewIfNeeded();
+        await reading.focus();
+        const position = () => reading.evaluate((row) => row.getBoundingClientRect().top);
+        const before = await position();
+        await launcher.evaluate((button: HTMLButtonElement) => button.click());
+        const find = page.getByRole("dialog", { name: "Find in Activity" });
+        await find.waitFor();
+        assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+        const query = find.getByRole("searchbox");
+        const search = async (value: string) => {
+          await query.fill(value);
+          await query.press("Enter");
+        };
+        for (const value of ["foreign-mailbox-marker", "other-deal-marker"]) {
+          await search(value);
+          await find.getByText("No matches in this deal’s Activity.", { exact: true }).waitFor();
+        }
+        for (const value of ["refused", "offline"]) {
+          await search(value);
+          await find.getByText("Couldn’t search this deal’s Activity.", { exact: true }).waitFor();
+          assert.equal(await find.getByText("No matches in this deal’s Activity.", { exact: true }).count(), 0);
+        }
+        const refused = await page.request.get(`${server.origin}${base}/activity/${foreignId}`);
+        assert.equal(refused.status(), 404);
+        const wrongDeal = await page.request.get(
+          `${server.origin}/api/engine/deals/${otherDealId}/activity/${emailId}`,
+        );
+        assert.equal(wrongDeal.status(), 404);
+
+        await search(` ${marker} `);
+        for (const text of [noteText, callText]) {
+          await find.getByRole("button", { name: new RegExp(text) }).click();
+          const match = find.locator("mark:focus");
+          await match.waitFor();
+          assert.equal(await match.textContent(), marker);
+          assert.equal(await match.evaluate((mark) => mark.parentElement?.textContent), text);
+          await find.getByRole("button", { name: "Back to results" }).click();
+        }
+        await find.getByRole("button", { name: "More matches" }).click();
+        const emailHits = find.getByRole("button", { name: /First allowance in the old text/ });
+        await emailHits.nth(1).click();
+        const match = find.locator("mark:focus");
+        await match.waitFor();
+        assert.deepEqual(
+          await match.evaluate((mark) => ({
+            text: mark.textContent,
+            preceding: mark.previousSibling?.textContent,
+            expanded: mark.closest("details")?.open,
+            inView: mark.getBoundingClientRect().top >= 0 && mark.getBoundingClientRect().bottom <= innerHeight,
+          })),
+          { text: marker, preceding: earlier.slice(0, earlier.lastIndexOf(marker)), expanded: true, inView: true },
+        );
+        assert.equal(await find.getByText("Earlier conversation message 0", { exact: true }).count(), 1);
+        assert.equal(await find.locator("example").count(), 0, "the email and excerpt are plain text");
+        assert.ok(reads.includes(`${base}/activity/find?query=${marker}&cursor=${nextCursor}`));
+        assert.ok(reads.includes(`${base}/activity/${emailId}`));
+        assert.ok(reads.includes(`${base}/emails/${emailId}`));
+        assert.ok(!reads.includes(`${base}/emails/${foreignId}`));
+        for (const term of ["foreign-mailbox-marker", "other-deal-marker"])
+          assert.ok(reads.includes(`${base}/activity/find?query=${term}`));
+        assert.equal(await find.evaluate((element) => element.scrollWidth <= element.clientWidth), true);
+        const back = find.getByRole("button", { name: "Back to results" });
+        assert.ok(
+          await back.evaluate((button) => {
+            const { x, y, width, height } = button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+          }),
+          "Back to results stays visible at the match",
+        );
+        await page.screenshot({ path: `${shots}/find-exact-${width}-${theme}.png`, animations: "disabled" });
+
+        await find.getByRole("button", { name: "Back to results" }).click();
+        current = revised;
+        await emailHits.nth(1).click();
+        const notice = find.getByText("This match changed since you searched.", { exact: true });
+        await notice.waitFor();
+        assert.ok(
+          await notice.evaluate((element) => {
+            const dialog = element.closest("dialog");
+            const header = dialog?.querySelector("header");
+            if (!dialog || !header) return false;
+            const { top, bottom } = element.getBoundingClientRect();
+            return (
+              top >= Math.max(0, header.getBoundingClientRect().bottom) &&
+              bottom <= Math.min(innerHeight, dialog.getBoundingClientRect().bottom)
+            );
+          }),
+          "The changed-match notice stays visible below the dialog header",
+        );
+        assert.equal(await notice.evaluate((element) => element === document.activeElement), true);
+        await find.getByText(revised, { exact: true }).waitFor({ state: "visible" });
+        assert.equal(await find.locator("mark").count(), 0);
+        await find.getByRole("button", { name: "Close Find" }).click();
+        await find.waitFor({ state: "hidden" });
+        assert.equal(await filter.getAttribute("aria-pressed"), "true");
+        assert.equal(await reading.evaluate((row) => row === document.activeElement), true);
+        assert.equal(await position(), before);
+      });
+    }
+});
