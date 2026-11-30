@@ -6727,6 +6727,96 @@ test("A read-only shared Doc copy has no private email draft or send controls", 
   await expect(page.getByRole("button", { name: "Attach files" })).toHaveCount(0);
 });
 
+test("Doc action links open the exact turn, waiting question, or child job", async (t) => {
+  const waiting = {
+    ...queuedTurn,
+    id: "00000000-0000-4000-8000-000000000081",
+    position: 3,
+    state: "waiting",
+    question: "Check the example tour",
+  };
+  const childQuestion = { id: "00000000-0000-4000-8000-000000000082", text: "Which example market?" };
+  const child = {
+    id: "00000000-0000-4000-8000-000000000083",
+    conversation_id: id,
+    parent_turn_id: answered.id,
+    lead_id: "00000000-0000-4000-8000-000000000084",
+    queue_position: 2,
+    prompt: "Review the example lead",
+    state: "needs_answer",
+    retry_of: null,
+    question: childQuestion,
+    result: null,
+  };
+  const otherChild = {
+    ...child,
+    id: "00000000-0000-4000-8000-000000000086",
+    queue_position: 1,
+    state: "ready",
+    question: null,
+    result: { text: "The other lead is ready.", href: "/leads" },
+  };
+  const latestAnswer = {
+    ...answered,
+    id: "00000000-0000-4000-8000-000000000085",
+    position: 2,
+    question: "Summarize the example tours",
+    answer: { ...answered.answer, text: "Example tour details. ".repeat(200) },
+  };
+  const { page, origin } = await docChatFixture(
+    t,
+    (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/engine/doc/conversations")
+        return Response.json({ conversations: [conversation], next_before: null });
+      if (path === detailPath)
+        return Response.json({
+          conversation,
+          turns: [answered, latestAnswer, waiting],
+          child_jobs: [otherChild, child],
+        });
+      if (path === "/api/engine/doc/link") return Response.json({ status: "mac_off" });
+      if (path === "/api/engine/doc/shares") return Response.json({ shares: [] });
+      return new Response(null, { status: 404 });
+    },
+    undefined,
+    { viewport: { width: 1440, height: 900 } },
+  );
+  const chat = `${origin}/doc-chats?mode=live&chat=${id}`;
+  const link = `${chat}&turn=${answered.id}`;
+  const conversationRegion = page.getByRole("region", { name: "Conversation" });
+
+  await t.test("an earlier turn scrolls into view", async () => {
+    const turn = conversationRegion.getByText(answered.question, { exact: true });
+    await page.goto(chat);
+    await expect(turn).toBeAttached();
+    await expect(turn).not.toBeInViewport();
+    await page.goto(link);
+    await expect(turn).toBeInViewport({ timeout: 2000 });
+  });
+
+  await t.test("a waiting question takes focus over the parent turn", async () => {
+    await page.goto(`${link}&question=${waiting.id}`);
+    const question = conversationRegion.getByRole("listitem").filter({ hasText: waiting.question });
+    await expect(question).toBeFocused({ timeout: 2000 });
+  });
+
+  await t.test("the child job opens and its answer input takes focus on open and reload", async () => {
+    await page.goto(`${link}&child_job=${child.id}&question=${childQuestion.id}`);
+    const job = page.getByRole("region", { name: "Job #2" });
+    const answer = job.getByRole("textbox", { name: "Answer for Doc" });
+    await expect(job.getByText(childQuestion.text)).toBeVisible({ timeout: 2000 });
+    await expect(answer).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await expect(answer).toBeFocused();
+    await expect(answer).toBeInViewport();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole("link", { name: "New chat" }).click();
+    await expect(page).toHaveURL(`${origin}/doc-chats?mode=live`);
+  });
+});
+
 test("Lead jobs share one Doc chat with independent answers, retry, and cancel", async (t) => {
   const guid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
   const leads = Array.from({ length: 5 }, (_, i) => ({

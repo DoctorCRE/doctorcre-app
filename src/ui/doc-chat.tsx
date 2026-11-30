@@ -476,7 +476,10 @@ const legacyPath = /^\/doc\/conversations\/([^/]+)\/turns\/([^/]+)$/.exec(locati
 const legacyLink = params.has("id") || Boolean(legacyPath);
 const initialShare = params.get("share");
 const initialId = initialShare === null ? (legacyPath?.[1] ?? params.get("id") ?? params.get("chat")) : null;
-const initialJob = initialShare === null ? z.guid().safeParse(params.get("job")).data : undefined;
+const initialJob =
+  initialShare === null ? z.guid().safeParse(params.get("child_job") ?? params.get("job")).data : undefined;
+const initialTurn = initialId ? z.guid().safeParse(params.get("turn")).data : undefined;
+const initialQuestion = initialId ? z.guid().safeParse(params.get("question")).data : undefined;
 const initialDraft = initialId
   ? undefined
   : draftRequest.safeParse({
@@ -569,6 +572,9 @@ function chatHref(id: string | null, shareId?: string) {
   const query = new URLSearchParams(location.search);
   query.delete("id");
   query.delete("job");
+  query.delete("child_job");
+  query.delete("turn");
+  query.delete("question");
   query.delete("draft");
   query.delete("version");
   query.delete("invoice");
@@ -3103,13 +3109,19 @@ type ChildAction = { kind: "answer"; question_id: string; answer: string } | { k
 function LeadJobAnswer({
   question,
   busy,
+  focusOnOpen,
   onAnswer,
 }: {
   question: NonNullable<ChildJob["question"]>;
   busy: boolean;
+  focusOnOpen: boolean;
   onAnswer(answer: string): void;
 }) {
   const [answer, setAnswer] = useState("");
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (focusOnOpen) input.current?.focus();
+  }, [focusOnOpen]);
   return (
     <form
       onSubmit={(event) => {
@@ -3120,7 +3132,7 @@ function LeadJobAnswer({
       <p>{question.text}</p>
       <label>
         Answer for Doc
-        <textarea value={answer} rows={2} onChange={(event) => setAnswer(event.currentTarget.value)} />
+        <textarea ref={input} value={answer} rows={2} onChange={(event) => setAnswer(event.currentTarget.value)} />
       </label>
       <button className="btn btn-primary" type="submit" disabled={busy || !validQuestion(answer)}>
         Send answer
@@ -3309,6 +3321,7 @@ function LeadJobs({
               key={opened.question.id}
               question={opened.question}
               busy={busy}
+              focusOnOpen={opened.id === initialJob && opened.question.id === initialQuestion}
               onAnswer={(answer) => {
                 if (opened.question) change(opened, { kind: "answer", question_id: opened.question.id, answer });
               }}
@@ -3420,6 +3433,8 @@ function DocChat() {
   const active = useRef(false);
   const saveGeneration = useRef(0);
   const conversationPane = useRef<HTMLDivElement>(null);
+  const linkedTurnElement = useRef<HTMLLIElement>(null);
+  const openedLinkedTurn = useRef(false);
   const chatsPanel = useRef<HTMLElement>(null);
   const chatsToggle = useRef<HTMLButtonElement>(null);
   const questionBox = useRef<HTMLTextAreaElement>(null);
@@ -4118,6 +4133,19 @@ function DocChat() {
     const end = box.value.length;
     box.setSelectionRange(end, end);
   }, [question]);
+  const linkedTurn =
+    !initialJob && initialQuestion && turns.some((turn) => turn.id === initialQuestion && turn.state === "waiting")
+      ? initialQuestion
+      : initialTurn && turns.find((turn) => turn.id === initialTurn)?.id;
+  useLayoutEffect(() => {
+    if (!ready || !linkedTurn || openedLinkedTurn.current) return;
+    const target = linkedTurnElement.current;
+    if (!target) return;
+    openedLinkedTurn.current = true;
+    target.scrollIntoView({ block: "start" });
+    if (!initialJob) target.focus({ preventScroll: true });
+  }, [ready, linkedTurn]);
+
   const today = new Date();
   const sharedBy = partner === "joe" ? "Dell" : partner === "dell" ? "Joe" : "your partner";
   const newChat = (className: string) => (
@@ -4209,9 +4237,10 @@ function DocChat() {
             {newEmptyChat && <p className="doc-chat__empty">What do you need?</p>}
             <ol className="doc-chat__turns" aria-live="polite">
               {turns.map((turn) => {
+                const linkTarget = turn.id === linkedTurn ? { ref: linkedTurnElement, tabIndex: -1 } : {};
                 if (turn.state === "waiting") {
                   return (
-                    <li key={turn.id}>
+                    <li key={turn.id} {...linkTarget}>
                       <WaitingQuestion
                         turn={turn}
                         editable={!hasQuestionFiles(turn)}
@@ -4241,7 +4270,7 @@ function DocChat() {
                 const draftStorage = privateDraft.current;
                 const revisingDraft = emailRevision?.context.email_revision.draft_id;
                 return (
-                  <li key={turn.id}>
+                  <li key={turn.id} {...linkTarget}>
                     {opinionOf ? (
                       <div>
                         <a className="doc-chat__action" href={`#doc-question-${opinionOf}`}>

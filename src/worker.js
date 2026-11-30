@@ -1063,8 +1063,9 @@ function release(env) {
   });
 }
 
-function actionLinkDestination(result) {
+function actionLinkDestination(result, ref) {
   if (!isObject(result) || !isString(result.path)) return null;
+  if (decodeActionLink(ref)?.startsWith('ds:') && result.kind !== 'doc_skill') return null;
   const draftPath = '/api/engine/home/cards/';
   if (result.kind === 'reply_draft' && result.path.startsWith(draftPath)) {
     const card = result.path.slice(draftPath.length);
@@ -1076,14 +1077,18 @@ function actionLinkDestination(result) {
   return null;
 }
 
-function retiredActionLink(ref) {
-  if (!/^al1_[A-Za-z0-9_-]{1,120}$/.test(ref)) return false;
+function decodeActionLink(ref) {
+  if (!/^al1_[A-Za-z0-9_-]{1,120}$/.test(ref)) return null;
   try {
-    const encoded = ref.slice(4);
-    const decoded = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
-    return /^(cr|fe):[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:[A-Za-z0-9_-]{1,32}$/.test(decoded)
-      && btoa(decoded).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === encoded;
-  } catch { return false; }
+    return atob(ref.slice(4).replace(/-/g, '+').replace(/_/g, '/'));
+  } catch { return null; }
+}
+
+function retiredActionLink(ref) {
+  const decoded = decodeActionLink(ref);
+  return decoded !== null
+    && /^(cr|fe):[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:[A-Za-z0-9_-]{1,32}$/.test(decoded)
+    && btoa(decoded).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === ref.slice(4);
 }
 
 function unavailableActionLink(request) {
@@ -1096,7 +1101,8 @@ function unavailableActionLink(request) {
 }
 
 async function openEngineActionLink(request, env, url) {
-  const resolver = new URL(`/api/engine/action-links/${url.pathname.slice(3)}`, url);
+  const ref = url.pathname.slice(3);
+  const resolver = new URL(`/api/engine/action-links/${ref}`, url);
   try {
     const response = await engineFetch(new Request(resolver, {
       headers: request.headers,
@@ -1110,7 +1116,7 @@ async function openEngineActionLink(request, env, url) {
       void response.body?.cancel().catch(() => {});
       return response.status === 401 ? partnerLoginRedirect(url) : signInPage(request);
     }
-    const path = actionLinkDestination(await response.json());
+    const path = actionLinkDestination(await response.json(), ref);
     if (!path) return signInPage(request);
     const destination = new URL(path, url);
     if (url.searchParams.get('mode') === 'live') destination.searchParams.set('mode', 'live');

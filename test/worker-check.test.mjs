@@ -467,7 +467,7 @@ test("Doc question uploads preserve the multipart body and partner write proofs"
   assert.equal((await handleDoctorcreRequest(upload(), env)).status, 202);
 });
 
-test('Doc skill action links only redirect to valid Doc chat destinations', async () => {
+test('Doc skill action links only redirect to valid Doc chat destinations', async (t) => {
   const id = '11111111-1111-4111-8111-111111111111';
   const ref = `al1_${Buffer.from(`ds:${id}`).toString('base64url')}`;
   const base = `/doc-chats?chat=${id}&turn=${id}`;
@@ -493,6 +493,24 @@ test('Doc skill action links only redirect to valid Doc chat destinations', asyn
     const response = await send('');
     assert.equal(response.status, 503, path);
     assert.equal(response.headers.get('location'), null);
+  }
+  for (const [kind, legacyIdentity, path, destination] of [
+    ['lead', `ld:${id}`, `/leads?lead=${id}`, `/leads?lead=${id}`],
+    ['reply_draft', `rd:${id}:joe:1`, `/api/engine/home/cards/reply_draft:${id}`, `/inbox/card/reply_draft:${id}`],
+  ]) {
+    await t.test(`refuses ${kind} for a Doc skill reference`, async () => {
+      answer = () => Response.json({ kind, path });
+      const mismatched = await send('');
+      const legacyRef = `al1_${Buffer.from(legacyIdentity).toString('base64url')}`;
+      const legacy = await handleDoctorcreRequest(
+        request(`/a/${legacyRef}`, { headers: { cookie: '__Host-doctorcre_session=synthetic' } }),
+        env,
+      );
+      assert.equal(legacy.status, 302, kind);
+      assert.equal(legacy.headers.get('location'), `https://${HOST}${destination}`);
+      assert.equal(mismatched.status, 503, kind);
+      assert.equal(mismatched.headers.get('location'), null);
+    });
   }
   answer = () => Response.json({ kind: 'foreign', path: base });
   assert.equal((await send('')).status, 503);
