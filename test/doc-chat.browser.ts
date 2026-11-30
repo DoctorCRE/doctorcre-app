@@ -5767,6 +5767,105 @@ for (const width of [1440, 1280, 390]) {
   }
 }
 
+for (const allHeld of [false, true]) {
+  test(`Vendor outreach refreshes recipients after ${allHeld ? "a firm hold" : "a contact hold"} at 390px`, async (t) => {
+    const skill = { kind: "vendor", id: otherId, skill: "vendor_outreach" };
+    const source = {
+      ref: { kind: skill.kind, id: skill.id },
+      label: "Example Vendor",
+      href: `/vendors?record=${skill.id}`,
+    };
+    const skillPath = `/api/engine/doc/skill-sessions/vendor/${skill.id}/vendor_outreach`;
+    const first = { contact_id: id, name: "Example Ada", email: "ada@example.test" };
+    const second = { contact_id: answeredTurn.id, name: "Example Jo", email: "jo@example.test" };
+    const hold = allHeld ? "Example vendor asked us to pause." : "Example contact asked us to pause.";
+    const editedSubject = "Example updated subject";
+    let eligible = [first, second];
+    let reads = 0;
+    let refusals = 0;
+    const sends: string[] = [];
+    let draft = { ...newEmailCard(), target_kind: skill.kind, target_id: skill.id, recipients: [first.email] };
+    const { page, origin } = await docChatFixture(t, async (request) => {
+      switch (new URL(request.url).pathname) {
+        case "/api/engine/doc/conversations":
+          return Response.json({ conversations: [conversation], next_before: null });
+        case detailPath: {
+          const turn = emailTurn(draft);
+          return Response.json({
+            conversation,
+            turns: [
+              {
+                ...turn,
+                context: skill,
+                answer: { ...turn.answer, sources: [source], proposal: { ...turn.answer.proposal, target: source } },
+              },
+            ],
+          });
+        }
+        case skillPath:
+          assert.equal(request.method, "GET");
+          reads++;
+          return Response.json({
+            skill: skill.skill,
+            title: "Email to Example Vendor",
+            record: source,
+            state: "working",
+            conversation_id: id,
+            completed_at: null,
+            readiness: eligible.length ? "ready" : "blocked",
+            hold_reason: eligible.length ? null : hold,
+            eligible_contacts: eligible,
+          });
+        case emailDraftPath:
+          return Response.json(draft);
+        case `${emailDraftPath}/approval`: {
+          const { recipients, subject } = await request.json();
+          if (recipients.includes(first.email) || allHeld) {
+            refusals++;
+            return Response.json(
+              { error: "draft_changed", reason: "recipient_blocked", hold_reason: allHeld ? null : hold },
+              { status: 409 },
+            );
+          }
+          assert.equal(subject, editedSubject);
+          sends.push(...recipients);
+          draft = { ...draft, approved: true, recipients, subject };
+          return Response.json(draft);
+        }
+        default:
+          return Response.json({});
+      }
+    });
+    await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+    const card = page.getByRole("region", { name: "Email draft" });
+    const ada = card.getByRole("checkbox", { name: /Example Ada/ });
+    const jo = card.getByRole("checkbox", { name: /Example Jo/ });
+    const approve = card.getByRole("button", { name: "Approve and send" });
+    await expect(ada).toBeChecked();
+    await jo.check();
+    await card.getByLabel("Subject").fill(editedSubject);
+    assert.equal(reads, 1);
+
+    eligible = allHeld ? [] : [second];
+    await approve.click();
+    await expect(card.getByRole("alert")).toBeVisible();
+    assert.equal(refusals, 1);
+    assert.deepEqual(sends, []);
+    await expect(ada).toHaveCount(0);
+    await expect.poll(() => reads).toBe(2);
+    await expect(card.getByRole("alert")).toHaveText(hold);
+    if (allHeld) {
+      await expect(card.getByRole("checkbox")).toHaveCount(0);
+      await expect(approve).toBeDisabled();
+    } else {
+      await expect(jo).toBeChecked();
+      await approve.click();
+      await expect(approve).toHaveCount(0);
+      assert.deepEqual(sends, [second.email]);
+    }
+  });
+}
+
 async function planEmailFixture(
   t: TestContext,
   {

@@ -1712,6 +1712,7 @@ type PendingEmailAction = z.infer<typeof pendingEmailAction>;
 type EmailAction = { kind: "edit"; body: z.infer<typeof emailCommand> & Partial<EmailValues> } | PendingEmailAction;
 type EmailNotice =
   | { kind: "message" | "stale"; text: string }
+  | { kind: "recipient_blocked"; holdReason: string | null }
   | { kind: "uncertain"; text: string; action: EmailAction };
 
 const emailFieldLabels = { recipients: "To", subject: "Subject", body: "Body" };
@@ -1723,8 +1724,9 @@ const emailOutcomes = {
 const emailRefusal = docRefusal.extend({ reason: z.string().optional(), hold_reason: z.string().nullish() });
 const emailCheckLabel = { edit: "Check edits", approval: "Check approval" };
 const emailDestination = { deal: "/deals?deal=", lead: "/leads?lead=", vendor: "/vendors?record=" };
+const recipientBlocked = "This recipient is blocked from receiving email.";
 const emailFailureReasons = new Map([
-  ["recipient_blocked", "This recipient is blocked from receiving email."],
+  ["recipient_blocked", recipientBlocked],
   ["destination_unavailable", "The record this email belongs to is no longer available."],
 ]);
 
@@ -1762,8 +1764,8 @@ function recoverEmailAction(draft: EmailDraft, storage: (id: string) => TextDraf
 function emailWriteNotice(error: unknown, action: EmailAction): EmailNotice {
   if (error instanceof DocRequestFailed) {
     const refusal = emailRefusal.safeParse(error.payload).data;
-    if (refusal?.reason === "recipient_blocked") {
-      return { kind: "message", text: refusal.hold_reason || "This recipient is blocked from receiving email." };
+    if (refusal?.reason === "recipient_blocked" || refusal?.error === "recipient_blocked") {
+      return { kind: "recipient_blocked", holdReason: refusal.hold_reason ?? null };
     }
     if (refusal?.reason === "destination_unavailable" || error.status === 404) {
       return { kind: "message", text: "This email draft or its destination is no longer available." };
@@ -1798,6 +1800,7 @@ function EmailDraftCard({
   disabled,
   storage,
   onRevise,
+  onOutreachRefused,
 }: {
   draft: EmailDraft;
   vendorOutreach: VendorOutreachSession | undefined;
@@ -1805,6 +1808,7 @@ function EmailDraftCard({
   storage: (field: "doc-email-action", id: string) => TextDraft;
   disabled: boolean;
   onRevise: ((draft: EmailDraft) => void) | undefined;
+  onOutreachRefused: () => void;
 }) {
   const actionStorage = useCallback((id: string) => storage("doc-email-action", id), [storage]);
   const [updated, setUpdated] = useState<EmailDraft>();
@@ -1832,10 +1836,11 @@ function EmailDraftCard({
   const locked = disabled || busy || notice?.kind === "uncertain" || notice?.kind === "stale";
   const chooseVendorRecipients = card.target_kind === "vendor" && !card.approved;
   const eligibleContacts = vendorOutreach?.eligible_contacts ?? [];
-  const selectedRecipients = emailRecipients(inputs.recipients);
-  const recipientsEligible =
-    selectedRecipients.length > 0 &&
-    selectedRecipients.every((recipient) => eligibleContacts.some(({ email }) => email === recipient));
+  const draftRecipients = emailRecipients(inputs.recipients);
+  const selectedRecipients = chooseVendorRecipients
+    ? draftRecipients.filter((recipient) => eligibleContacts.some(({ email }) => email === recipient))
+    : draftRecipients;
+  const recipientsEligible = selectedRecipients.length > 0;
   const version = edits?.version ?? card.version;
 
   useEffect(() => () => request.current?.abort(), []);
@@ -1926,6 +1931,13 @@ function EmailDraftCard({
           const next = emailWriteNotice(error, action);
           if (next.kind !== "uncertain") slot?.write("");
           setNotice(next);
+          if (
+            card.target_kind === "vendor" &&
+            action.kind !== "edit" &&
+            (next.kind === "recipient_blocked" || (error instanceof DocRequestFailed && error.status === 409))
+          ) {
+            onOutreachRefused();
+          }
         }
         return;
       }
@@ -1937,7 +1949,7 @@ function EmailDraftCard({
 
   function save(kind: "edit" | "approval") {
     if (locked || card.approved || (chooseVendorRecipients && !recipientsEligible)) return;
-    const recipients = emailRecipients(inputs.recipients);
+    const recipients = selectedRecipients;
     if (!recipients.length || !inputs.subject.trim() || !inputs.body.trim()) {
       setNotice({ kind: "message", text: "Enter at least one To address, a subject and an email body." });
       return;
@@ -1981,6 +1993,10 @@ function EmailDraftCard({
   }
 
   const check = notice?.kind === "uncertain" ? notice.action : undefined;
+  const noticeText =
+    notice?.kind === "recipient_blocked"
+      ? notice.holdReason || vendorOutreach?.hold_reason || recipientBlocked
+      : notice?.text;
   return (
     <section className="doc-chat__proposal doc-chat__email" aria-label="Email draft">
       <h3>Email draft</h3>
@@ -2040,7 +2056,7 @@ function EmailDraftCard({
           );
         })}
       </fieldset>
-      {notice && <p role="alert">{notice.text}</p>}
+      {noticeText && <p role="alert">{noticeText}</p>}
       {notice?.kind === "stale" && (
         <div className="doc-chat__waiting-actions">
           <button type="button" className="btn" disabled={busy || disabled} onClick={loadLatest}>
@@ -2639,6 +2655,7 @@ function TurnEmailCard({
   storage,
   disabled,
   onRevise,
+  onOutreachRefused,
 }: {
   turn: Turn;
   conversationId: string;
@@ -2646,6 +2663,7 @@ function TurnEmailCard({
   storage: (field: "doc-email-action", id: string) => TextDraft;
   disabled: boolean;
   onRevise: (draft: EmailDraft, context: z.infer<typeof emailSkill>) => void;
+  onOutreachRefused: () => void;
 }) {
   const [readback, setReadback] = useState<EmailDraft | "failed">();
   const draft = turn.email_draft ?? (readback === "failed" ? undefined : readback);
@@ -2693,9 +2711,12 @@ function TurnEmailCard({
       draft={draft}
       storage={storage}
       targetLabel={label}
-      vendorOutreach={vendorOutreach?.record.ref.id === draft.target_id ? vendorOutreach : undefined}
+      vendorOutreach={
+        draft.target_kind === "vendor" && vendorOutreach?.record.ref.id === draft.target_id ? vendorOutreach : undefined
+      }
       disabled={disabled}
       onRevise={revision ? (card) => onRevise(card, revision) : undefined}
+      onOutreachRefused={onOutreachRefused}
     />
   );
 }
@@ -3311,7 +3332,8 @@ function DocChat() {
   const [sharing, setSharing] = useState(false);
   const [chatsOpen, setChatsOpen] = useState(false);
   const [title, setTitle] = useState("");
-  const [outreachSession, setOutreachSession] = useState<OutreachSession>();
+  const [outreachRead, setOutreachRead] = useState<{ generation: number; session: OutreachSession }>();
+  const [outreachGeneration, setOutreachGeneration] = useState(0);
   const otherWorkingChats = recent
     .filter((chat) => chat.id !== id && chat.state === "working")
     .map(({ id }) => id)
@@ -3363,11 +3385,16 @@ function DocChat() {
   const outreach = outreachContext.safeParse(turns[0]?.context).data;
   const outreachKind = outreach?.kind;
   const outreachId = outreach?.id;
+  const outreachSession = outreachRead?.session;
   const outreachOrigin =
     outreachSession?.conversation_id === id &&
     outreachSession.record.ref.id === outreachId &&
     outreachSession.record.ref.kind === outreachKind
       ? outreachSession
+      : undefined;
+  const currentVendorOutreach =
+    outreachRead?.generation === outreachGeneration && outreachOrigin?.skill === "vendor_outreach"
+      ? outreachOrigin
       : undefined;
   const chatTitle = outreachOrigin?.title ?? title;
   const latest = turns.at(-1);
@@ -3573,7 +3600,7 @@ function DocChat() {
       setOpinionSource(null);
       opinionRequests.current.clear();
       setTitle("");
-      setOutreachSession(undefined);
+      setOutreachRead(undefined);
       setEmailRevision(undefined);
       setQuestion("");
       setPendingAsk(null);
@@ -3618,11 +3645,11 @@ function DocChat() {
         : docFetch(path, leadOutreachSession, { signal });
     void session
       .then((session) => {
-        if (!signal.aborted && !retired.current) setOutreachSession(session);
+        if (!signal.aborted && !retired.current) setOutreachRead({ generation: outreachGeneration, session });
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [ready, id, outreachKind, outreachId]);
+  }, [ready, id, outreachKind, outreachId, outreachGeneration]);
 
   useEffect(() => {
     for (const turn of turns) {
@@ -4230,9 +4257,10 @@ function DocChat() {
                         turn={turn}
                         conversationId={id}
                         storage={draftStorage}
-                        vendorOutreach={outreachOrigin?.skill === "vendor_outreach" ? outreachOrigin : undefined}
+                        vendorOutreach={currentVendorOutreach}
                         disabled={busy || !!pendingAsk || !!pendingTurnId || (!!revisingDraft && !emailRevision?.stale)}
                         onRevise={reviseEmail}
+                        onOutreachRefused={() => setOutreachGeneration((generation) => generation + 1)}
                       />
                     )}
                   </li>
