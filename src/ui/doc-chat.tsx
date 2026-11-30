@@ -72,8 +72,6 @@ const preferenceEdits = z.strictObject({});
 const planLineId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 const planLineIdField = z.object({ line_id: planLineId });
 const planTarget = z.union([z.strictObject(planLineIdField.shape), source.extend({ ref: dealRef })]);
-const planLineKind = z.enum(["new_deal", "client_contact", "critical_date"]);
-const planDueOn = z.iso.date();
 const dateKind = z.enum([
   "loi_expiry",
   "option_notice",
@@ -84,6 +82,19 @@ const dateKind = z.enum([
   "phase_effective_date",
   "other",
 ]);
+const planDealFields = z.object({
+  name: z.string(),
+  owner: z.string(),
+  phase: z.string(),
+  kind: z.string().nullish(),
+  reason: z.string().nullish(),
+});
+const planDateFields = z.object({
+  kind: dateKind,
+  due_on: z.iso.date(),
+  source: z.string(),
+  note: z.string().nullish(),
+});
 const savePlan = z.object({
   kind: z.literal("save_plan"),
   lines: z
@@ -92,13 +103,7 @@ const savePlan = z.object({
         planLineIdField.extend({
           kind: z.literal("new_deal"),
           client: source.extend({ ref: recordRef.extend({ kind: z.literal("client") }) }),
-          fields: z.object({
-            name: z.string(),
-            owner: z.string(),
-            phase: z.string(),
-            kind: z.string().nullish(),
-            reason: z.string().nullish(),
-          }),
+          fields: planDealFields,
         }),
         planLineIdField.extend({
           kind: z.literal("client_contact"),
@@ -108,12 +113,7 @@ const savePlan = z.object({
         planLineIdField.extend({
           kind: z.literal("critical_date"),
           target: planTarget,
-          fields: z.object({
-            kind: dateKind,
-            due_on: planDueOn,
-            source: z.string(),
-            note: z.string().nullish(),
-          }),
+          fields: planDateFields,
         }),
       ]),
     )
@@ -132,11 +132,16 @@ const planDraft = z.object({
     .max(40),
 });
 const planResultRecord = z.object({ id: z.guid(), deal_id: z.guid(), href: z.string() });
+const savedPlanResult = z.discriminatedUnion("kind", [
+  planResultRecord.extend({ kind: z.literal("new_deal"), fields: planDealFields.optional() }),
+  planResultRecord.extend({ kind: z.literal("client_contact"), contact_label: z.string().optional() }),
+  planResultRecord.extend({ kind: z.literal("critical_date"), fields: planDateFields.optional() }),
+]);
 const savedPlanLine = z.discriminatedUnion("status", [
   planLineIdField.extend({
     status: z.literal("applied"),
     idempotency_key: z.guid(),
-    result: planResultRecord.extend({ kind: planLineKind }),
+    result: savedPlanResult,
     undo: z.object({ idempotency_key: z.guid() }).optional(),
     undone: z.boolean().optional(),
   }),
@@ -226,9 +231,9 @@ const sendResponse = z.object({ conversation_id: z.guid(), turn: chatTurn });
 
 type Conversation = z.infer<typeof conversation>;
 type PickerRecord = z.infer<typeof pickerRecord>;
-type Turn = Omit<z.infer<typeof chatTurn>, "confirmation"> & { confirmation: Confirmation | null };
+type Turn = z.infer<typeof chatTurn>;
 type Proposal = z.infer<typeof proposal>;
-type Confirmation = z.infer<typeof confirmation> & { planEdits?: ReturnType<typeof planSelection> };
+type Confirmation = z.infer<typeof confirmation>;
 type ProposalDraft = z.infer<typeof proposalDraft>;
 type DraftField = "doc-question" | "doc-proposal";
 type Ask = Pick<Turn, "question" | "idempotency_key"> & {
@@ -1140,16 +1145,15 @@ const planSavedLabels = {
 
 const planDateFormat = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
 
-function savedPlanIdentity(proposed: PlanLine, edits: PlanDraft["lines"][number]["edits"]) {
+function savedPlanIdentity(proposed: PlanLine, result: z.infer<typeof savedPlanResult>) {
   switch (proposed.kind) {
     case "new_deal":
-      return edits?.name ?? proposed.fields.name;
+      return (result.kind === "new_deal" ? result.fields?.name : undefined) ?? proposed.fields.name;
     case "client_contact":
-      return proposed.contact.label;
+      return (result.kind === "client_contact" ? result.contact_label : undefined) ?? proposed.contact.label;
     case "critical_date": {
-      const kind = dateKind.safeParse(edits?.kind).data ?? proposed.fields.kind;
-      const date = planDueOn.safeParse(edits?.due_on).data ?? proposed.fields.due_on;
-      return `${planDateKinds[kind]} on ${planDateFormat.format(new Date(date))}`;
+      const { kind, due_on } = (result.kind === "critical_date" ? result.fields : undefined) ?? proposed.fields;
+      return `${planDateKinds[kind]} on ${planDateFormat.format(new Date(due_on))}`;
     }
   }
 }
@@ -1252,12 +1256,10 @@ function SavedPlan({
   receipt: Extract<Confirmation, { kind: "save_plan" }>;
 }) {
   const byId = new Map(receipt.lines.map((line) => [line.line_id, line]));
-  const editsById = new Map(receipt.planEdits?.map((line) => [line.line_id, line.edits]));
-  const rows = plan.lines.map((proposed) => ({
-    proposed,
-    line: byId.get(proposed.line_id),
-    identity: savedPlanIdentity(proposed, editsById.get(proposed.line_id)),
-  }));
+  const rows = plan.lines.map((proposed) => {
+    const line = byId.get(proposed.line_id);
+    return { proposed, line, identity: line?.status === "applied" ? savedPlanIdentity(proposed, line.result) : "" };
+  });
   return (
     <div className="doc-chat__proposal">
       <ol className="doc-chat__plan-lines" aria-label="Save results">
@@ -1353,7 +1355,7 @@ function ProposalEditor({
       if (result.kind !== kind || (result.kind === "reply_revision" && result.id !== target?.ref.id))
         throw Error("Invalid Doc confirmation");
       storage.write("");
-      onSaved(result.kind === "save_plan" && selected ? { ...result, planEdits: selected } : result);
+      onSaved(result);
       const href = "href" in result ? recordHref(result.href) : null;
       // A kept saved draft stays on the chat so the partner reads that Doc's wording was not used.
       if ((result.kind === "reply_draft" || result.kind === "reply_revision") && href && !keptSavedDraft(result))

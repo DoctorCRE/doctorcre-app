@@ -1335,6 +1335,7 @@ const planContact = {
   label: "Sample Contact",
   href: "/relationships?node=party:00000000-0000-4000-8000-000000000022",
 };
+const committedContactLabel = "Sample Contact, Office Manager";
 const planKey = "00000000-0000-4000-8000-000000000025";
 const dateUndoKey = "00000000-0000-4000-8000-000000000026";
 const contactUndoKey = "00000000-0000-4000-8000-000000000027";
@@ -1377,7 +1378,7 @@ const planLines = [
     target: { line_id: "new-site" },
     fields: { kind: "lease_end", due_on: "2027-01-28", source: "Example notes" },
   },
-];
+] as const;
 
 function planReceipt(line_id: string, kind: string, id: string, undoKey?: string) {
   return {
@@ -1391,9 +1392,18 @@ function planReceipt(line_id: string, kind: string, id: string, undoKey?: string
 
 async function savePlanFixture(
   t: TestContext,
-  { width, height, theme, partial = false }: { width: number; height: number; theme: string; partial?: boolean },
+  {
+    width,
+    height,
+    theme,
+    partial = false,
+    legacy = false,
+  }: { width: number; height: number; theme: string; partial?: boolean; legacy?: boolean },
 ) {
-  const writes: { idempotency_key: string; edits: unknown }[] = [];
+  const writes: {
+    idempotency_key: string;
+    edits: { lines: { line_id: string; edits?: Record<string, string | null> }[] };
+  }[] = [];
   const undos: { path: string; body: unknown }[] = [];
   const undone = new Set<string>();
   const lines = [
@@ -1411,9 +1421,27 @@ async function savePlanFixture(
       : planReceipt("expiration", "critical_date", "00000000-0000-4000-8000-000000000031", expirationUndoKey),
   ];
   function result() {
+    const edits = new Map(writes[0]?.edits.lines.map((line) => [line.line_id, line.edits]));
     return {
       kind: "save_plan",
-      lines: lines.map((line) => (undone.has(line.line_id) ? { ...line, undone: true } : line)),
+      lines: lines.map((line) => {
+        if (!("result" in line)) return line;
+        const receipt = { ...line, ...(undone.has(line.line_id) && { undone: true }) };
+        if (legacy) return receipt;
+        const proposed = planLines.find((proposed) => proposed.line_id === line.line_id);
+        assert.ok(proposed);
+        const display =
+          proposed.kind === "client_contact"
+            ? { contact_label: committedContactLabel }
+            : {
+                fields: Object.fromEntries(
+                  Object.entries({ ...proposed.fields, ...edits.get(line.line_id) }).filter(
+                    ([, value]) => value !== null,
+                  ),
+                ),
+              };
+        return { ...receipt, result: { ...receipt.result, ...display } };
+      }),
     };
   }
   const turn = {
@@ -1434,7 +1462,10 @@ async function savePlanFixture(
         case "/api/engine/doc/conversations":
           return Response.json({ conversations: [conversation], next_before: null });
         case detailPath:
-          return Response.json({ conversation, turns: [{ ...turn, confirmation: writes.length ? result() : null }] });
+          return Response.json({
+            conversation,
+            turns: [{ ...turn, confirmation: legacy || writes.length ? result() : null }],
+          });
         case confirmationPath:
           assert.equal(request.method, "POST");
           writes.push(await request.json());
@@ -1472,7 +1503,7 @@ for (const [width, height] of [
   [1440, 900],
 ] as const) {
   for (const theme of ["light", "dark"]) {
-    test(`Doc save plan edits and saves selected lines at ${width}×${height} in ${theme}`, async (t) => {
+    test(`Doc save plan reloads committed labels at ${width}×${height} in ${theme}`, async (t) => {
       const { page, writes, undos } = await savePlanFixture(t, { width, height, theme });
       const editor = page.getByRole("form", { name: "Proposed changes" });
       await expect(editor).toBeVisible();
@@ -1500,6 +1531,7 @@ for (const [width, height] of [
       await expect(lines.nth(1)).toContainText("Example Dental West");
       await lines.nth(2).getByLabel("Date type").selectOption({ label: "LOI expiry" });
       await lines.nth(2).getByLabel("Date", { exact: true }).fill("2026-12-07");
+      await lines.nth(4).getByLabel("Date", { exact: true }).fill("2027-01-15");
       await lines.nth(3).getByRole("checkbox", { name: "Critical date" }).uncheck();
       await editor.getByRole("button", { name: "Approve selected changes" }).click();
 
@@ -1518,33 +1550,32 @@ for (const [width, height] of [
               { line_id: "new-site", edits: { name: "Example Dental West", owner: "dell", reason: null } },
               { line_id: "contact" },
               { line_id: "inspection", edits: { kind: "loi_expiry", due_on: "2026-12-07" } },
-              { line_id: "notice" },
+              { line_id: "notice", edits: { due_on: "2027-01-15" } },
               { line_id: "expiration" },
             ],
           },
         },
       ]);
-      const undoContact = results.getByRole("button", { name: "Undo Sample Contact", exact: true });
+      const undoContact = results.getByRole("button", { name: `Undo ${committedContactLabel}`, exact: true });
 
-      async function expectSavedDates(inspection: string) {
+      async function expectCommittedDates() {
         for (const [index, label] of [
-          [2, inspection],
-          [4, "Option notice on Jan 14, 2027"],
+          [2, "LOI expiry on Dec 7, 2026"],
+          [4, "Option notice on Jan 15, 2027"],
           [5, "Lease expiration on Jan 28, 2027"],
         ] as const) {
           const receipt = receipts.nth(index);
           await expect(receipt).toContainText(`Critical date saved · ${label}`);
-          await expect(receipt.getByRole("button", { name: `Undo ${label}`, exact: true })).toBeVisible();
-          await expect(results.getByRole("button", { name: `Undo ${label}`, exact: true })).toHaveCount(1);
+          const undoName = { name: `Undo ${label}`, exact: true };
+          await expect(results.getByRole("button", undoName)).toHaveCount(1);
+          await expect(receipt.getByRole("button", undoName)).toHaveText("Undo");
         }
         assert.ok(await results.evaluate((list) => list.scrollWidth <= list.clientWidth));
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
       }
 
-      await expectSavedDates("LOI expiry on Dec 7, 2026");
+      await expectCommittedDates();
       await expect(receipts.nth(0)).toContainText("Deal saved · Example Dental West");
-      await expect(receipts.nth(1)).toContainText("Client contact linked · Sample Contact");
-      await expect(undoContact).toBeVisible();
       for (const index of [0, 1, 2, 4, 5]) {
         await expect(receipts.nth(index).getByRole("link", { name: "Open deal" })).toHaveAttribute(
           "href",
@@ -1556,29 +1587,43 @@ for (const [width, height] of [
       await expect(editor).toHaveCount(0);
 
       await page.reload();
-      await expectSavedDates("Due diligence on Dec 4, 2026");
-      await expect(receipts.nth(0)).toContainText("Deal saved · Example Dental East");
+      await expectCommittedDates();
+      await expect(receipts.nth(0)).toContainText("Deal saved · Example Dental West");
+      await expect(receipts.nth(1)).toContainText(`Client contact linked · ${committedContactLabel}`);
+      await expect(undoContact).toHaveText("Undo");
       if (width !== 390 || theme !== "light") return;
 
       await undoContact.click();
-      await expect(receipts.nth(1)).toContainText("Contact link undone · Sample Contact");
-      const undoNotice = results.getByRole("button", { name: "Undo Option notice on Jan 14, 2027", exact: true });
+      await expect(receipts.nth(1)).toContainText(`Contact link undone · ${committedContactLabel}`);
+      const undoNotice = results.getByRole("button", { name: "Undo Option notice on Jan 15, 2027", exact: true });
       await undoNotice.focus();
       await page.keyboard.press("Enter");
-      await expect(receipts.nth(4)).toContainText("Critical date undone · Option notice on Jan 14, 2027");
+      await expect(receipts.nth(4)).toContainText("Critical date undone · Option notice on Jan 15, 2027");
       assert.deepEqual(undos, [
         { path: `${confirmationPath}/contact/undo`, body: { idempotency_key: contactUndoKey } },
         { path: `${confirmationPath}/notice/undo`, body: { idempotency_key: noticeUndoKey } },
       ]);
       await page.reload();
-      await expect(receipts.nth(1)).toContainText("Contact link undone · Sample Contact");
-      await expect(receipts.nth(4)).toContainText("Critical date undone · Option notice on Jan 14, 2027");
+      await expect(receipts.nth(1)).toContainText(`Contact link undone · ${committedContactLabel}`);
+      await expect(receipts.nth(4)).toContainText("Critical date undone · Option notice on Jan 15, 2027");
       await expect(undoContact).toHaveCount(0);
       await expect(undoNotice).toHaveCount(0);
       await expect(results.getByRole("button", { name: /^Undo / })).toHaveCount(2);
     });
   }
 }
+
+test("Doc save plan reloads older receipts using proposal labels", async (t) => {
+  const { page } = await savePlanFixture(t, { width: 390, height: 844, theme: "light", legacy: true });
+  const results = page.getByRole("list", { name: "Save results" });
+  await expect(results).toBeVisible();
+  await page.reload();
+  await expect(results).toContainText("Deal saved · Example Dental East");
+  await expect(results).toContainText("Client contact linked · Sample Contact");
+  await expect(results).toContainText("Critical date saved · Due diligence on Dec 4, 2026");
+  await expect(results.getByRole("button", { name: "Undo Sample Contact", exact: true })).toBeVisible();
+  await expect(results.getByRole("button", { name: "Undo Due diligence on Dec 4, 2026", exact: true })).toBeVisible();
+});
 
 test("Doc save plan identifies otherwise identical saved dates by their change number", async (t) => {
   const { page } = await savePlanFixture(t, { width: 390, height: 844, theme: "light" });
@@ -1614,7 +1659,10 @@ test("Doc save plan retries the same approval and shows exactly what ran and wha
   await expect(receipts.nth(2)).toContainText("The record has changed.");
   await expect(receipts.nth(3)).toContainText("Didn’t run");
   await expect(receipts.nth(2)).not.toContainText("target_changed");
-  await receipts.nth(1).getByRole("button", { name: "Undo Sample Contact", exact: true }).click();
+  await receipts
+    .nth(1)
+    .getByRole("button", { name: `Undo ${committedContactLabel}`, exact: true })
+    .click();
   await expect(receipts.nth(1)).toContainText("The deal has changed. Open the deal to review it.");
   await expect(receipts.nth(1).getByRole("link", { name: "Open deal" })).toHaveAttribute("href", planDealHref);
   await expect(receipts.nth(1)).toContainText("Client contact linked");
