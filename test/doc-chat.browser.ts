@@ -4385,3 +4385,191 @@ test("A Doc poll unlocks Send when a second tab removes the waiting question", a
   await expect(box).toHaveValue("Check the roof.");
   await expect(page).toHaveURL(url);
 });
+
+for (const width of [390, 1440]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Doc files Deal and Lead chat documents at ${width}px in ${theme}`, async (t) => {
+      const recordId = "00000000-0000-4000-8000-000000000051";
+      const dealDocument = "00000000-0000-4000-8000-000000000052";
+      const earlier = "00000000-0000-4000-8000-000000000053";
+      const newer = "00000000-0000-4000-8000-000000000054";
+      const leadDocument = "00000000-0000-4000-8000-000000000055";
+      const name = "Example terms.pdf";
+      const question = "Read the example terms.";
+      let context = { kind: "deal", id: recordId, skill: "compare_lois" };
+      let turns = [{ ...answeredTurn, context, idempotency_key: id }];
+      let saves = true;
+      let extraction: string | null = earlier;
+      let loseReceipt = false;
+      const uploads = new Map<string, ArrayBuffer>();
+      const filed = new Map<string, object>();
+      const keys: string[] = [];
+      const asks: unknown[] = [];
+      const { page, origin } = await docChatFixture(
+        t,
+        async (request) => {
+          const url = new URL(request.url);
+          const path = url.pathname;
+          const record = `/api/engine/${context.kind}s/${recordId}`;
+          const documentId = context.kind === "deal" ? dealDocument : leadDocument;
+          if (path === "/api/engine/doc/conversations")
+            return Response.json({ conversations: [conversation], next_before: null });
+          if (path === detailPath) return Response.json({ conversation, turns });
+          if (path === "/api/engine/doc/turns" && request.method === "POST") {
+            const ask = await request.json();
+            assert.equal(ask.conversation_id, id);
+            assert.equal(ask.question, question);
+            asks.push(ask.context ?? null);
+            const turn = {
+              ...answeredTurn,
+              id: `00000000-0000-4000-8000-${String(60 + asks.length).padStart(12, "0")}`,
+              position: turns.length + 1,
+              question,
+              idempotency_key: ask.idempotency_key,
+              context: ask.context ?? context,
+            };
+            turns.push(turn);
+            return Response.json({ conversation_id: id, turn });
+          }
+          if (path.startsWith("/api/engine/files/") && request.method === "PUT") {
+            if (!saves) return Response.json({ error: "not_found" }, { status: 404 });
+            assert.equal(url.search, "");
+            assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+            const bytes = await request.arrayBuffer();
+            const hash = Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
+            assert.equal(path, `/api/engine/files/${hash}`);
+            uploads.set(hash, bytes);
+            return Response.json({ sha256: hash }, { status: 201 });
+          }
+          if (path === `${record}/documents` && request.method === "POST") {
+            const body = await request.json();
+            assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+            assert.ok(uploads.has(body.sha256));
+            assert.deepEqual(body, {
+              idempotency_key: body.idempotency_key,
+              sha256: body.sha256,
+              name,
+              kind: "other",
+              conversation_id: id,
+            });
+            keys.push(body.idempotency_key);
+            const existing = filed.get(path);
+            if (!existing) filed.set(path, { document_id: documentId, [`${context.kind}_id`]: recordId, name });
+            if (loseReceipt) {
+              loseReceipt = false;
+              return Response.json({ error: "database_unavailable" }, { status: 503 });
+            }
+            return Response.json(filed.get(path), { status: existing ? 200 : 201 });
+          }
+          if (path === record && request.method === "GET")
+            return Response.json({
+              documents: [...filed.entries()]
+                .filter(([path]) => path === `${record}/documents`)
+                .map(([, receipt]) => receipt),
+            });
+          if (path === `${record}/documents/${documentId}/text` && request.method === "GET") {
+            const exact = url.searchParams.get("extraction_id");
+            if (!exact) assert.equal(url.searchParams.get("include_extraction"), "true");
+            const selected = exact ?? extraction;
+            return Response.json({
+              document_id: documentId,
+              content_hash: [...uploads.keys()][0],
+              extraction_id: selected,
+              pages: selected === null ? [] : [selected === earlier ? "Earlier terms" : "Newer terms"],
+            });
+          }
+          return Response.json({}, { status: 404 });
+        },
+        undefined,
+        { viewport: { width, height: 844 } },
+      );
+      await page.addInitScript((theme) => {
+        localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
+      }, theme);
+      const url = `${origin}/doc-chats?mode=live&chat=${id}`;
+      const picker = page.getByLabel("Choose document");
+      const composer = page.getByLabel("Question for Doc");
+      const chip = page.getByRole("button", { name: `Open text for ${name}` });
+      const remove = page.getByRole("button", { name: `Remove ${name}` });
+      const send = page.getByRole("button", { name: "Send", exact: true });
+      const file = { name, mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 synthetic") };
+      const drop = () =>
+        composer.evaluate((field, name) => {
+          const dataTransfer = new DataTransfer();
+          dataTransfer.items.add(new File(["%PDF-1.7 synthetic"], name, { type: "application/pdf" }));
+          field.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer }));
+          field.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+        }, name);
+      const ask = async () => {
+        await composer.fill(question);
+        await send.click();
+        await expect(composer).toHaveValue("");
+      };
+      const readDocuments = () =>
+        page.evaluate(async (path) => (await fetch(path)).json(), `/api/engine/${context.kind}s/${recordId}`);
+
+      await page.goto(url);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(composer).toBeEnabled();
+      await expect(composer).toHaveAttribute("placeholder", "Ask Doc or drop LOIs");
+      await picker.setInputFiles({ ...file, name: "Example.exe" });
+      await expect(page.getByText("Choose a PDF, Word, Excel or PowerPoint file.")).toBeVisible();
+      assert.equal(uploads.size, 0);
+      saves = false;
+      await drop();
+      await expect(page.getByText("Document saves are off for this record.")).toBeVisible();
+      await expect(remove).toHaveCount(0);
+      saves = true;
+      loseReceipt = true;
+      await drop();
+      await page.getByRole("button", { name: "Retry document upload" }).click();
+      await expect(chip).toBeVisible();
+      assert.equal(keys.length, 2);
+      assert.equal(keys[0], keys[1]);
+      assert.equal(filed.size, 1);
+      extraction = newer;
+      saves = false;
+      await chip.click();
+      await expect(page.getByRole("dialog", { name })).toContainText("Earlier terms");
+      await page.getByRole("button", { name: "Close document text" }).click();
+      saves = true;
+      await ask();
+      assert.deepEqual(asks, [
+        { ...context, documents: [{ document_id: dealDocument, extraction_id: earlier, name }] },
+      ]);
+      await expect(remove).toHaveCount(0);
+
+      context = { kind: "lead", id: recordId, skill: "lead_outreach" };
+      turns = [{ ...answeredTurn, context, idempotency_key: id }];
+      extraction = null;
+      await page.reload();
+      await expect(composer).toBeEnabled();
+      await drop();
+      await expect(page.getByText("Filed in Documents. No extracted text is available.")).toBeVisible();
+      await remove.click();
+      await expect(remove).toHaveCount(0);
+      assert.deepEqual(await readDocuments(), {
+        documents: [{ document_id: leadDocument, lead_id: recordId, name }],
+      });
+      await ask();
+      assert.equal(asks.at(-1), null);
+      await picker.setInputFiles(file);
+      await expect(chip).toBeVisible();
+      await ask();
+      assert.deepEqual(asks.at(-1), {
+        ...context,
+        documents: [{ document_id: leadDocument, extraction_id: null, name }],
+      });
+      extraction = earlier;
+      await picker.setInputFiles(file);
+      await expect(chip).toBeVisible();
+      await ask();
+      assert.deepEqual(asks.at(-1), {
+        ...context,
+        documents: [{ document_id: leadDocument, extraction_id: earlier, name }],
+      });
+      assert.equal(filed.size, 2);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    });
+  }
+}

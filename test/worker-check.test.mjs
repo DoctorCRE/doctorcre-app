@@ -285,3 +285,42 @@ test('every response names the deployed version for open tabs, and none without 
   const local = { ...environment({ assets }), CF_VERSION_METADATA: undefined };
   assert.equal((await handleDoctorcreRequest(request('/js/routes.js'), local)).headers.get('server-timing'), null);
 });
+
+test("document uploads follow the selected record and save switches", async () => {
+  const hash = "a".repeat(64);
+  const id = "00000000-0000-4000-8000-000000000051";
+  for (const kind of ["deal", "lead"]) {
+    const board = `${kind}s-from-engine`;
+    const otherBoard = kind === "lead" ? "deals-from-engine" : "leads-from-engine";
+    const files = `/api/engine/files/${hash}`;
+    const documents = `/api/engine/${kind}s/${id}/documents`;
+    for (const [switches, expected] of [
+      [[board, "deals-saves-from-engine"], 201],
+      [[otherBoard, "deals-saves-from-engine"], 404],
+      [[board], 404],
+    ]) {
+      const forwarded = [];
+      const env = {
+        ...environment(),
+        ENGINE_ROUTING: { get: async key => switches.includes(key) ? "on" : null },
+        ENGINE: { fetch: async value => {
+          const url = new URL(value.url);
+          forwarded.push([value.method, url.pathname, url.search, await value.text()]);
+          return new Response(null, { status: 201 });
+        } },
+      };
+      const put = await handleDoctorcreRequest(request(files + (kind === "lead" ? "?record=lead" : ""), {
+        method: "PUT", body: "example bytes",
+      }), env);
+      const post = await handleDoctorcreRequest(request(documents, { method: "POST", body: "{}" }), env);
+      assert.equal(put.status, expected, kind);
+      assert.equal(post.status, expected, kind);
+      assert.deepEqual(forwarded, expected === 201 ? [
+        ["PUT", files, "", "example bytes"],
+        ["POST", documents, "", "{}"],
+      ] : []);
+      const read = await handleDoctorcreRequest(request(`${documents}/${id}/text?extraction_id=${id}`), env);
+      assert.equal(read.status, 201);
+    }
+  }
+});

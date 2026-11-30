@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
 import { centralToday } from "./central-time";
+import { documentRefusalMessages, fileExtensions, fileRefusal, sendDocument } from "./deal-document-upload";
 import { docQuestionDraft } from "./device-text";
 import {
   type DocLink,
@@ -46,7 +47,39 @@ const comparison = z.object({
   records: z.tuple([pickerRecord.shape.ref, pickerRecord.shape.ref]),
 });
 const recordContext = z.union([dealFollowUp, emailReply, emailFiling, comparison, recordRef.strict()]);
-const skillContext = recordRef.extend({ skill: z.string() });
+const filedDocument = z.object({
+  document_id: z.guid(),
+  extraction_id: z.guid().nullable(),
+  name: z.string(),
+});
+const skillContext = recordRef.extend({ skill: z.string(), documents: z.array(filedDocument).optional() });
+const documentSkill = z.discriminatedUnion("kind", [
+  skillContext.omit({ documents: true }).extend({
+    kind: z.literal("deal"),
+    skill: z.enum(["client_website", "requirement_email", "compare_lois"]),
+  }),
+  skillContext.omit({ documents: true }).extend({ kind: z.literal("lead"), skill: z.literal("lead_outreach") }),
+]);
+const documentPrompts = {
+  client_website: "Drop MLS reports or paste property links",
+  compare_lois: "Ask Doc or drop LOIs",
+  requirement_email: "Ask Doc or drop a document",
+  lead_outreach: "Ask Doc or drop a document",
+};
+const filedReceipt = filedDocument.omit({ extraction_id: true }).extend({
+  deal_id: z.guid().optional(),
+  lead_id: z.guid().optional(),
+});
+const filedText = filedDocument.omit({ name: true }).extend({
+  pages: z.array(z.string()).transform((pages) => pages.map((text, index) => ({ number: index + 1, text }))),
+});
+type FiledDocument = z.infer<typeof filedDocument>;
+type DocumentSkill = z.infer<typeof documentSkill>;
+type DocumentUpload = { file: File; key: string };
+type FilingState =
+  | { kind: "idle" | "filing" }
+  | { kind: "notice"; message: string }
+  | { kind: "retry"; attempt: DocumentUpload };
 const draftRef = z.object({ kind: z.literal("reply_draft"), id: z.guid() });
 const draftVersion = z.int().positive();
 const draftRequest = draftRef.extend({ version: draftVersion });
@@ -262,7 +295,7 @@ type ProposalDraft = z.infer<typeof proposalDraft>;
 type DraftField = "doc-question" | "doc-proposal";
 type Ask = Pick<Turn, "question" | "idempotency_key"> & {
   conversation_id?: string;
-  context?: z.infer<typeof recordContext> | z.infer<typeof draftRequest>;
+  context?: z.infer<typeof recordContext> | z.infer<typeof draftRequest> | z.infer<typeof skillContext>;
 };
 type Session = {
   verify(options: { fresh: boolean; waitForBudget?: boolean }): Promise<{ actor: { slug: string } }>;
@@ -426,6 +459,7 @@ const icons = {
   spinner: "M12 3a9 9 0 1 0 9 9",
   at: "M16 8v5a2.5 2.5 0 0 0 5 0v-1a9 9 0 1 0-3.4 7M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
   remove: "M6 6l12 12M18 6 6 18",
+  paperclip: "m21.4 11.6-8.8 8.8a5 5 0 0 1-7-7l9.5-9.5a3.4 3.4 0 0 1 4.8 4.8l-9.5 9.5a1.7 1.7 0 0 1-2.4-2.4l8.8-8.8",
   send: "M12 19V5M5 12l7-7 7 7",
   stop: "M7 7h10v10H7z",
   check: "M5 12l5 5L20 7",
@@ -512,6 +546,75 @@ async function docFetch<T>(
   const result = schema.safeParse(await response.json());
   if (!result.success) throw Error("Invalid Doc response");
   return result.data;
+}
+
+async function documentRequest(path: string, init: RequestInit) {
+  const { privateSession } = await sessionModule();
+  const session = privateSession();
+  if (!session) throw Error(statusText.signIn);
+  return session.fetch(path, init, { boundRead: false, waitForBudget: true });
+}
+
+async function readFiledText(
+  record: Pick<DocumentSkill, "kind" | "id">,
+  documentId: string,
+  signal: AbortSignal,
+  extractionId?: string,
+) {
+  const query = extractionId ? { extraction_id: extractionId } : { include_extraction: "true" };
+  const path = `/api/engine/${record.kind}s/${record.id}/documents/${documentId}/text`;
+  const response = await documentRequest(`${path}?${new URLSearchParams(query)}`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+  });
+  if (!response.ok) throw Error("Document text could not be read");
+  const text = filedText.parse(await response.json());
+  if (text.document_id !== documentId || (extractionId && text.extraction_id !== extractionId))
+    throw Error("Document text does not match the filed version");
+  return text;
+}
+
+function FiledDocumentText({ record, file, onClose }: { record: DocumentSkill; file: FiledDocument; onClose(): void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const headingId = useId();
+  const [text, setText] = useState<z.infer<typeof filedText> | null>();
+  const { kind, id } = record;
+  const { document_id, extraction_id } = file;
+  useEffect(() => {
+    dialog.current?.showModal();
+    const controller = new AbortController();
+    if (extraction_id) {
+      void readFiledText({ kind, id }, document_id, controller.signal, extraction_id)
+        .then((value) => {
+          if (!controller.signal.aborted) setText(value);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setText(null);
+        });
+    }
+    return () => controller.abort();
+  }, [kind, id, document_id, extraction_id]);
+  return (
+    <dialog ref={dialog} className="dialog doc-chat__document-text" aria-labelledby={headingId} onClose={onClose}>
+      <h2 id={headingId}>{file.name}</h2>
+      <button type="button" className="btn" onClick={() => dialog.current?.close()}>
+        Close document text
+      </button>
+      {!extraction_id ? (
+        <p>No extracted text is available.</p>
+      ) : text === undefined ? (
+        <p role="status">Loading document text…</p>
+      ) : text === null ? (
+        <p role="status">Document text could not be read.</p>
+      ) : (
+        text.pages.map(({ number, text }) => (
+          <section key={number}>
+            <h3>Page {number}</h3>
+            <p>{text}</p>
+          </section>
+        ))
+      )}
+    </dialog>
+  );
 }
 
 const pickerKind = { deal: "Deal", lead: "Lead", client: "Client" };
@@ -1836,6 +1939,13 @@ function DocChat() {
   const [forkedFrom, setForkedFrom] = useState<z.infer<typeof forkOrigin> | null>(null);
   const [edit, setEdit] = useState<Turn | null>(null);
   const [question, setQuestion] = useState("");
+  const [documents, setDocuments] = useState<FiledDocument[]>([]);
+  const [filing, setFiling] = useState<FilingState>({ kind: "idle" });
+  const uploading = filing.kind === "filing";
+  const [draggingFile, setDraggingFile] = useState(false);
+  const [openDocument, setOpenDocument] = useState<FiledDocument>();
+  const upload = useRef<AbortController>(null);
+  const documentInput = useRef<HTMLInputElement>(null);
   const privateDraft = useRef<((field: DraftField, id: string | null) => TextDraft) | null>(null);
   const [pickedRecords, setPickedRecords] = useState<RecordPicks>([]);
   const [firstPick, secondPick] = pickedRecords;
@@ -1865,7 +1975,9 @@ function DocChat() {
   const latest = turns.at(-1);
   const review = latest?.draft_review;
   const draftId = review?.draft_id ?? initialDraft?.id;
-  const canPick = ready && !secondPick && !pendingAsk && !draftId && (id !== null || !initialContext);
+  const filingRecord = documentSkill.safeParse(latest?.context).data;
+  const canUpload = !!(id && filingRecord && ready && !busy && !pendingAsk && !uploading);
+  const canPick = ready && !filingRecord && !secondPick && !pendingAsk && !draftId && (id !== null || !initialContext);
   const pickLabel = firstPick ? "Add a second record" : "Point Doc at a record";
   const draftStatus = latest?.state === "failed" ? review?.current : undefined;
   const reviewReason = draftStatus === "changed" || draftStatus === "gone" ? draftStatus : draftSendConflict;
@@ -1902,16 +2014,18 @@ function DocChat() {
           ...(!revised && latest.position > 1 && id ? { conversation_id: id } : {}),
           ...(latest.context?.kind === "reply_draft"
             ? !revised && latest.position === 1 && { context: draftRequest.parse(latest.context) }
-            : latest.context && !("skill" in latest.context) && { context: latest.context }),
+            : latest.context &&
+              (!("skill" in latest.context) || latest.context.documents?.length) && { context: latest.context }),
         }
       : null);
-  const canRetry = retry && !reviewReason && status !== "loadFailed";
+  const canRetry = retry && !uploading && !reviewReason && status !== "loadFailed";
   const inlineResend = canRetry && !pendingAsk ? () => send(retry) : undefined;
   const questionLength = [...question].length;
   const showCount = questionLength >= questionCountFrom;
   const canSend =
     ready &&
     !busy &&
+    !uploading &&
     !waiting &&
     macStatus !== undefined &&
     !needsModel &&
@@ -1921,11 +2035,20 @@ function DocChat() {
     !pendingAsk &&
     validQuestion(question, questionLength);
 
+  const clearFiledDocuments = useCallback(() => {
+    upload.current?.abort();
+    setDocuments([]);
+    setOpenDocument(undefined);
+    setDraggingFile(false);
+    setFiling({ kind: "idle" });
+  }, []);
+
   const showUnavailable = useCallback(() => {
+    clearFiledDocuments();
     setTurns([]);
     setReady(false);
     setStatus(legacyLink ? "older" : "unavailable");
-  }, []);
+  }, [clearFiledDocuments]);
 
   const run = useCallback(
     async (failure: keyof typeof statusText, work: () => Promise<void>) => {
@@ -1996,6 +2119,7 @@ function DocChat() {
   useEffect(() => {
     function clear() {
       retired.current = true;
+      clearFiledDocuments();
       privateDraft.current = null;
       setId(null);
       setRecent([]);
@@ -2018,8 +2142,11 @@ function DocChat() {
     }
     window.addEventListener("doctorcre-session-invalidated", clear);
     void load(initialId);
-    return () => window.removeEventListener("doctorcre-session-invalidated", clear);
-  }, [load]);
+    return () => {
+      upload.current?.abort();
+      window.removeEventListener("doctorcre-session-invalidated", clear);
+    };
+  }, [clearFiledDocuments, load]);
 
   useEffect(() => {
     if (!id || !pendingTurnId || busy || retired.current) return;
@@ -2177,6 +2304,7 @@ function DocChat() {
   }
 
   function send(ask: Ask) {
+    if (upload.current) return;
     void run("sendFailed", async () => {
       setPendingAsk(ask);
       const path =
@@ -2242,8 +2370,65 @@ function DocChat() {
         setQuestion("");
         setPickedRecords([]);
         setRejectedComparison(undefined);
+        setDocuments([]);
+        setFiling({ kind: "idle" });
       }
     });
+  }
+
+  async function fileDocument(attempt: DocumentUpload) {
+    if (!id || !filingRecord || !canUpload || active.current || upload.current || retired.current) return;
+    const controller = new AbortController();
+    upload.current = controller;
+    setFiling({ kind: "filing" });
+    const { signal } = controller;
+    try {
+      const { response, filing: filed } = await sendDocument(
+        { kind: filingRecord.kind, id: filingRecord.id, conversationId: id },
+        documentRequest,
+        { ...attempt, kind: "other", replaces: "" },
+        signal,
+      );
+      const body = await response.json().catch(() => null);
+      if (signal.aborted) return;
+      if (!response.ok) {
+        const error = docRefusal.safeParse(body).data?.error ?? "";
+        if (response.status >= 500 || response.status === 429) throw Error("Upload result unavailable");
+        const message =
+          !filed && response.status === 404
+            ? "Document saves are off for this record."
+            : error === "already_filed"
+              ? "This file is already on this record."
+              : error === "not_found"
+                ? "This record is unavailable."
+                : (documentRefusalMessages.get(error) ?? "The document could not be filed.");
+        setFiling({ kind: "notice", message });
+        return;
+      }
+      const { document_id, name, deal_id, lead_id } = filedReceipt.parse(body);
+      if ((filingRecord.kind === "deal" ? deal_id : lead_id) !== filingRecord.id)
+        throw Error("The filing receipt belongs to a different record");
+      const { extraction_id } = await readFiledText(filingRecord, document_id, signal);
+      if (signal.aborted) return;
+      const chip = { document_id, name, extraction_id };
+      setDocuments((files) => (files.some((file) => file.document_id === chip.document_id) ? files : [...files, chip]));
+      setFiling({
+        kind: "notice",
+        message: extraction_id ? "Filed in Documents." : "Filed in Documents. No extracted text is available.",
+      });
+    } catch {
+      if (signal.aborted) return;
+      setFiling({ kind: "retry", attempt });
+    } finally {
+      upload.current = null;
+    }
+  }
+
+  function chooseDocument(file: File) {
+    if (!canUpload || active.current || upload.current) return;
+    const refusal = fileRefusal(file);
+    if (refusal) setFiling({ kind: "notice", message: refusal });
+    else void fileDocument({ file, key: crypto.randomUUID() });
   }
 
   const noChats = ready && recent.length === 0;
@@ -2502,13 +2687,35 @@ function DocChat() {
         <div className="doc-chat__dock">
           <form
             className="doc-chat__composer"
+            data-dragging-file={draggingFile || undefined}
+            onDragOver={(event) => {
+              if (!filingRecord || !event.dataTransfer.types.includes("Files")) return;
+              event.preventDefault();
+              if (canUpload) setDraggingFile(true);
+            }}
+            onDragLeave={(event) => {
+              if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)))
+                setDraggingFile(false);
+            }}
+            onDrop={(event) => {
+              if (!filingRecord || !event.dataTransfer.types.includes("Files")) return;
+              event.preventDefault();
+              setDraggingFile(false);
+              const { files } = event.dataTransfer;
+              if (!canUpload || !files.length) return;
+              if (files.length > 1) {
+                setFiling({ kind: "notice", message: "Drop one file at a time." });
+              } else if (files[0]) chooseDocument(files[0]);
+            }}
             onSubmit={(event) => {
               event.preventDefault();
               if (!canSend) return;
               const context: Ask["context"] =
-                pickedRecords.length === 2
-                  ? { kind: "comparison", records: [pickedRecords[0].ref, pickedRecords[1].ref] }
-                  : (firstPick?.ref ?? (!id ? initialContext : undefined));
+                filingRecord && documents.length
+                  ? { ...filingRecord, documents }
+                  : pickedRecords.length === 2
+                    ? { kind: "comparison", records: [pickedRecords[0].ref, pickedRecords[1].ref] }
+                    : (firstPick?.ref ?? (!id ? initialContext : undefined));
               send({
                 question,
                 idempotency_key: crypto.randomUUID(),
@@ -2543,6 +2750,35 @@ function DocChat() {
                 })}
               </div>
             )}
+            {documents.length > 0 && (
+              <div className="doc-chat__record-chips">
+                {documents.map((file) => (
+                  <div className="doc-chat__document-chip" key={file.document_id}>
+                    <button
+                      className="doc-chat__record-chip"
+                      type="button"
+                      aria-label={`Open text for ${file.name}`}
+                      onClick={() => setOpenDocument(file)}
+                    >
+                      <span>{file.name}</span>
+                    </button>
+                    <button
+                      className="doc-chat__icon"
+                      type="button"
+                      aria-label={`Remove ${file.name}`}
+                      disabled={busy || !!pendingAsk}
+                      onClick={() => {
+                        setDocuments((files) => files.filter((item) => item !== file));
+                        if (filing.kind === "notice") setFiling({ kind: "idle" });
+                        questionBox.current?.focus();
+                      }}
+                    >
+                      <Icon path={icons.remove} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <label className="sr-only" htmlFor="docQuestion">
               Question for Doc
             </label>
@@ -2551,7 +2787,13 @@ function DocChat() {
               id="docQuestion"
               aria-describedby={showCount ? "docQuestionLength" : undefined}
               rows={1}
-              placeholder={newEmptyChat ? "Ask about a deal, a lead, a client or your mail" : "Ask Doc"}
+              placeholder={
+                filingRecord
+                  ? documentPrompts[filingRecord.skill]
+                  : newEmptyChat
+                    ? "Ask about a deal, a lead, a client or your mail"
+                    : "Ask Doc"
+              }
               value={question}
               disabled={(!ready && status !== "unavailable" && status !== "older") || !!pendingAsk}
               readOnly={status === "unavailable" || status === "older"}
@@ -2579,7 +2821,53 @@ function DocChat() {
                 submitOnEnter(event.nativeEvent, () => event.currentTarget.form?.requestSubmit());
               }}
             />
+            {filingRecord && (
+              <>
+                <input
+                  ref={documentInput}
+                  type="file"
+                  hidden
+                  aria-label="Choose document"
+                  accept={fileExtensions.join(",")}
+                  disabled={!canUpload}
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = "";
+                    if (file) chooseDocument(file);
+                  }}
+                />
+                <div className="doc-chat__upload">
+                  <p role="status">
+                    {filing.kind === "filing" && "Filing document…"}
+                    {filing.kind === "notice" && filing.message}
+                    {filing.kind === "retry" && "Could not confirm the document. Try again."}
+                  </p>
+                  {filing.kind === "retry" && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={!canUpload}
+                      onClick={() => void fileDocument(filing.attempt)}
+                    >
+                      Retry document upload
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
             <div className="doc-chat__tools">
+              {filingRecord && (
+                <button
+                  className="doc-chat__icon doc-chat__pick"
+                  type="button"
+                  aria-label="File a document"
+                  title="File a document"
+                  disabled={!canUpload}
+                  onClick={() => documentInput.current?.click()}
+                >
+                  <Icon path={icons.paperclip} />
+                </button>
+              )}
               {canPick && (
                 <button
                   className="doc-chat__icon doc-chat__pick"
@@ -2628,6 +2916,9 @@ function DocChat() {
               )}
             </div>
           </form>
+          {ready && filingRecord && openDocument && (
+            <FiledDocumentText record={filingRecord} file={openDocument} onClose={() => setOpenDocument(undefined)} />
+          )}
           {ready && id && edit && <EditQuestion chatId={id} turn={edit} onClose={() => setEdit(null)} />}
           {ready && needsModel && <p className="doc-chat__mac">Choose Codex before asking Doc.</p>}
           {ready && macStatus && !needsModel && <MacStatus status={macStatus} />}

@@ -459,3 +459,22 @@
 .doc-chat__edit h2 { font-size: var(--font-size-2); }
 .doc-chat__edit li { padding-block: var(--space-1); }
 .doc-chat__edit form > button { justify-self: end; }
+
+.doc-chat__composer[data-dragging-file] {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.doc-chat__document-chip {
+  display: inline-flex;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  align-items: center;
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+}
+.doc-chat__document-chip .doc-chat__record-chip { min-inline-size: 0; }
+.doc-chat__document-chip .doc-chat__icon { flex: none; }
+.doc-chat__upload p { margin: 0; }
+.doc-chat__upload p:not(:empty) { margin-block-start: var(--space-1); }
+.doc-chat__document-text { overflow-wrap: anywhere; }
+.doc-chat__document-text section p { white-space: pre-wrap; }

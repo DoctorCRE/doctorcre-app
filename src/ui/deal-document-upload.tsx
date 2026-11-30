@@ -22,9 +22,9 @@ type Props = {
 };
 
 const sizeLimit = 25 * 1024 * 1024;
-const fileExtensions = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"];
+export const fileExtensions = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"];
 const unknownOutcome = "Could not confirm the upload. Try again.";
-const refusalMessages = new Map([
+export const documentRefusalMessages = new Map([
   ["key_reuse", "The upload changed before it could be confirmed. Try again."],
   [
     "predecessor_not_found",
@@ -45,13 +45,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object";
 }
 
-async function sendDocument({ dealId, request }: Props, attempt: Attempt, signal: AbortSignal) {
+type FilingRecord =
+  | { kind: "deal"; id: string; conversationId?: string }
+  | { kind: "lead"; id: string; conversationId: string };
+
+export async function sendDocument(
+  record: FilingRecord,
+  request: Props["request"],
+  attempt: Attempt,
+  signal: AbortSignal,
+) {
   const { file, kind, replaces, key } = attempt;
   const bytes = await file.arrayBuffer();
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   const sha256 = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
   signal.throwIfAborted();
-  const upload = await request(`/api/engine/files/${sha256}`, {
+  const upload = await request(`/api/engine/files/${sha256}${record.kind === "lead" ? "?record=lead" : ""}`, {
     method: "PUT",
     body: bytes,
     headers: { "content-type": "application/octet-stream" },
@@ -59,7 +68,7 @@ async function sendDocument({ dealId, request }: Props, attempt: Attempt, signal
   });
   if (!upload.ok) return { response: upload, filing: false };
   signal.throwIfAborted();
-  const response = await request(`/api/engine/deals/${encodeURIComponent(dealId)}/documents`, {
+  const response = await request(`/api/engine/${record.kind}s/${encodeURIComponent(record.id)}/documents`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -68,18 +77,20 @@ async function sendDocument({ dealId, request }: Props, attempt: Attempt, signal
       name: file.name.trim(),
       kind,
       ...(replaces ? { supersedes_id: replaces } : {}),
+      ...(record.conversationId && { conversation_id: record.conversationId }),
     }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
   });
   return { response, filing: true };
 }
 
-function fileRefusal(file: File) {
-  if (!file.size) return refusalMessages.get("length_required");
-  if (file.size > sizeLimit) return refusalMessages.get("too_large");
+export function fileRefusal(file: File) {
+  if (!file.size) return documentRefusalMessages.get("length_required");
+  if (file.size > sizeLimit) return documentRefusalMessages.get("too_large");
   const name = file.name.trim().toLowerCase();
   if (!name) return "Choose a file with a name.";
-  if (!fileExtensions.some((extension) => name.endsWith(extension))) return refusalMessages.get("unsupported_file");
+  if (!fileExtensions.some((extension) => name.endsWith(extension)))
+    return documentRefusalMessages.get("unsupported_file");
 }
 
 function DealDocumentUpload(props: Props & { signal: AbortSignal; fileInput: RefObject<HTMLInputElement | null> }) {
@@ -116,7 +127,12 @@ function DealDocumentUpload(props: Props & { signal: AbortSignal; fileInput: Ref
     setBusy(true);
     setMessage("Uploading…");
     try {
-      const { response, filing } = await sendDocument(props, attempt.current, props.signal);
+      const { response, filing } = await sendDocument(
+        { kind: "deal", id: props.dealId },
+        props.request,
+        attempt.current,
+        props.signal,
+      );
       const body: unknown = await response.json().catch(() => null);
       if (props.signal.aborted) return;
       if (
@@ -152,7 +168,7 @@ function DealDocumentUpload(props: Props & { signal: AbortSignal; fileInput: Ref
             );
         } else {
           setMessage(
-            !filing && error === "not_found" ? unknownOutcome : (refusalMessages.get(error) ?? unknownOutcome),
+            !filing && error === "not_found" ? unknownOutcome : (documentRefusalMessages.get(error) ?? unknownOutcome),
           );
         }
       }

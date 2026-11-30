@@ -1255,8 +1255,10 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
     if (tourPlanner && !await switchedOn(env, DEAL_TOURS)) return json({ error: 'not_found' }, 404);
     if (/^\/api\/engine\/doc\/(turns|conversations)(?:\/|$)/.test(pathname) && !engineSignIn(env))
       return json({ error: 'not_found' }, 404);
-    const documentWriteMethod = /^\/api\/engine\/files\/[a-f0-9]{64}$/.test(pathname) ? 'PUT'
-      : /^\/api\/engine\/deals\/[^/]+\/documents$/.test(pathname) ? 'POST' : null;
+    const fileUpload = /^\/api\/engine\/files\/[a-f0-9]{64}$/.test(pathname);
+    const documentRecord = /^\/api\/engine\/(deals|leads)\/[^/]+\/documents$/.exec(pathname)?.[1];
+    const leadUpload = fileUpload && url.searchParams.get('record') === 'lead';
+    const documentWriteMethod = fileUpload ? 'PUT' : documentRecord ? 'POST' : null;
     const allowed = documentWriteMethod ? [documentWriteMethod] : ['GET', 'HEAD', 'POST'];
     if (!allowed.includes(request.method)) {
       const response = json({ error: 'method_not_allowed' }, 405);
@@ -1274,7 +1276,8 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
       if (!isUuid(command?.idempotency_key) || !Number.isSafeInteger(command?.base_version) || command.base_version < 0)
         return json({ error: 'invalid_arguments' }, 400);
     }
-    if (documentWriteMethod && (!await routeToEngine(env, DEALS) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
+    const documentBoard = leadUpload || documentRecord === 'leads' ? LEADS : DEALS;
+    if (documentWriteMethod && (!await routeToEngine(env, documentBoard) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
       return json({ error: 'not_found' }, 404);
     const website = /^\/api\/engine\/deals\/[^/]+\/client-website(\/open)?$/.exec(pathname);
     if (website && (!await routeToEngine(env, DEALS) || (!website[1] && !await routeToEngine(env, NEXT_DEAL_SAVES))))
@@ -1314,7 +1317,8 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
         (prospectSave && !prospectDestination && !prospectWrite)))
       return json({ error: 'not_found' }, 404);
     try {
-      const forwarded = new Request(request, { redirect: 'manual' });
+      if (leadUpload) url.searchParams.delete('record');
+      const forwarded = new Request(leadUpload ? new Request(url, request) : request, { redirect: 'manual' });
       if (prospectDestination) {
         url.pathname = prospectDestination;
         return await engineFetch(new Request(url, forwarded), env);
