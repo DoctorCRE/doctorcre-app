@@ -285,12 +285,17 @@ export async function loadEngineReview(rpc: Rpc, item: ReviewItem, signal?: Abor
   };
 }
 
+export type EngineDraftReview = Extract<CardReview, { kind: "reply_draft" }> & {
+  thread: EmailThread;
+  sourceActivityId: string | null;
+};
+
 async function loadDraft(
   rpc: Rpc,
   itemId: string,
   draft: { id: string; version: string },
   signal?: AbortSignal,
-): Promise<Extract<CardReview, { kind: "reply_draft" }> & { thread: EmailThread }> {
+): Promise<EngineDraftReview> {
   const { id } = draft;
   const value = await answer(rpc, "read-engine-home-draft", { id }, signal);
   const review = parseDraft(value, itemId, id);
@@ -299,11 +304,7 @@ async function loadDraft(
   return review;
 }
 
-function parseDraft(
-  value: Record<string, unknown>,
-  itemId: string,
-  id: string,
-): Extract<CardReview, { kind: "reply_draft" }> & { thread: EmailThread } {
+function parseDraft(value: Record<string, unknown>, itemId: string, id: string): EngineDraftReview {
   const { subject, body, version, status, to, cc } = value;
   if (
     value.draft_id !== id ||
@@ -337,7 +338,7 @@ function parseDraft(
     });
   const statusMessage = draftStatus(status, failure);
   const thread = emailThread(value);
-  const sourceId = object(value.source_activity) ? value.source_activity.id : null;
+  const sourceActivityId = object(value.source_activity) ? string(value.source_activity.id) : null;
   return {
     kind: "reply_draft",
     reference: {
@@ -352,7 +353,8 @@ function parseDraft(
     operations,
     sendUnavailableReason: statusMessage || "A reply needs the sender and the other partner’s work email.",
     thread,
-    replyTo: thread.messages.find(({ id }) => id === sourceId)?.sender ?? null,
+    sourceActivityId,
+    replyTo: thread.messages.find(({ id }) => id === sourceActivityId)?.sender ?? null,
     attachments,
     addresses: { to: string(to), cc: string(cc) },
     correctRecipients,

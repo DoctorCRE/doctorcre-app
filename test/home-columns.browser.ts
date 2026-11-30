@@ -1402,6 +1402,53 @@ const busyReviewReads = new Map<string, unknown>([
   ...busySuggestions.map(({ proposal_id, ...details }) => [proposal_id, { proposal_id, ...details }] as const),
 ]);
 
+for (const { label, rowId, detailSource, hasJump } of [
+  {
+    label: "jumps to the displayed copy of the answered email",
+    rowId: id(704),
+    detailSource: { ...busyReplyRead.source_activity, kind: "email" },
+    hasJump: true,
+  },
+  {
+    label: "uses the Inbox source when the detail omits it",
+    rowId: answeredMessage.activity_id,
+    detailSource: undefined,
+    hasJump: true,
+  },
+  {
+    label: "hides the jump when the thread has no answered email",
+    rowId: id(704),
+    detailSource: { ...busyReplyRead.source_activity, kind: "email", id: id(705) },
+    hasJump: false,
+  },
+]) {
+  test(`Home reply ${label}`, async (t) => {
+    const inbox = group([
+      {
+        ...busyReply,
+        source_activity: { kind: "email", id: rowId, happened_at: answeredMessage.happened_at },
+        suggestions: [],
+        merged_source_ids: [busyReplyId],
+      },
+    ]);
+    const reviewReads = new Map([[busyReplyId, { ...busyReplyRead, source_activity: detailSource }]]);
+    const page = await openHome(t, 1440, 900, [], comingUpDates, { ...dashboard, inbox }, undefined, {
+      reviewReads,
+    });
+    await page.getByRole("link", { name: busyReplyTitle, exact: true }).click();
+    const review = page.getByRole("region", { name: `Details for ${busyReplyTitle}` });
+    await review.getByRole("button", { name: "Send reply", exact: true }).waitFor();
+    const jump = review.getByRole("link", { name: "Jump to the source email", exact: true });
+    assert.equal(await jump.count(), hasJump ? 1 : 0, "the jump requires the answered message");
+    if (hasJump) {
+      const messages = review.getByRole("region", { name: "Email thread" }).getByRole("article");
+      const heading = messages.nth(1).getByRole("heading");
+      await jump.click();
+      assert.equal(await heading.and(page.locator(":focus")).count(), 1, "the jump focuses the answered message");
+    }
+  });
+}
+
 async function reviewTargetInView(target: Locator) {
   return target.evaluate((node) => {
     const { left, top, width, height } = node.getBoundingClientRect();

@@ -8,6 +8,7 @@ import { DropReason } from "./drop-reason.tsx";
 import { type DropCategory, dropCategoryForKey } from "./drop-reasons.ts";
 import {
   draftReference,
+  type EngineDraftReview,
   type FilingReasonRefusal,
   filingReasonRefusal,
   proposalRefusal,
@@ -15,9 +16,9 @@ import {
 } from "./engine-review.ts";
 import { FilingControls, type FilingDestination } from "./filing-controls.tsx";
 import {
+  type CardReview,
   type LinkedReview,
   object,
-  type CardReview as Review,
   type ReviewClient,
   type ReviewItem,
   type ReviewRequest,
@@ -26,6 +27,8 @@ import {
 } from "./inbox";
 import { type Operation, reviewError } from "./review";
 import { sourceExcerptText } from "./source-excerpt.ts";
+
+type Review = CardReview | EngineDraftReview;
 
 type State =
   | { phase: "loading" }
@@ -272,13 +275,10 @@ export function ReviewCard<Item extends ReviewItem>({
   const engineReply = Boolean(item.engine_marks && savedDraft);
   const reviewedItem = anchor.current;
   const sourceActivity = "source_activity" in reviewedItem ? reviewedItem.source_activity : null;
+  const rowSourceId = object(sourceActivity) && sourceActivity.kind === "email" ? sourceActivity.id : null;
+  const draftSourceId = savedDraft && "sourceActivityId" in savedDraft ? savedDraft.sourceActivityId : null;
   const answeredId =
-    engineReply &&
-    reviewedItem.item_id.startsWith("reply_draft:") &&
-    object(sourceActivity) &&
-    sourceActivity.kind === "email"
-      ? sourceActivity.id
-      : null;
+    engineReply && reviewedItem.item_id.startsWith("reply_draft:") ? (draftSourceId ?? rowSourceId) : null;
   const hasAnsweredMessage = thread?.messages.some(({ id }) => id === answeredId);
   const editOperation = savedDraft?.operations.find((op) => op.verb === "edit-email-draft");
   const canSaveDraft = Boolean(editOperation);
