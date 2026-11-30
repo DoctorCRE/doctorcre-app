@@ -3354,8 +3354,15 @@ function wireBoard() {
     if (state.paintDeferred) setTimeout(renderBoard);
   });
 
+  const dragColumn = (target) => (target instanceof Element ? target.closest('.kanban-column[data-column]') : null);
+  const markDropColumn = (active) => {
+    for (const column of board.querySelectorAll('.kanban-column[data-drop]')) {
+      if (column !== active) column.removeAttribute('data-drop');
+    }
+    if (active) active.dataset.drop = 'true';
+  };
   board.addEventListener('dragstart', (event) => {
-    const card = event.target.closest('.kanban-card');
+    const card = event.target instanceof Element ? event.target.closest('.kanban-card') : null;
     if (!card) return;
     card.dataset.dragging = 'true';
     event.dataTransfer.setData('text/plain', card.dataset.id);
@@ -3363,24 +3370,33 @@ function wireBoard() {
   });
   board.addEventListener('dragend', () => {
     board.querySelectorAll('[data-dragging="true"]').forEach((card) => card.removeAttribute('data-dragging'));
+    markDropColumn(null);
     state.target = null;
     renderBoard();
   });
-  board.addEventListener('dragover', (event) => {
-    const column = event.target.closest('.kanban-column[data-column]');
+  board.addEventListener('dragenter', (event) => {
+    const column = dragColumn(event.target);
     if (!column) return;
     event.preventDefault();
-    column.dataset.drop = 'true';
+    markDropColumn(column);
+  });
+  board.addEventListener('dragover', (event) => {
+    const column = dragColumn(event.target);
+    if (!column) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    markDropColumn(column);
   });
   board.addEventListener('dragleave', (event) => {
-    const column = event.target.closest('.kanban-column[data-column]');
-    if (column) column.removeAttribute('data-drop');
+    const column = dragColumn(event.target);
+    if (!column || (event.relatedTarget instanceof Node && column.contains(event.relatedTarget))) return;
+    column.removeAttribute('data-drop');
   });
   board.addEventListener('drop', (event) => {
-    const column = event.target.closest('.kanban-column[data-column]');
+    const column = dragColumn(event.target);
     if (!column) return;
     event.preventDefault();
-    column.removeAttribute('data-drop');
+    markDropColumn(null);
     beginMove(event.dataTransfer.getData('text/plain'), column.dataset.column);
   });
 
