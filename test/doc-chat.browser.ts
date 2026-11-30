@@ -3250,6 +3250,13 @@ const visualDiagrams = [
     labels: ["Lease work", "First steps", "2026", "Review lease", "Request draft", "Plan tour"],
   },
 ].map((diagram) => ({ kind: "diagram", ...diagram, sources: [tourSource] }));
+const wrappedDiagram = {
+  kind: "diagram",
+  title: "Lease package flow",
+  mermaid:
+    "flowchart TD\nA[Review lease package] -->|Close when document review confirms all required lease terms and dates| B[Send the lease package]",
+  sources: [tourSource],
+};
 const blockedDiagram = {
   kind: "diagram",
   title: "Blocked content",
@@ -3294,7 +3301,7 @@ for (const viewport of [
           answer: {
             ...answeredTurn.answer,
             text: "The source record is still available.",
-            visuals: [blockedDiagram, brokenDiagram],
+            visuals: [blockedDiagram, brokenDiagram, wrappedDiagram],
           },
         },
       ];
@@ -3339,7 +3346,14 @@ for (const viewport of [
           areaTable.title,
           areaChart.title,
           tourChart.title,
-          ...(reopened ? [...visualDiagrams.map(({ title }) => title), blockedDiagram.title, brokenDiagram.title] : []),
+          ...(reopened
+            ? [
+                ...visualDiagrams.map(({ title }) => title),
+                blockedDiagram.title,
+                brokenDiagram.title,
+                wrappedDiagram.title,
+              ]
+            : []),
         ]);
         const table = page.getByRole("region", { name: areaTable.title });
         const suite = table.getByRole("link", { name: "Suite A" });
@@ -3390,6 +3404,8 @@ for (const viewport of [
         await expect(region.locator("pre")).toHaveText(diagram.mermaid, { useInnerText: true });
         await expect(region.getByRole("link", { name: tourSource.label })).toHaveAttribute("href", tourSource.href);
       }
+      const wrapped = page.getByRole("img", { name: wrappedDiagram.title });
+      await expect(wrapped.locator("tspan").filter({ hasText: /^Close when/ })).toBeVisible();
       const wide = page.getByRole("region", { name: "Suite choice diagram", exact: true });
       const scrolls = await wide.evaluate((element) => element.scrollWidth > element.clientWidth);
       assert.equal(scrolls, viewport.width === 390);

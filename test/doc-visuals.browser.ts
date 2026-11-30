@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { readFile } from "node:fs/promises";
+import test, { type TestContext } from "node:test";
 import { expect, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import { chromium, componentDocument } from "./browser-harness.mjs";
@@ -91,23 +92,28 @@ const browserScript = async () => {
   return script;
 };
 
+async function visualsPage(t: TestContext, width: number, theme = "light") {
+  const script = await browserScript();
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
+  t.after(async () => {
+    try {
+      await page.close();
+    } finally {
+      await browser.close();
+    }
+  });
+  await componentDocument(page, "http://localhost", {
+    dispose: (page) => showAnswer(page),
+    html: `<!doctype html><html data-theme="${theme}"><meta name="viewport" content="width=device-width,initial-scale=1"><p>Both suites have measurements.</p><div id="visuals"></div>`,
+  });
+  await page.addScriptTag({ content: script });
+  return page;
+}
+
 for (const width of [390, 1440]) {
   test(`Doc shows sourced answer blocks in order with text equivalents at ${width}px`, async (t) => {
-    const script = await browserScript();
-    const browser = await chromium.launch();
-    const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
-    t.after(async () => {
-      try {
-        await page.close();
-      } finally {
-        await browser.close();
-      }
-    });
-    await componentDocument(page, "http://localhost", {
-      dispose: (page) => showAnswer(page),
-      html: '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><p>Both suites have measurements.</p><div id="visuals"></div>',
-    });
-    await page.addScriptTag({ content: script });
+    const page = await visualsPage(t, width);
     const show = (visuals?: unknown[]) => showAnswer(page, visuals);
     const host = page.locator("#visuals");
     await show();
@@ -176,6 +182,8 @@ for (const width of [390, 1440]) {
     const invalid = [
       { ...approval, mermaid: "flowchart TD\nsubgraph Work\nA\nend\nend" },
       { ...approval, mermaid: "flowchart TD\nstate --> B" },
+      { ...approval, mermaid: "flowchart TD\nx-->B" },
+      { ...approval, mermaid: "flowchart TD\nA---oB" },
       { ...timeline, mermaid: "timeline\n2026 :Review lease" },
       { ...timeline, mermaid: "timeline\n2026 : Review lease\nsection Later\n  : Plan tour" },
     ];
@@ -189,3 +197,106 @@ for (const width of [390, 1440]) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   });
 }
+
+test("Doc keeps multiline flowchart edge labels visible between nodes", async (t) => {
+  for (const width of [390, 1440]) {
+    for (const theme of ["light", "dark"]) {
+      await t.test(`${width}px in ${theme}`, async (t) => {
+        const page = await visualsPage(t, width, theme);
+        for (const stylesheet of ["css/tokens.css", "css/doc-chats.css"]) {
+          await page.addStyleTag({ content: await readFile(stylesheet, "utf8") });
+        }
+        for (const orientation of ["TD", "LR"]) {
+          const title = "Lease package flow";
+          await showAnswer(page, [
+            {
+              kind: "diagram",
+              title,
+              mermaid: `flowchart ${orientation}\nA[Review lease package] -->|"Close when document review confirms all required lease terms and dates"| B[Send the lease package]`,
+              sources: [suiteA],
+            },
+          ]);
+          const image = page.getByRole("img", { name: title });
+          const firstLine = image.locator("tspan").filter({ hasText: /^Close when/ });
+          await expect(firstLine).toBeVisible();
+          await firstLine.scrollIntoViewIfNeeded();
+          const label = firstLine.locator("..");
+          const lines = label.locator("tspan");
+          assert.ok((await lines.count()) > 1, "the edge label wraps");
+          const bounds = await label.boundingBox();
+          const nodes = await image.locator(".doc-chat__diagram-node").all();
+          assert.ok(bounds);
+          assert.equal(nodes.length, 2);
+          const hitTests = await lines.evaluateAll((lines) =>
+            lines.map((line) => {
+              const { x, y, width, height } = line.getBoundingClientRect();
+              return document.elementFromPoint(x + width / 2, y + height / 2) === line;
+            }),
+          );
+          for (const node of nodes) {
+            const box = await node.boundingBox();
+            assert.ok(box);
+            assert.ok(
+              bounds.x + bounds.width <= box.x ||
+                box.x + box.width <= bounds.x ||
+                bounds.y + bounds.height <= box.y ||
+                box.y + box.height <= bounds.y,
+              `edge label overlaps a node (hit tests: ${hitTests.join(", ")})`,
+            );
+          }
+          const frame = await image.boundingBox();
+          assert.ok(
+            frame && bounds.y >= frame.y && bounds.y + bounds.height <= frame.y + frame.height,
+            "the SVG shows the full height of the edge label",
+          );
+          assert.ok(hitTests.every(Boolean), "all edge label lines can be hit-tested");
+        }
+      });
+    }
+  }
+});
+
+test("Doc follows directed edges regardless of flowchart declaration order", async (t) => {
+  const page = await visualsPage(t, 1440);
+  for (const orientation of ["LR", "TD", "RL", "BT"]) {
+    await t.test(orientation, async () => {
+      const title = "Lease workflow";
+      await showAnswer(page, [
+        {
+          kind: "diagram",
+          title,
+          mermaid: `flowchart ${orientation}\nC[Send lease]\nB[Sign lease]\nA[Review terms]\nA-->B==>C`,
+          sources: [suiteA],
+        },
+      ]);
+      const image = page.getByRole("img", { name: title });
+      const review = await image.getByText("Review terms").boundingBox();
+      const sign = await image.getByText("Sign lease").boundingBox();
+      const send = await image.getByText("Send lease").boundingBox();
+      assert.ok(review && sign && send);
+      const axis = orientation === "LR" || orientation === "RL" ? "x" : "y";
+      const signOfFlow = orientation === "RL" || orientation === "BT" ? -1 : 1;
+      assert.ok(signOfFlow * (sign[axis] - review[axis]) > 0, "Review terms should be upstream of Sign lease");
+      assert.ok(signOfFlow * (send[axis] - sign[axis]) > 0, "Sign lease should be upstream of Send lease");
+    });
+  }
+});
+
+test("Doc follows a cycle in declaration order and keeps its outgoing steps downstream", async (t) => {
+  const page = await visualsPage(t, 1440);
+  const title = "Review cycle";
+  await showAnswer(page, [
+    {
+      kind: "diagram",
+      title,
+      mermaid: 'flowchart LR\nC[Send lease]\nA["Review --- terms"]\nB[Sign lease]\nB -.-> A\nB --- C\nA --> B',
+      sources: [suiteA],
+    },
+  ]);
+  const image = page.getByRole("img", { name: title });
+  const review = await image.getByText("Review --- terms").boundingBox();
+  const sign = await image.getByText("Sign lease").boundingBox();
+  const send = await image.getByText("Send lease").boundingBox();
+  assert.ok(review && sign && send);
+  assert.ok(review.x < sign.x && sign.x < send.x);
+});

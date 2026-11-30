@@ -108,7 +108,7 @@
 .doc-chat__diagram-node { fill: var(--surface-1); stroke: currentColor; }
 .doc-chat__diagram-edge > path, .doc-chat__diagram-spine { fill: none; stroke: currentColor; }
 .doc-chat__diagram-arrow { fill: currentColor; }
-.doc-chat__diagram-edge > text { paint-order: stroke; stroke: var(--surface-1); stroke-width: 4px; stroke-linejoin: round; }
+.doc-chat__diagram-edge-label > rect { fill: var(--surface-1); }
 .doc-chat__diagram-text { margin-block: var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .doc-chat__question {
   justify-self: end;

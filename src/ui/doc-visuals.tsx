@@ -165,7 +165,8 @@ function ChartBody({ chart, points, unit }: Chart) {
 type Direction = "TD" | "TB" | "BT" | "LR" | "RL";
 type FlowNode = { kind: "node"; id: string; label: string };
 type FlowGroup = { kind: "group"; id: string; label: string; direction: Direction; children: (FlowNode | FlowGroup)[] };
-type FlowEdge = { from: string; to: string; link: string; label: string };
+const flowLinks = ["-->", "---", "-.->", "==>"] as const;
+type FlowEdge = { from: string; to: string; link: (typeof flowLinks)[number]; label: string };
 type TimelineRow = { kind: "section"; label: string } | { kind: "period"; label: string; events: string[] };
 
 const direction = z.enum(["TD", "TB", "BT", "LR", "RL"]);
@@ -180,7 +181,6 @@ const foldedKeywords =
     (letter) => `[${letter}${letter.toUpperCase()}]`,
   );
 const reservedId = `(?:accDescr|accTitle|call|direction|${foldedKeywords})(?![\\w-])`;
-const link = /-->|---(?![ox])|-\.->|==>/.source;
 const nodeId = `(?![0-9]*(?:${flowKeyword}|${reservedId}))[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*`;
 const square = [/\[(?![/\\])/.source, /\]/.source];
 const nodeShapes = [
@@ -199,13 +199,37 @@ const nodeShapes = [
   [/\[\\/.source, /\/\]/.source],
   [/\[\\/.source, /\\\]/.source],
 ];
-const node = (capture: boolean) =>
-  `(?![xo](?:${link}))${capture ? `(?<id>${nodeId})` : nodeId}` +
-  `(?:${nodeShapes.map(([open, close]) => `${open}${capture ? `(${diagramText})` : diagramText}${close}`).join("|")})?`;
-const edge = `(?:${link})(?:[ \t]*\\|${diagramText}\\|)?`;
-const flowStatement = new RegExp(`^${node(false)}(?:[ \t]*${edge}[ \t]*${node(false)})*$`, "u");
-const flowToken = new RegExp(`(?<link>${link})(?:[ \t]*\\|(?<label>${diagramText})\\|)?|${node(true)}`, "gu");
+const flowNode = new RegExp(
+  `^(${nodeId})(?:${nodeShapes.map(([open, close]) => `${open}(${diagramText})${close}`).join("|")})?`,
+  "u",
+);
+const flowLabel = new RegExp(`^\\|(${diagramText})\\|`, "u");
 const subgraph = new RegExp(`^subgraph[ \t]+(${nodeId})(?:[ \t]*${square[0]}(${diagramText})${square[1]})?$`, "u");
+
+function parseFlowStatement(statement: string) {
+  const nodes: { id: string; label: string | undefined }[] = [];
+  const edges: FlowEdge[] = [];
+  function consumeNode(input: string, pending?: Omit<FlowEdge, "to">): boolean {
+    const match = flowNode.exec(input);
+    if (!match?.[1]) return false;
+    const [token, id, ...labels] = match;
+    nodes.push({ id, label: labels.find((label) => label !== undefined) });
+    if (pending) edges.push({ ...pending, to: id });
+
+    const tail = input.slice(token.length);
+    const edge = tail.trimStart();
+    if (!edge) return true;
+    const link = flowLinks.find((link) => edge.startsWith(link));
+    if (!link || (link === "---" && (edge[3] === "o" || edge[3] === "x"))) return false;
+    if ((token === "x" || token === "o") && tail === edge) return false;
+
+    const target = edge.slice(link.length).trimStart();
+    const label = flowLabel.exec(target);
+    const next = label ? target.slice(label[0].length).trimStart() : target;
+    return consumeNode(next, { from: id, link, label: label?.[1] ?? "" });
+  }
+  return consumeNode(statement) ? { nodes, edges } : null;
+}
 
 function parseFlow(lines: string[], initialDirection: Direction) {
   const root: FlowGroup = { kind: "group", id: "", label: "", direction: initialDirection, children: [] };
@@ -236,16 +260,11 @@ function parseFlow(lines: string[], initialDirection: Direction) {
       groups.push({ group: child, openedAt: statements });
     } else if (statement === "end") {
       if (groups.length === 1 || groups.pop()?.openedAt === statements) return null;
-    } else if (flowStatement.test(statement)) {
+    } else {
+      const flow = parseFlowStatement(statement);
+      if (!flow) return null;
       statements++;
-      let previous: string | undefined;
-      let pendingEdge: { link: string; label: string } | undefined;
-      for (const token of statement.matchAll(flowToken)) {
-        const id = token.groups?.id;
-        const link = token.groups?.link;
-        if (link) pendingEdge = { link, label: token.groups?.label ?? "" };
-        if (!id) continue;
-        const label = token.slice(4).find((label) => label !== undefined);
+      for (const { id, label } of flow.nodes) {
         const existing = nodes.get(id);
         if (!existing) {
           const node: FlowNode = { kind: "node", id, label: label ?? id };
@@ -254,10 +273,9 @@ function parseFlow(lines: string[], initialDirection: Direction) {
         } else if (label !== undefined) {
           existing.label = label;
         }
-        if (previous && pendingEdge) edges.push({ from: previous, to: id, ...pendingEdge });
-        previous = id;
       }
-    } else return null;
+      edges.push(...flow.edges);
+    }
   }
   return statements && groups.length === 1 ? { root, edges, groupIds } : null;
 }
@@ -374,7 +392,53 @@ function measureFlowLabel(label: string) {
   };
 }
 
-function layoutFlow(root: FlowGroup, groupIds: Set<string>, gap: Point) {
+function orderFlowChildren(children: FlowGroup["children"], edges: FlowEdge[], groupIds: Set<string>) {
+  type Layer = {
+    child: FlowNode | FlowGroup;
+    index: number;
+    successors: Set<Layer>;
+    state: "unvisited" | "visiting" | "done";
+    rank: number;
+  };
+  const layers: Layer[] = [];
+  const owner = new Map<string, Layer>();
+  function indexMembers(item: FlowNode | FlowGroup, layer: Layer) {
+    if (item.kind === "node" && groupIds.has(item.id)) return;
+    owner.set(item.id, layer);
+    if (item.kind === "group") for (const child of item.children) indexMembers(child, layer);
+  }
+  for (const child of children) {
+    if (child.kind === "node" && groupIds.has(child.id)) continue;
+    const layer: Layer = { child, index: layers.length, successors: new Set(), state: "unvisited", rank: 0 };
+    layers.push(layer);
+    indexMembers(child, layer);
+  }
+  for (const { from, to } of edges) {
+    const source = owner.get(from);
+    const target = owner.get(to);
+    if (source && target && source !== target) source.successors.add(target);
+  }
+
+  const postorder: Layer[] = [];
+  function visit(layer: Layer) {
+    if (layer.state === "done") return;
+    layer.state = "visiting";
+    for (const target of [...layer.successors].sort((a, b) => a.index - b.index)) {
+      // Back edges still draw, but they cannot constrain the order of layers.
+      if (target.state === "visiting") layer.successors.delete(target);
+      else visit(target);
+    }
+    layer.state = "done";
+    postorder.push(layer);
+  }
+  for (const layer of layers) visit(layer);
+  for (const layer of postorder.reverse()) {
+    for (const target of layer.successors) target.rank = Math.max(target.rank, layer.rank + 1);
+  }
+  return layers.sort((a, b) => a.rank - b.rank || a.index - b.index).map(({ child }) => child);
+}
+
+function layoutFlow(root: FlowGroup, edges: FlowEdge[], groupIds: Set<string>, gap: Point) {
   const nodes = new Map<string, LabelBox>();
   const groups = new Map<string, LabelBox>();
   function place(item: FlowGroup | FlowNode, x: number, y: number): Box {
@@ -386,7 +450,8 @@ function layoutFlow(root: FlowGroup, groupIds: Set<string>, gap: Point) {
     }
     const horizontal = item.direction === "LR" || item.direction === "RL";
     const reversed = item.direction === "BT" || item.direction === "RL";
-    const children = reversed ? [...item.children].reverse() : item.children;
+    const children = orderFlowChildren(item.children, edges, groupIds);
+    if (reversed) children.reverse();
     const padding = item === root ? 0 : diagramPadding;
     const heading = item === root ? 0 : label.height;
     let nextX = x + padding;
@@ -394,7 +459,6 @@ function layoutFlow(root: FlowGroup, groupIds: Set<string>, gap: Point) {
     let right = Math.max(nextX, x + (item === root ? 0 : label.width));
     let bottom = nextY;
     for (const child of children) {
-      if (child.kind === "node" && groupIds.has(child.id)) continue;
       const box = place(child, nextX, nextY);
       right = Math.max(right, box.x + box.width);
       bottom = Math.max(bottom, box.y + box.height);
@@ -441,21 +505,17 @@ function flowConnection(from: Box, to: Box, horizontal: boolean, track: number |
   return { path: `M${start.x} ${start.y} L${end.x} ${end.y}`, x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
 }
 
-function layoutEdges(
-  edges: FlowEdge[],
-  nodes: Map<string, LabelBox>,
-  groups: Map<string, LabelBox>,
-  labels: ReturnType<typeof measureFlowLabel>[],
-  gap: Point,
-) {
+type MeasuredEdge = FlowEdge & { measure: ReturnType<typeof measureFlowLabel> | undefined };
+
+function layoutEdges(edges: MeasuredEdge[], nodes: Map<string, LabelBox>, groups: Map<string, LabelBox>, gap: Point) {
   const boxes = [...nodes.values()];
   const lanes = new Map<string, number>();
-  return edges.flatMap(({ from, to, link, label }, index) => {
+  return edges.flatMap(({ from, to, link, measure }) => {
     const start = groups.get(from) ?? nodes.get(from);
     const end = groups.get(to) ?? nodes.get(to);
-    const measure = labels[index];
-    if (!start || !end || !measure) return [];
+    if (!start || !end) return [];
     const horizontal = start === end || start.x + start.width <= end.x || end.x + end.width <= start.x;
+    const separate = horizontal || start.y + start.height <= end.y || end.y + end.height <= start.y;
     const between = boxes.filter((box) =>
       horizontal
         ? box.x > Math.min(start.x, end.x) && box.x < Math.max(start.x, end.x)
@@ -466,32 +526,40 @@ function layoutEdges(
     lanes.set(pair, lane + 1);
     const inset = 12 + lane * (horizontal ? gap.y : gap.x);
     let track: number | undefined;
-    if (start === end || between.length || lane) {
+    if (start === end || !separate || between.length || lane) {
       const span = [start, end, ...between];
       track = horizontal
-        ? Math.min(...span.map((box) => box.y)) - inset
-        : Math.max(...span.map((box) => box.x + box.width)) + inset;
+        ? Math.min(...span.map((box) => box.y)) - inset - (measure?.height ?? 0) / 2
+        : Math.max(...span.map((box) => box.x + box.width)) + inset + (measure?.width ?? 0) / 2;
     }
     const { path, x, y } = flowConnection(start, end, horizontal, track);
-    return [{ link, path, x, y, label: label ? measure : undefined }];
+    const label = measure && { ...measure, x: x - measure.width / 2, y: y - measure.height / 2 };
+    return [{ link, path, x, y, label }];
   });
 }
 
 function FlowchartSvg({ root, edges, groupIds, title }: NonNullable<ReturnType<typeof parseFlow>> & { title: string }) {
   const arrow = useId();
-  const labels = edges.map(({ label }) => measureFlowLabel(label));
+  const measuredEdges = edges.map((edge) => ({
+    ...edge,
+    measure: edge.label ? measureFlowLabel(edge.label) : undefined,
+  }));
   const gap = {
-    x: Math.max(48, ...labels.map(({ width }) => width + 12)),
-    y: Math.max(44, ...labels.map(({ height }) => height + 12)),
+    x: Math.max(48, ...measuredEdges.map(({ measure }) => (measure?.width ?? 0) + 12)),
+    y: Math.max(44, ...measuredEdges.map(({ measure }) => (measure?.height ?? 0) + 12)),
   };
-  const { nodes, groups, bounds } = layoutFlow(root, groupIds, gap);
-  const connections = layoutEdges(edges, nodes, groups, labels, gap);
-  const left = Math.min(0, ...connections.map(({ x, label }) => x - (label?.width ?? 0) / 2)) - diagramPadding;
-  const top = Math.min(0, ...connections.map(({ y, label }) => y - (label?.height ?? 0))) - diagramPadding;
+  const { nodes, groups, bounds } = layoutFlow(root, edges, groupIds, gap);
+  const connections = snapshotItems(layoutEdges(measuredEdges, nodes, groups, gap));
+  const left = Math.min(0, ...connections.map(({ item: { x, label } }) => label?.x ?? x)) - diagramPadding;
+  const top = Math.min(0, ...connections.map(({ item: { y, label } }) => label?.y ?? y)) - diagramPadding;
   const right =
-    Math.max(bounds.width, ...connections.map(({ x, label }) => x + (label?.width ?? 0) / 2)) + diagramPadding;
+    Math.max(bounds.width, ...connections.map(({ item: { x, label } }) => (label ? label.x + label.width : x))) +
+    diagramPadding;
   const width = right - left;
-  const height = bounds.height + diagramPadding - top;
+  const bottom =
+    Math.max(bounds.height, ...connections.map(({ item: { y, label } }) => (label ? label.y + label.height : y))) +
+    diagramPadding;
+  const height = bottom - top;
   return (
     <svg
       className="doc-chat__diagram"
@@ -520,7 +588,7 @@ function FlowchartSvg({ root, edges, groupIds, title }: NonNullable<ReturnType<t
           <DiagramLabel x={x + diagramPadding} y={y + labelLineHeight} lines={lines} />
         </g>
       ))}
-      {snapshotItems(connections).map(({ item: { path, x, y, link, label }, key }) => (
+      {connections.map(({ item: { path, link }, key }) => (
         <g key={key} className="doc-chat__diagram-edge">
           <path
             d={path}
@@ -528,9 +596,6 @@ function FlowchartSvg({ root, edges, groupIds, title }: NonNullable<ReturnType<t
             strokeDasharray={link === "-.->" ? "4 3" : undefined}
             strokeWidth={link === "==>" ? 3 : 1.5}
           />
-          {label && (
-            <DiagramLabel x={x} y={y - 6 - (label.lines.length - 1) * labelLineHeight} lines={label.lines} center />
-          )}
         </g>
       ))}
       {[...nodes].map(([id, { x, y, width, height, lines }]) => (
@@ -539,6 +604,20 @@ function FlowchartSvg({ root, edges, groupIds, title }: NonNullable<ReturnType<t
           <DiagramLabel x={x + width / 2} y={y + labelLineHeight + 2} lines={lines} center />
         </g>
       ))}
+      {connections.map(
+        ({ item: { label }, key }) =>
+          label && (
+            <g key={key} className="doc-chat__diagram-edge-label">
+              <rect x={label.x} y={label.y} width={label.width} height={label.height} rx="8" />
+              <DiagramLabel
+                x={label.x + label.width / 2}
+                y={label.y + labelLineHeight + 2}
+                lines={label.lines}
+                center
+              />
+            </g>
+          ),
+      )}
     </svg>
   );
 }
