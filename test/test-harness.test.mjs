@@ -52,6 +52,59 @@ test('the after-hook closes successful browsers even when a cached launch reject
   await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', script], { timeout: 30_000 });
 });
 
+test('a stalled lease close fails and the pool can launch another browser', async t => {
+  const lease = await chromium.launch();
+  const context = await lease.newContext();
+  const underlying = context.browser();
+  const closeContext = context.close.bind(context);
+  let release;
+  const stalled = new Promise(resolve => { release = resolve; });
+  context.close = async () => { await stalled; await closeContext(); };
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const closing = lease.close();
+    t.mock.timers.tick(30_000);
+    t.mock.timers.reset();
+    await assert.rejects(Promise.race([
+      closing,
+      delay(5_000, undefined, { ref: false }).then(() => { throw Error('lease close remained pending'); }),
+    ]), /Playwright context close timed out/);
+    assert.equal(underlying.isConnected(), false);
+    const nextLease = await chromium.launch();
+    await nextLease.newContext();
+    await nextLease.close();
+  } finally {
+    release();
+    await lease.close().catch(() => {});
+  }
+});
+
+test('the file after-hook fails the worker when browser shutdown stalls', async () => {
+  const harness = new URL('./browser-harness.mjs', import.meta.url).href;
+  const script = `
+    import { mock, test } from 'node:test';
+    import { chromium } from ${JSON.stringify(harness)};
+    test('browser is live', async () => {
+      const lease = await chromium.launch();
+      const browser = (await lease.newContext()).browser();
+      const close = browser.close.bind(browser);
+      await lease.close();
+      mock.timers.enable({ apis: ['setTimeout'] });
+      browser.close = () => new Promise(resolve => {
+        setImmediate(() => {
+          mock.timers.tick(60_000);
+          mock.timers.reset();
+          setImmediate(() => resolve(close()));
+        });
+      });
+    });
+  `;
+  await assert.rejects(
+    promisify(execFile)(process.execPath, ['--test-timeout=180000', '--input-type=module', '--eval', script], { timeout: 15_000 }),
+    error => error.code === 1 && /Playwright browser close timed out/.test(error.stderr),
+  );
+});
+
 test('routed page close waits for an active fixture response', async t => {
   const server = await startFixture({ routes: new Map([['/fixture', { body: 'fixture' }]]) });
   t.after(() => server.close());
