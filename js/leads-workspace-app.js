@@ -3,6 +3,7 @@ import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
 import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
 import { partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
 import { scrollAtEdge } from './touch-layout.js';
+import { quickAddParty } from "./ui-quick-add.generated.js";
 import { dealsSaveToEngine, resolveDealroomBoot } from "./boot-mode.js";
 import { parseOpportunityTiming, timingMarkup } from './ui-lead-opportunity-timing.generated.js';
 import { parseReachability } from './ui-lead-reachability.generated.js';
@@ -83,6 +84,18 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   const emailAcknowledgements = new Map();
   const state = { board: null, readFailed: false, actor: null, epoch: 0, detailEpoch: 0, reviewEpoch: 0, quietEpoch: 0, quiet: null, openedRequestedLead: false, showEmptyStages: false, filters: { quiet: false, reachability: "", search: "", owner: "", stage: "", market: "", specialty: "" },
     historyRequest: null, historyError: null, selectedId: null, detail: null, detailId: null, resumeDetail: null, resumeReview: null, commandFeedback: null, connectionFeedback: null, proposal: null, reviewTarget: null, pending: null, writing: false, identityReady: false, trigger: null, drag: null, map: null };
+  const live = resolveDealroomBoot(win.location).mode === "live";
+  if (doc === globalThis.document) quickAddParty.forms = {
+    activeRecord() {
+      if (!$("leadDetail").open || !state.detailId) return null;
+      const partyId = state.detail?.party_id;
+      const actor = state.actor;
+      const canSave = live && UUID.test(partyId ?? "") && state.identityReady && (actor === "joe" || actor === "dell");
+      return { kind: "lead", id: partyId ?? state.detailId, label: $("detailTitle").textContent,
+        ...(canSave ? { actor } : { disabledReason: live ? "Wait for the lead to load before adding to it." : "Lead saves are unavailable on this page." }) };
+    },
+    refresh() { void readDetail(state.detailId, { open: false }); },
+  };
   const leadById = id => state.board?.leads.find(lead => lead.id === id && eligibleLead(lead));
   const canEditLead = lead => hasLeadVersion(lead) && hasLeadVersion(leadById(lead.id));
   const reviewComplete = (lead, target, undoEventId) => (undoEventId ? lead.stage : normalizedStage(lead)) === target;
