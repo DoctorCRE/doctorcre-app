@@ -1211,6 +1211,39 @@ for (const [width, height] of [
   [390, 844],
 ] as const) {
   for (const theme of ["light", "dark"]) {
+    test(`Home update without a reason shows its title at ${width}x${height} in ${theme}`, async (t) => {
+      const update = {
+        source_id: unread.source_id,
+        title: "Confirm the example lease date.",
+        context_label: "Example Dental",
+        kind_label: "Update",
+        open_url: unread.open_url,
+        activity_at: unread.activity_at,
+        read_at: seen.read_at,
+        unseen: false,
+      };
+      const { page } = await open(
+        t,
+        width,
+        theme,
+        {
+          "GET /api/engine/updates": () => ({ json: { unread_count: 0, updates: [update] } }),
+          [`GET /api/engine/deals/${deal}`]: () => ({
+            json: { deal_id: deal, name: "Example Dental", phase: "LOI", owner: "Dell" },
+          }),
+        },
+        true,
+        height,
+      );
+      await page.goto(updatesPath);
+      await page.getByRole("button", { name: update.title, exact: true }).click();
+
+      const panel = page.getByRole("dialog");
+      await panel.getByRole("heading", { name: "Example Dental", exact: true }).waitFor();
+      assert.equal(await panel.getByText(update.title, { exact: true }).isVisible(), true);
+      assert.equal(await panel.getByText(update.context_label, { exact: true }).count(), 1);
+    });
+
     test(`Home checklist update opens beside Updates and returns at ${width}x${height} in ${theme}`, async (t) => {
       const checklist = { ...unread, read_at: seen.read_at, unseen: false };
       const updates = [

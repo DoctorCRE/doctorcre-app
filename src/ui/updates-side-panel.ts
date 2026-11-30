@@ -349,7 +349,7 @@ export function mountUpdatesPanel({ partner, request, renderHost, refresh, resto
         render(body) {
           addText(body, [record.data.phase, record.data.owner].filter(Boolean).join(" · "));
           if (kind === "home_update") {
-            addText(body, row.why || row.context_label || row.title);
+            addText(body, row.why || row.title || row.context_label);
             link(
               body,
               href,
