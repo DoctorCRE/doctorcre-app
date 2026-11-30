@@ -15,7 +15,12 @@ const runId = "00000000-0000-4000-8000-000000000013";
 const at = "2026-11-27T15:00:00Z";
 const resultChatId = "00000000-0000-4000-8000-000000000014";
 
-async function settingsFixture(t: TestContext, width: number, respond: (request: Request) => Promise<Response>) {
+async function settingsFixture(
+  t: TestContext,
+  width: number,
+  respond: (request: Request) => Promise<Response>,
+  actor: () => "joe" | "dell" = () => "joe",
+) {
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
     env: {
@@ -24,7 +29,8 @@ async function settingsFixture(t: TestContext, width: number, respond: (request:
       PARTNER_APP: {
         async fetch(request: Request) {
           if (new URL(request.url).pathname === "/auth/session") {
-            return Response.json({ actor: { slug: "joe" }, csrf_token: "joe-test" });
+            const slug = actor();
+            return Response.json({ actor: { slug }, csrf_token: `${slug}-test` });
           }
           return respond(request);
         },
@@ -197,6 +203,121 @@ test("Standing jobs saves, pauses and runs the exact schedule and chat at deskto
       await expect(jobsSection.getByRole("status")).toHaveText("This job changed. Open it again to edit.");
       await expect(jobsSection.getByText("Check tomorrow’s appointments")).toBeVisible();
       assert.equal(await jobsSection.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+    });
+  }
+});
+
+test("Assistant saves personal action choices and reads owner locks for both partners at both widths", async (t) => {
+  for (const width of [1440, 390]) {
+    await t.test(`${width}px`, async (t) => {
+      const path = "/api/engine/doc/action-preferences";
+      let actor: "joe" | "dell" = "joe";
+      let joeFiling = "current_rules";
+      let nextStepLocked = false;
+      const writes: unknown[] = [];
+      const page = await settingsFixture(
+        t,
+        width,
+        async (request) => {
+          switch (new URL(request.url).pathname) {
+            case standingPath:
+              return Response.json({ jobs: [] });
+            case "/api/engine/doc/preferences":
+              return Response.json({
+                preferences: [
+                  {
+                    key: "draft_length",
+                    label: "Draft length",
+                    scope: "personal",
+                    value: "standard",
+                    default_value: "standard",
+                    saved: false,
+                    options: [{ value: "standard", label: "Standard" }],
+                  },
+                ],
+              });
+            case path:
+              if (request.method === "GET") {
+                return Response.json({
+                  preferences: [
+                    {
+                      action_kind: "filing",
+                      choice: actor === "joe" ? joeFiling : "current_rules",
+                      locked: false,
+                      fixed: false,
+                    },
+                    {
+                      action_kind: "next_step",
+                      choice: nextStepLocked ? "always_ask" : "current_rules",
+                      locked: nextStepLocked,
+                      fixed: false,
+                    },
+                    { action_kind: "send_email", choice: "always_ask", locked: false, fixed: true },
+                  ],
+                });
+              }
+              assert.equal(request.method, "POST");
+              assert.equal(request.headers.get("x-carr-csrf"), `${actor}-test`);
+              {
+                const edit = await request.json();
+                writes.push(edit);
+                if (edit.action_kind === "next_step") {
+                  nextStepLocked = true;
+                  return Response.json({ error: "locked" }, { status: 409 });
+                }
+                joeFiling = edit.choice;
+                return Response.json({ ok: true });
+              }
+            default:
+              return Response.json({}, { status: 404 });
+          }
+        },
+        () => actor,
+      );
+      const section = page.getByRole("region", { name: "Assistant", exact: true });
+      const openOn = page.getByRole("combobox", { name: "Open on", exact: true });
+      const filing = section.getByRole("combobox", { name: "Filing", exact: true });
+      const nextSteps = section.getByRole("combobox", { name: "Next steps", exact: true });
+      const send = section.getByRole("group", { name: "Sending email", exact: true });
+      await openOn.selectOption("/deals");
+      await expect(filing).toHaveValue("current_rules", { timeout: 4000 });
+      await expect(nextSteps).toHaveValue("current_rules");
+      await expect(send.getByText("Always ask", { exact: true })).toBeVisible();
+      await expect(send.getByRole("combobox")).toHaveCount(0);
+      await expect(send.getByRole("button")).toHaveCount(0);
+      await expect(page.getByRole("combobox", { name: "Draft length" })).toHaveValue("standard");
+
+      await filing.selectOption("always_ask");
+      assert.equal(writes.length, 0);
+      await section.getByRole("button", { name: "Save filing" }).click();
+      await expect(section.getByRole("status")).toHaveText("Preference saved.");
+      await page.reload();
+      await expect(filing).toHaveValue("always_ask");
+      await expect(openOn).toHaveValue("/deals");
+      await expect(page.getByRole("region", { name: "Standing jobs" })).toBeVisible();
+
+      await nextSteps.selectOption("always_ask");
+      await section.getByRole("button", { name: "Save next steps" }).click();
+      const locked = section.getByRole("group", { name: "Next steps", exact: true });
+      await expect(locked.getByText("Locked by owner")).toBeVisible();
+      await expect(locked.getByText("Always ask", { exact: true })).toBeVisible();
+      await expect(nextSteps).toHaveCount(0);
+      await expect(section.getByRole("status")).toHaveText("Couldn’t save this choice.");
+      assert.deepEqual(writes, [
+        { action_kind: "filing", choice: "always_ask" },
+        { action_kind: "next_step", choice: "always_ask" },
+      ]);
+
+      actor = "dell";
+      await page.reload();
+      await expect(page.getByRole("button", { name: "Dell: account and settings" })).toBeVisible();
+      await expect(filing).toHaveValue("current_rules");
+      await expect(locked.getByText("Locked by owner")).toBeVisible();
+      await expect(locked.getByText("Always ask", { exact: true })).toBeVisible();
+      await expect(nextSteps).toHaveCount(0);
+      await expect(send.getByText("Always ask", { exact: true })).toBeVisible();
+      await expect(openOn).toHaveValue("/deals");
+      assert.equal(await section.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
     });
   }
 });
