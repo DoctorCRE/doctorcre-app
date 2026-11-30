@@ -37,21 +37,9 @@ async function openDeal(
     holdEmail = false,
     workflowWith,
     secondEmail = false,
-  }: { holdEmail?: boolean; workflowWith?: "filing" | "email" | "open"; secondEmail?: boolean } = {},
+    at = "2026-11-25T17:00:00Z",
+  }: { holdEmail?: boolean; workflowWith?: "filing" | "email" | "open"; secondEmail?: boolean; at?: string } = {},
 ) {
-  const server = await startWorkerFixture({
-    assets: await appAssetSnapshot(),
-    env: { CARR: { fetch: async () => Response.json(session) }, ENGINE_ROUTING: { get: async () => "on" } },
-  });
-  t.after(() => server.close());
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport });
-  await page.addInitScript(
-    (theme) => localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme })),
-    theme,
-  );
-  await page.clock.setFixedTime(new Date("2026-11-25T17:00:00Z"));
   const writes: [string, unknown][] = [];
   const emailReads: string[] = [];
   let releaseEmail = () => {};
@@ -168,6 +156,16 @@ async function openDeal(
             status: decision.decision === "accept" ? "accepted" : "dismissed",
           });
         }
+        if (request.method === "POST" && path === "/api/engine/next-steps") {
+          const { idempotency_key: _key, ...step } = await request.json();
+          writes.push([path, step]);
+          return Response.json({ next_step_id: stepId, change_id: 6 });
+        }
+        if (request.method === "POST" && path === `/api/engine/deals/${dealId}/critical-dates`) {
+          const { idempotency_key: _key, ...date } = await request.json();
+          writes.push([path, date]);
+          return Response.json({ critical_date_id: stepId, status: "open" });
+        }
         if (request.method === "POST" && path === `/api/engine/next-steps/${stepId}/end`) {
           const { idempotency_key: _key, ...end } = await request.json();
           writes.push([path, end]);
@@ -202,6 +200,26 @@ async function openDeal(
       },
     },
   };
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(),
+    env: { CARR: { fetch: async () => Response.json(session) }, ENGINE_ROUTING: { get: async () => "on" } },
+  });
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport });
+  t.after(async () => {
+    releaseEmail();
+    try {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    } finally {
+      await browser.close();
+    }
+  });
+  await page.addInitScript(
+    (theme) => localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme })),
+    theme,
+  );
+  await page.clock.setFixedTime(new Date(at));
   await page.route(/\/(mcp|api\/engine\/.*)$/, async (route) => {
     const request = route.request();
     const posted = request.postData();
@@ -223,7 +241,16 @@ async function openDeal(
   const tile = page.getByRole("region", { name: "Next steps", exact: true });
   if (!holdEmail)
     await tile.getByText("Our lender cannot fund until late February", { exact: false }).first().waitFor();
-  return { page, tile, writes, emailReads, releaseEmail };
+  return {
+    page,
+    tile,
+    writes,
+    emailReads,
+    releaseEmail,
+    resolveFiling: () => {
+      suggestions = suggestions.filter((row) => row.proposal_id !== filingId);
+    },
+  };
 }
 
 for (const [width, height] of [
@@ -275,7 +302,10 @@ test("Edit changes a suggestion's wording and date before Accept, and the circle
   assert.equal(await suggestion.getByLabel("Next step").isVisible(), false, "wording shows only after Edit");
   await suggestion.getByRole("button", { name: "Edit" }).click();
   await suggestion.getByLabel("Next step").fill("Ask the landlord about a March rent start");
-  await suggestion.getByLabel("Due date").fill("2026-11-30");
+  const quickDates = suggestion.getByRole("group", { name: "Quick dates" });
+  assert.equal(await quickDates.count(), 1);
+  await quickDates.getByRole("button", { name: "Next Monday" }).click();
+  await suggestion.getByText("Monday, November 30, 2026", { exact: true }).waitFor();
   await suggestion.getByRole("button", { name: "Accept" }).click();
   await suggestion.waitFor({ state: "detached" });
   await tile.getByRole("listitem", { name: "File Morgan's email" }).getByRole("button", { name: "Dismiss" }).click();
@@ -319,7 +349,11 @@ for (const [width, height] of [
       "wording not cut",
     );
     assert.deepEqual(await titleBox(), before, "the title stays put");
-    assert.deepEqual(await suggestion.getByRole("button").allTextContents(), ["Accept", "Cancel", "Dismiss"]);
+    assert.deepEqual(await suggestion.locator(".deal-suggestion-buttons").getByRole("button").allTextContents(), [
+      "Accept",
+      "Cancel",
+      "Dismiss",
+    ]);
     await wording.fill("Something else");
     await suggestion.getByRole("button", { name: "Cancel" }).click();
     assert.equal(await wording.isVisible(), false, "Cancel closes the editor");
@@ -342,6 +376,65 @@ for (const [width, height] of [
       "Escape keeps the wording",
     );
     assert.equal(await suggestion.getByLabel("Due date").inputValue(), "2026-11-27", "Escape keeps the date");
+  });
+
+test("Deal refresh keeps keyboard focus in an open suggestion date editor", async (t) => {
+  const { page, tile } = await openDeal(t, { width: 390, height: 844 }, "light");
+  const suggestion = tile.getByRole("listitem", { name: "Ask the landlord whether rent can start in March" });
+  await suggestion.getByRole("button", { name: "Edit" }).click();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  const tomorrow = suggestion.getByRole("button", { name: "Tomorrow", exact: true });
+  assert.equal(await tomorrow.and(page.locator(":focus")).count(), 1);
+  const original = await tomorrow.elementHandle();
+
+  await page.clock.setFixedTime(new Date("2026-11-25T17:00:01Z"));
+  await page.getByRole("button", { name: "Refresh deal" }).dispatchEvent("click");
+  await page.locator('#recordPanel[data-updated="2026-11-25T17:00:01.000Z"]').waitFor();
+
+  assert.equal(await original.evaluate((button) => button === document.activeElement), true);
+});
+
+for (const control of ["Tomorrow", "Next step", "Choose a date", "Cancel"] as const)
+  test(`Deal refresh keeps ${control} focused when another suggestion disappears at 390px`, async (t) => {
+    const { page, tile, resolveFiling } = await openDeal(t, { width: 390, height: 844 }, "light");
+    const suggestion = tile.getByRole("listitem", { name: "Ask the landlord whether rent can start in March" });
+    const filing = tile.getByRole("listitem", { name: "File Morgan's email" });
+    await filing.waitFor();
+    await suggestion.getByRole("button", { name: "Edit" }).click();
+    const wording = suggestion.getByLabel("Next step");
+    const draft = "Ask about rent starting in March";
+    await wording.fill(draft);
+    const target =
+      control === "Tomorrow" || control === "Cancel"
+        ? suggestion.getByRole("button", { name: control, exact: true })
+        : suggestion.getByLabel(control, { exact: true });
+    if (control === "Tomorrow") {
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+    } else if (control === "Next step") {
+      await wording.evaluate((field: HTMLInputElement) => field.setSelectionRange(4, 9, "backward"));
+    } else {
+      await target.focus();
+    }
+    assert.equal(await target.and(page.locator(":focus")).count(), 1);
+
+    resolveFiling();
+    await page.getByRole("button", { name: "Refresh deal" }).dispatchEvent("click");
+    await filing.waitFor({ state: "detached" });
+
+    assert.equal(await target.and(page.locator(":focus")).count(), 1, `${control} should still have keyboard focus`);
+    assert.equal(await wording.inputValue(), draft);
+    if (control === "Next step") {
+      assert.deepEqual(
+        await wording.evaluate((field: HTMLInputElement) => [
+          field.selectionStart,
+          field.selectionEnd,
+          field.selectionDirection,
+        ]),
+        [4, 9, "backward"],
+      );
+    }
   });
 
 test("A suggestion's email is read once while the deal reads again", async (t) => {
@@ -460,3 +553,76 @@ test("separate email decisions with matching step wording keep their sources and
   assert.equal(await suggested.getByRole("listitem", { name: workflow.what }).count(), 0);
   assert.deepEqual(writes, [[`/api/engine/proposals/${secondSuggestionId}/decision`, { decision: "dismiss" }]]);
 });
+
+test("typed dates preview the same Central day before a next step or critical date saves", async (t) => {
+  const { page, tile, writes } = await openDeal(t, { width: 390, height: 844 }, "light");
+  await tile.getByText("Add step", { exact: true }).click();
+  const step = tile.locator("form#detailUpdateForm");
+  await step.getByLabel("Your next step").fill("Ask for the example lease");
+  assert.equal(await step.getByRole("group", { name: "Quick dates" }).count(), 1);
+  const nextDate = step.getByLabel("Next date");
+  await nextDate.fill("mon");
+  await step.getByText("Choose or type a specific date.", { exact: true }).waitFor();
+  await step.getByRole("button", { name: "Save next step" }).click();
+  assert.deepEqual(writes, []);
+  await nextDate.fill("dec 4");
+  await step.getByText("Friday, December 4, 2026", { exact: true }).waitFor();
+  const stepSaved = page.waitForResponse((response) => response.url().endsWith("/mcp") && writes.length === 1);
+  await step.getByRole("button", { name: "Save next step" }).click();
+  await stepSaved;
+
+  await page.getByRole("button", { name: "+ Add date", exact: true }).click();
+  const critical = page.getByRole("dialog", { name: "Add critical date" });
+  await critical.getByLabel("Kind").selectOption("lease_end");
+  await critical.getByLabel("Where did this date come from?").fill("Example lease");
+  const criticalDate = critical.getByLabel("Date", { exact: true });
+  await criticalDate.fill("   ");
+  await critical.getByRole("button", { name: "Save critical date" }).click();
+  assert.equal(await critical.getByText("Enter a date.", { exact: true }).count(), 1);
+  assert.equal(writes.length, 1);
+  await criticalDate.fill("dec 4");
+  await critical.getByText("Friday, December 4, 2026", { exact: true }).waitFor();
+  await critical.getByRole("button", { name: "Save critical date" }).click();
+  await critical.waitFor({ state: "hidden" });
+
+  assert.deepEqual(writes, [
+    [
+      "/api/engine/next-steps",
+      {
+        deal_id: dealId,
+        what: "Ask for the example lease",
+        due_on: "2026-12-04",
+        replaces: "current",
+        seen_current_step: null,
+      },
+    ],
+    [
+      `/api/engine/deals/${dealId}/critical-dates`,
+      { kind: "lease_end", due_on: "2026-12-04", source: "Example lease" },
+    ],
+  ]);
+});
+
+for (const width of [390, 1440])
+  test(`an open date editor refreshes Today and Tomorrow across Central New Year at ${width}px`, async (t) => {
+    const { page, tile, writes } = await openDeal(t, { width, height: 900 }, "light", { at: "2027-01-01T05:59:59Z" });
+    await tile.getByText("Add step", { exact: true }).click();
+    const step = tile.locator("form#detailUpdateForm");
+    const field = step.getByLabel("Next date");
+    const chips = step.getByRole("group", { name: "Quick dates" });
+    await chips.getByRole("button", { name: "Today", exact: true }).click();
+    assert.equal(await field.inputValue(), "2026-12-31");
+
+    await page.clock.setFixedTime(new Date("2027-01-01T06:00:01Z"));
+    await chips.getByRole("button", { name: "Today", exact: true }).click();
+    assert.equal(await field.inputValue(), "2027-01-01");
+    await chips.getByRole("button", { name: "Tomorrow", exact: true }).click();
+    assert.equal(await field.inputValue(), "2027-01-02");
+    await step.getByLabel("Your next step").fill("Check the example floor plan");
+    const saved = page.waitForResponse((response) => response.url().endsWith("/mcp") && writes.length === 1);
+    await step.getByRole("button", { name: "Save next step" }).click();
+    await saved;
+    const payload = writes[0]?.[1];
+    assert.ok(payload && typeof payload === "object" && "due_on" in payload);
+    assert.equal(payload.due_on, "2027-01-02");
+  });

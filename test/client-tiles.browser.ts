@@ -335,3 +335,90 @@ test("Light theme", async (t) => {
     });
   }
 });
+
+for (const [width, height] of [
+  [390, 844],
+  [1440, 900],
+] as const) {
+  test(`first saved Client view checks the other owner's practice types before navigating at ${width}px`, async (t) => {
+    const { page, asked } = await openClients(t, width, height);
+    const origin = new URL(page.url()).origin;
+    const views = page.getByRole("button", { name: "Views", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Views" });
+    await page.goto(`${origin}/clients?practice_type=Dental&owner=dell&sort=status`);
+    await views.click({ timeout: 5000 });
+    await dialog.getByRole("textbox", { name: "View name" }).fill("Dell dental");
+    await dialog.getByRole("button", { name: "Save current view" }).click();
+    await dialog.getByText("View saved on this device.").waitFor();
+    await page.goto(`${origin}/clients?owner=joe`);
+    await page.locator("a.directory-tile", { hasText: "Dental" }).waitFor();
+    const initialUrl = page.url();
+    const atRestore = asked.length;
+    const gate = Promise.withResolvers<void>();
+    const checking = Promise.withResolvers<void>();
+    await page.route("**/api/v1/business/clients?**", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("owner") !== "dell" || url.searchParams.get("tiles") !== "true") return route.fallback();
+      checking.resolve();
+      await gate.promise;
+      const tiles = tilesFor("dell");
+      return route.fulfill({
+        json: {
+          ...directoryFixture(url.href),
+          tiles: { ...tiles, practice_types: tiles.practice_types.filter((tile) => tile.practice_type !== "Dental") },
+        },
+      });
+    });
+    await views.click();
+    try {
+      await dialog.getByRole("button", { name: "Dell dental", exact: true }).click();
+      const outcome = await Promise.race([
+        checking.promise.then(() => "checked"),
+        page.waitForURL((url) => url.searchParams.get("owner") === "dell", { timeout: 5000 }).then(() => "navigated"),
+      ]);
+      assert.equal(outcome, "checked", "first restore checks the saved owner before navigating");
+      assert.equal(page.url(), initialUrl);
+    } finally {
+      gate.resolve();
+    }
+    await page.getByText("Some saved filters are unavailable.", { exact: true }).waitFor();
+    await page.waitForURL((url) => url.searchParams.get("owner") === "dell");
+    const restored = new URL(page.url()).searchParams;
+    assert.equal(restored.has("practice_type"), false);
+    assert.equal(restored.get("sort"), "status");
+    assert.ok(asked.slice(atRestore).every((url) => !url.searchParams.has("practice_type")));
+  });
+}
+
+for (const width of [390, 1440])
+  test(`Client views replace names, restore filters and stay with the partner at ${width}px`, async (t) => {
+    const { page } = await openClients(t, width, 900);
+    const origin = new URL(page.url()).origin;
+    const dialog = page.getByRole("dialog", { name: "Views" });
+    for (const { name, path } of [
+      { name: "Dental work", path: "/clients?practice_type=Dental&owner=joe&sort=name" },
+      { name: "All clients", path: "/clients?all=true&sort=owner" },
+      { name: "Dental work", path: "/clients?practice_type=Dental&owner=joe&sort=status" },
+    ]) {
+      await page.goto(`${origin}${path}`);
+      await page.getByRole("button", { name: "Views", exact: true }).click({ timeout: 5000 });
+      await dialog.getByRole("textbox", { name: "View name" }).fill(name);
+      await dialog.getByRole("button", { name: "Save current view" }).click();
+      await dialog.getByRole("button", { name, exact: true }).waitFor();
+    }
+    await page.goto(`${origin}/clients`);
+    await page.getByRole("button", { name: "Views", exact: true }).click();
+    await dialog.getByRole("button", { name: "Dental work", exact: true }).click();
+    await page.waitForURL((url) => url.searchParams.get("practice_type") === "Dental");
+    assert.equal(new URL(page.url()).searchParams.get("owner"), "joe");
+    assert.equal(new URL(page.url()).searchParams.get("sort"), "status");
+    await page.getByRole("button", { name: "Views", exact: true }).click();
+    await dialog.getByRole("button", { name: "All clients", exact: true }).click();
+    await page.waitForURL((url) => url.searchParams.get("sort") === "owner");
+    assert.equal(new URL(page.url()).searchParams.has("practice_type"), false);
+
+    await page.goto(`${origin}/clients?actor=dell`);
+    await page.getByRole("button", { name: "Views", exact: true }).click();
+    await dialog.getByText("No saved views").waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "Dental work", exact: true }).count(), 0);
+  });

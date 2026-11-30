@@ -94,7 +94,7 @@ for (const width of [1440, 390]) {
     const detail = page.locator('#recordPanel');
     const caption = (scope, text) => scope.getByText(text, { exact: true });
     const capture = (locator, name) => locator.screenshot({ path: join(evidence, `deal-captions-${width}-${name}.png`) });
-    const openParked = () => page.getByRole('button', { name: 'Parked', exact: true }).click();
+    const parkedToggle = page.getByRole('button', { name: 'Parked', exact: true });
     const openDetail = async row => {
       const title = row.operating_state === 'parked' ? caption(card(row), row.name)
         : card(row).getByRole('button', { name: row.name, exact: true });
@@ -105,10 +105,12 @@ for (const width of [1440, 390]) {
     const parkedPhase = caption(detail.locator('#workspaceFacts'), 'Research · Parked');
     const boardUrl = `${origin}/deals?mode=live`;
     await page.goto(boardUrl);
-    await openParked();
+    await parkedToggle.click();
     await card(automatic).waitFor();
     if (width === 390) {
       await page.getByRole('button', { name: 'List', exact: true }).click();
+      assert.equal(await parkedToggle.getAttribute('aria-pressed'), 'false');
+      await parkedToggle.click();
       const step = caption(card(automatic), legacyStep);
       await step.waitFor();
       assert.equal(await step.getAttribute('title'), legacyStep);
@@ -135,7 +137,7 @@ for (const width of [1440, 390]) {
 
     switches.add('deals-from-engine');
     await page.goto(boardUrl);
-    await openParked();
+    await parkedToggle.click();
     await caption(card(automatic), 'Client paused').waitFor();
     await caption(card(partner), 'Client paused').waitFor();
     await capture(page.locator('.parked-lane'), 'parked');
@@ -246,8 +248,9 @@ for (const width of [1440, 390]) {
 
     switches.add('deals-saves-from-engine');
     await page.goto(`${boardUrl}&view=list`);
-    await openParked();
+    if (width === 1440) await parkedToggle.click();
     await caption(card(automatic), 'Parked automatically').waitFor({ timeout: 5000 });
+    assert.equal(await parkedToggle.getAttribute('aria-pressed'), 'true');
     const refreshedBoard = page.waitForResponse(response => revivals === 1 && response.url().endsWith('/mcp')
       && response.request().postDataJSON()?.params?.name === 'deal-room-board');
     await card(automatic).getByRole('button', { name: 'Revive', exact: true }).click();
@@ -1978,6 +1981,26 @@ for (const width of [1440, 390]) test(`National Accounts asks how the deal ended
   assert.deepEqual(writes[1].args.fields, { outcome: outcome.toLowerCase(), closed_on: '2026-11-19' });
 });
 
+test('a legacy Deal update saves Central Today when the browser is already in January', async t => {
+  const page = await dealPages(t).newPage({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Tokyo' });
+  await page.clock.setFixedTime(new Date('2027-01-01T05:59:00Z'));
+  const seeded = await page.request.post(`${origin}/api/test/seed`, {
+    data: { namespace: 'legacy-central-today', viewer: 'joe', reset: true },
+  });
+  assert.equal(seeded.status(), 200);
+  await page.goto(`${origin}/deals?mode=live`);
+  await page.locator('.kanban-card .card-open').first().click();
+  const form = page.locator('#detailUpdateForm');
+  await form.getByLabel('Update', { exact: true }).fill('Reviewed the example floor plan.');
+  await form.getByText('Change next step', { exact: true }).click();
+  await form.getByLabel('Next step', { exact: true }).fill('Send the example floor plan');
+  await form.getByRole('button', { name: 'Today', exact: true }).click();
+  assert.equal(await form.getByLabel('Next date', { exact: true }).inputValue(), '2026-12-31');
+  await form.getByRole('button', { name: 'Add update', exact: true }).click();
+  await form.getByRole('status').getByText('Update added', { exact: true }).waitFor({ timeout: 5000 });
+  await page.getByText('Send the example floor plan', { exact: true }).waitFor();
+});
+
 for (const width of [1440, 390]) test(`Add deal and Won or Lost save through the new database switch at ${width}px`, async t => {
   const page = await dealPages(t).newPage({ viewport: { width, height: 900 }, timezoneId: 'America/Chicago' });
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: `engine-deals-${width}`, viewer: 'joe', reset: true } });
@@ -2195,9 +2218,10 @@ for (const width of [1440, 390]) test(`Add deal and Won or Lost save through the
     await date.fill(earlyDate);
     await closeAsk.getByRole('button', { name: 'Close deal' }).click();
     await closeAsk.getByRole('status').getByText('Choose a closing date between the day the deal reached its current phase and today.', { exact: true }).waitFor();
+    if (width === 390) await page.locator('.toast').waitFor({ state: 'detached' });
     await date.fill(today);
     await page.screenshot({ path: join(evidence, `engine-${outcome.toLowerCase()}-dialog-${width}.png`) });
-    await closeAsk.getByRole('button', { name: 'Close deal' }).click();
+    await closeAsk.getByRole('button', { name: 'Close deal' }).click({ timeout: 5000 });
     await page.getByText(`Deal marked ${outcome.toLowerCase()}`, { exact: true }).first().waitFor();
     await page.getByRole('button', { name: 'Back to deals' }).click();
     await page.getByRole('button', { name: outcome === 'Won' ? 'Closed deals' : 'Lost deals', exact: true }).click();
@@ -2708,7 +2732,7 @@ for (const width of [1440, 390]) test(`Timeline shows read-only history from the
 });
 
 for (const width of [1440, 390]) {
-  test(`Monday review keeps engine order and your place at ${width}px`, async t => {
+  test(`Monday review keeps engine order and saves Central prospect and step dates at ${width}px`, async t => {
     const { origin, newPage } = await startDealFixture(t);
     const page = await newPage({ viewport: { width, height: 900 } });
     await page.clock.setFixedTime(new Date('2026-11-16T04:00:00Z'));
@@ -2956,8 +2980,13 @@ for (const width of [1440, 390]) {
     await otherProspect.getByText('Add note', { exact: true }).filter({ visible: true }).click();
     const prospectDraft = otherProspect.getByLabel('Add note');
     await prospectDraft.fill('Draft about the prospect');
-    await page.getByLabel('Add note').fill('Example review note');
-    await page.getByLabel('Add note').press('Enter');
+    const reviewNote = page.getByLabel('Add note');
+    await reviewNote.fill('- Example review note');
+    await reviewNote.press('End');
+    await reviewNote.press('Shift+Enter');
+    assert.equal(await reviewNote.inputValue(), '- Example review note\n- ', 'Monday Review Prospect note continues dash bullets');
+    await reviewNote.fill('Example review note');
+    await reviewNote.press('Enter');
     await page.getByText('Example review note', { exact: true }).waitFor();
     await other.clock.runFor(5000);
     await otherProspect.getByText('Example review note', { exact: true }).waitFor({ timeout: 2000 });
@@ -2966,9 +2995,14 @@ for (const width of [1440, 390]) {
     assert.equal(await other.getByRole('button', { name: 'As a list', pressed: true }).count(), 1);
     await page.getByText('Follow-up', { exact: true }).click();
     await page.getByLabel('Your follow-up').fill('Confirm the address');
-    await page.getByLabel('Follow-up date').fill('2026-11-17');
+    const prospectDate = page.getByRole('textbox', { name: 'Follow-up date', exact: true });
+    const prospectTomorrow = page.getByRole('group', {name:'Quick dates'}).getByRole('button',{name:'Tomorrow',exact:true});
+    assert.equal(await prospectDate.getAttribute('type'), 'text', 'Prospect follow-up mounts the shared typed date');
+    await prospectTomorrow.click();
+    assert.equal(await prospectDate.inputValue(), '2026-11-16');
     await page.getByRole('button', { name: 'Set your follow-up' }).click();
     await page.getByText(/Confirm the address · Due/).waitFor();
+    assert.equal(writes.find(([path, body]) => path === '/api/engine/next-steps' && body.party_id === prospect)?.[1].due_on, '2026-11-16');
 
     await page.getByRole('button', { name: 'Back', exact: true }).click();
     assert.equal(await page.getByLabel('Add note').getAttribute('placeholder'), 'Write a note and press Enter');
@@ -2981,8 +3015,16 @@ for (const width of [1440, 390]) {
     await page.getByRole('button', { name: 'As a list' }).click();
     const writer = items.filter({ has: page.getByRole('link', { name: row.name, exact: true }) });
     await writer.getByText('Add note', { exact: true }).filter({ visible: true }).click();
-    await writer.getByLabel('Add note').fill('Example deal note');
-    await writer.getByLabel('Add note').press('Enter');
+    const noteEditor = writer.getByLabel('Add note');
+    await noteEditor.fill('- Example deal note');
+    await noteEditor.press('End');
+    await noteEditor.press('Shift+Enter');
+    assert.equal(await noteEditor.inputValue(), '- Example deal note\n- ', 'Monday Review continues dash bullets');
+    await noteEditor.press('End');
+    await noteEditor.press('Shift+Enter');
+    assert.equal(await noteEditor.inputValue(), '- Example deal note\n');
+    await noteEditor.fill('Example deal note');
+    await noteEditor.press('Enter');
     await writer.getByText('Note added.', { exact: true }).waitFor();
     await other.clock.runFor(5000);
     await other.getByText('Example deal note', { exact: true }).waitFor({ timeout: 2000 });
@@ -2994,12 +3036,13 @@ for (const width of [1440, 390]) {
     await page.getByText('Example deal note', { exact: true }).waitFor();
     await page.getByText('Change next step', { exact: true }).click();
     const step = page.getByLabel('Next step', { exact: true });
-    const nextDate = page.getByLabel('Next date');
+    const nextDate = page.getByLabel('Due date', { exact: true });
     const stepBody = () => writes.filter(([path]) => path === '/api/engine/next-steps').at(-1)?.[1];
     const saveStep = () => page.getByRole('button', { name: 'Save next step' }).click();
     await step.waitFor();
     assert.equal(await step.inputValue(), 'Send a draft');
     assert.equal(await nextDate.inputValue(), '');
+    assert.equal(await nextDate.getAttribute('type'), 'text', 'Monday Review mounts the shared typed date');
     await page.getByText('Current next date is overdue.').waitFor();
     await step.fill('Send the plan');
     await saveStep();
@@ -3008,6 +3051,17 @@ for (const width of [1440, 390]) {
     assert.deepEqual(stepBody().seen_current_step, { next_step_id: next_actions[2].id, change_id: 5 });
     assert.equal(writes.filter(([path]) => path === '/api/engine/activities').length, 2);
     assert.equal(writes.filter(([path]) => path === '/api/engine/next-steps').length, 2);
+    await step.waitFor();
+    await step.fill('Send the revised date');
+    await nextDate.fill('Nov 18, 2026');
+    const datedSave = page.waitForResponse(response => {
+      if (new URL(response.url()).pathname !== '/mcp') return false;
+      const request = response.request().postDataJSON()?.params;
+      return request?.name === 'set-next-step' && request.arguments?.text === 'Send the revised date';
+    });
+    await saveStep();
+    await datedSave;
+    assert.equal(stepBody().due_on, '2026-11-18');
     await page.evaluate(() => scrollTo(0, 0));
     await page.screenshot({ path: join(evidence, `monday-review-saves-${width}.png`), fullPage: true });
     if (width === 1440) {

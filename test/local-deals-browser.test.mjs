@@ -349,6 +349,7 @@ for (const width of [1440, 390]) test(`keyboard move into a collapsed stage rest
   const { page, errors } = await open(t, { width, legalDestination: true });
   const destination = page.locator('[data-column="legal"]');
   await destination.getByRole('button', { name: 'Collapse Legal', exact: true }).click();
+  const before = Number(await destination.locator('h3 small').textContent());
   const name = await page.locator('.kanban-column [data-id="d14"] .card-open').textContent();
   await page.locator('.kanban-column [data-id="d14"]').focus();
   await page.keyboard.press('Enter');
@@ -359,7 +360,7 @@ for (const width of [1440, 390]) test(`keyboard move into a collapsed stage rest
   await page.locator('#completionDialog').waitFor({ state: 'hidden' });
   assert.equal(await destination.getAttribute('data-collapsed'), 'true');
   assert.equal(await destination.locator('.kanban-card').count(), 0);
-  assert.ok((await destination.locator('.stage-preview').textContent()).includes(name));
+  assert.match((await destination.textContent()).trim(), new RegExp(`^Legal\\s*${before + 1}$`));
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-collapse-stage')), 'legal');
   const announced = await page.evaluate(text => [...document.querySelectorAll('[aria-live], [role="status"], [role="alert"]')]
     .filter(region => region.textContent.includes(text)).map(region => region.classList.contains('toast') ? 'toast' : region.id), `${name} moved to Legal`);

@@ -1,6 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { pageScroller } from "../../js/touch-layout.js";
+import { FormDate } from "./form-date.tsx";
 import { NoteField, type ProspectClient, ProspectFollowUp, ProspectNote } from "./prospect-saves";
 import { refreshWhileVisible } from "./visible-refresh";
 
@@ -228,7 +229,7 @@ function DealEditor({
           )
         ))}
       {(note || current === null || step) && (
-        <form className="field" noValidate={!note} onSubmit={(event) => void submit(event)}>
+        <form className="field" onSubmit={(event) => void submit(event)}>
           {note ? (
             <NoteField name="text" disabled={busy} />
           ) : (
@@ -237,17 +238,14 @@ function DealEditor({
                 Next step
                 <input name="text" required disabled={busy} defaultValue={step?.description ?? ""} />
               </label>
-              <label>
-                Next date
-                <input
-                  name="due"
-                  type="date"
-                  min={edits.today}
-                  disabled={busy}
-                  defaultValue={pastDue ? "" : (step?.due_on ?? "")}
-                  aria-describedby={overdue ? hint : undefined}
-                />
-              </label>
+              <FormDate
+                name="due"
+                label="Due date"
+                min={edits.today}
+                disabled={busy}
+                value={pastDue ? "" : step?.due_on}
+                description={overdue ? hint : undefined}
+              />
               {overdue && <small id={hint}>Current next date is overdue.</small>}
               <button className="btn" type="submit" disabled={busy}>
                 Save next step
