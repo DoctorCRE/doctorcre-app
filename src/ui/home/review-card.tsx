@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { cardDueLabel } from "../card-due";
 import { centralToday } from "../central-time";
 import { type DocLinkRequest, type DocLinkStatus, readDocLinkStatus } from "../doc-link";
@@ -135,6 +135,105 @@ function DraftReplyWithDoc({ item, proposal }: { item: ReviewItem; proposal: str
   );
 }
 
+function ProposalSource({ proposal }: { proposal: Suggestion }) {
+  return (
+    <>
+      {proposal.source && (
+        <>
+          <p>
+            {proposal.source.from}
+            {proposal.source.occurredAt && (
+              <>
+                {" "}
+                on{" "}
+                <time dateTime={proposal.source.occurredAt}>
+                  {emailDate.format(new Date(proposal.source.occurredAt))}
+                </time>
+              </>
+            )}
+          </p>
+          {proposal.emailLead && proposal.senderAddress && <p>{proposal.senderAddress}</p>}
+          {proposal.source.excerpt && <blockquote>{sourceExcerptText(proposal.source.excerpt)}</blockquote>}
+        </>
+      )}
+      {proposal.reason &&
+        (proposal.source ? (
+          <>
+            <p>{proposal.emailLead ? "Summary" : "Words that prompted this suggestion"}</p>
+            <blockquote>{proposal.reason}</blockquote>
+          </>
+        ) : (
+          <p>{proposal.reason}</p>
+        ))}
+    </>
+  );
+}
+
+function ReviewSource({
+  review,
+  answeredHeading,
+}: {
+  review: Review | null;
+  answeredHeading?: (id: string) => { id?: string; ref?: Ref<HTMLHeadingElement>; tabIndex?: number };
+}) {
+  const thread = review && "thread" in review ? review.thread : undefined;
+  if (thread)
+    return thread.messages.length ? (
+      <section className="home-email-thread" aria-label="Email thread">
+        <h4>Email thread</h4>
+        {thread.subject && <p>{sourceExcerptText(thread.subject)}</p>}
+        {thread.messages.map(({ id, sender, occurredAt, body, folded, sendOutcome }) => (
+          <article key={id}>
+            <h5 {...answeredHeading?.(id)}>
+              From {sender || "unknown sender"} ·{" "}
+              <time dateTime={occurredAt}>{threadDate.format(new Date(occurredAt))}</time>
+            </h5>
+            {sendOutcome && <SendOutcomeBadge outcome={sendOutcome.outcome} />}
+            <p>{sourceExcerptText(body)}</p>
+            {folded !== null && <EarlierText text={folded} />}
+          </article>
+        ))}
+      </section>
+    ) : (
+      <p>The original email is unavailable.</p>
+    );
+  if (review?.kind !== "reply_draft") return null;
+  const { email } = review;
+  return email ? (
+    <section aria-label="Their email">
+      <h4>Their email</h4>
+      {email.sender && <p>From: {email.sender}</p>}
+      {email.occurredAt && (
+        <p>
+          <time dateTime={email.occurredAt}>{emailDate.format(new Date(email.occurredAt))}</time>
+        </p>
+      )}
+      {email.subject && <p>{email.subject}</p>}
+      <blockquote>{sourceExcerptText(email.excerpt)}</blockquote>
+    </section>
+  ) : (
+    <p>The original email is unavailable.</p>
+  );
+}
+
+export function ReviewEvidence({ review }: { review: Review }) {
+  return (
+    <>
+      <ReviewSource review={review} />
+      {"proposals" in review &&
+        review.proposals?.map((proposal) => (
+          <section key={proposal.id} aria-label={proposal.label}>
+            <h4>
+              {proposal.label}
+              {proposal.target && ` · ${proposal.target}`}
+            </h4>
+            <ProposalSource proposal={proposal} />
+          </section>
+        ))}
+    </>
+  );
+}
+
 type Props<Item extends ReviewItem> = {
   item: Item;
   readOnly?: boolean;
@@ -142,6 +241,7 @@ type Props<Item extends ReviewItem> = {
   client: ReviewClient<Item> | undefined;
   drafts: DraftEdits;
   children?: ReactNode;
+  openItem?: (opener: HTMLButtonElement) => void;
   /** The close button's name when the pane covers the list, as on a phone. */
   closeLabel?: string | undefined;
   close(): void;
@@ -181,6 +281,7 @@ export function ReviewCard<Item extends ReviewItem>({
   busy,
   confirmed,
   children,
+  openItem,
 }: Props<Item>) {
   const engineDraftId = item.engine_marks ? draftReference(item)?.id : undefined;
   const legacyDraftId =
@@ -577,33 +678,7 @@ export function ReviewCard<Item extends ReviewItem>({
               {proposal.label}
               {proposal.target ? ` · ${proposal.target}` : ""}
             </h4>
-            {proposal.source && (
-              <>
-                <p>
-                  {proposal.source.from}
-                  {proposal.source.occurredAt && (
-                    <>
-                      {" "}
-                      on{" "}
-                      <time dateTime={proposal.source.occurredAt}>
-                        {emailDate.format(new Date(proposal.source.occurredAt))}
-                      </time>
-                    </>
-                  )}
-                </p>
-                {proposal.emailLead && proposal.senderAddress && <p>{proposal.senderAddress}</p>}
-                {proposal.source.excerpt && <blockquote>{sourceExcerptText(proposal.source.excerpt)}</blockquote>}
-              </>
-            )}
-            {proposal.reason &&
-              (proposal.source ? (
-                <>
-                  <p>{proposal.emailLead ? "Summary" : "Words that prompted this suggestion"}</p>
-                  <blockquote>{proposal.reason}</blockquote>
-                </>
-              ) : (
-                <p>{proposal.reason}</p>
-              ))}
+            <ProposalSource proposal={proposal} />
             {proposal.editable ? (
               <>
                 <label>
@@ -716,44 +791,24 @@ export function ReviewCard<Item extends ReviewItem>({
           {closeLabel ?? (client && item.review_reference?.kind !== "action" ? "Close review" : "Close")}
         </button>
       </header>
+      {openItem && review && (
+        <div className="inbox-actions">
+          <button
+            id={`home-evidence-${item.item_id}`}
+            type="button"
+            aria-haspopup="dialog"
+            disabled={holding}
+            onClick={(event) => openItem(event.currentTarget)}
+          >
+            Open item
+          </button>
+        </div>
+      )}
       {children}
-      {thread &&
-        (thread.messages.length ? (
-          <section className="home-email-thread" aria-label="Email thread">
-            <h4>Email thread</h4>
-            {thread.subject && <p>{sourceExcerptText(thread.subject)}</p>}
-            {thread.messages.map(({ id, sender, occurredAt, body, folded, sendOutcome }) => (
-              <article key={id}>
-                <h5 {...(id === answeredId && { id: sourceHeadingId, ref: sourceHeading, tabIndex: -1 })}>
-                  From {sender || "unknown sender"} ·{" "}
-                  <time dateTime={occurredAt}>{threadDate.format(new Date(occurredAt))}</time>
-                </h5>
-                {sendOutcome && <SendOutcomeBadge outcome={sendOutcome.outcome} />}
-                <p>{sourceExcerptText(body)}</p>
-                {folded !== null && <EarlierText text={folded} />}
-              </article>
-            ))}
-          </section>
-        ) : (
-          <p>The original email is unavailable.</p>
-        ))}
-      {review?.kind === "reply_draft" &&
-        !thread &&
-        (review.email ? (
-          <section aria-label="Their email">
-            <h4>Their email</h4>
-            {review.email.sender && <p>From: {review.email.sender}</p>}
-            {review.email.occurredAt && (
-              <p>
-                <time dateTime={review.email.occurredAt}>{emailDate.format(new Date(review.email.occurredAt))}</time>
-              </p>
-            )}
-            {review.email.subject && <p>{review.email.subject}</p>}
-            <blockquote>{sourceExcerptText(review.email.excerpt)}</blockquote>
-          </section>
-        ) : (
-          <p>The original email is unavailable.</p>
-        ))}
+      <ReviewSource
+        review={review}
+        answeredHeading={(id) => (id === answeredId ? { id: sourceHeadingId, ref: sourceHeading, tabIndex: -1 } : {})}
+      />
       {client && state.phase === "loading" && <p role="status">Loading current evidence…</p>}
       {(state.phase === "refused" || state.phase === "done") && <p role="status">{state.message}</p>}
       {state.phase === "proposal-refused" && !state.filing && <p role="alert">{state.message}</p>}

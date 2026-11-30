@@ -431,6 +431,89 @@ const outcome = (state: string, retry = false) => ({
   retry_eligible: retry,
 });
 
+for (const [width, height] of [
+  [1440, 900],
+  [1280, 640],
+  [390, 844],
+] as const)
+  for (const theme of ["light", "dark"] as const) {
+    test(`Home retains waiting work with a full queue and after sending at ${width}x${height} in ${theme}`, async (t) => {
+      const snoozed = {
+        ...step(5, "Send the sample parking study"),
+        tile: "waiting",
+        section: "snoozed",
+        disposition: "snoozed",
+        snoozed_until: "2026-12-01T15:00:00Z",
+      };
+      const queueCards = Array.from({ length: 5 }, (_, n) => suggestion(50 + n, `Review sample plan ${n + 1}`));
+      const remote: HomeFixture = {
+        cards: [draftCard(3), ...queueCards, snoozed],
+        draft: { version: 3, subject: tourSubject, body: "Here are the sample plans." },
+        submit: () => {
+          remote.cards = [
+            ...queueCards,
+            {
+              ...draftCard(4),
+              tile: "waiting",
+              section: "working",
+              source_state: "working",
+              reply_draft_status: "approved",
+              send_outcome: { ...outcome("pending"), version: 4 },
+            },
+            snoozed,
+          ];
+          return { draft_id: replyId, status: "approved", version: 4 };
+        },
+      };
+      const page = await openHome(t, remote.cards, remote, { width, height }, theme);
+      const queue = page.getByRole("region", { name: "Action Queue", exact: true });
+      const waiting = page.getByRole("region", { name: "In motion and waiting", exact: true });
+      await t.test("Wake stays visible with the queue folded", async () => {
+        assert.ok(await waiting.getByRole("button", { name: "Wake", exact: true }).isVisible());
+        const activeCount =
+          (await queue.locator("[data-inbox-row]").count()) - (await waiting.locator("[data-inbox-row]").count());
+        assert.equal(activeCount, width === 390 ? 3 : 6);
+      });
+      await queue.getByRole("link", { name: replyTitle, exact: true }).click();
+      await pane(page, replyTitle).getByRole("button", { name: "Send reply", exact: true }).click();
+      const next = pane(page, "Review sample plan 1");
+      await next.getByRole("button", { name: /^(Close review|Back)$/ }).click();
+      await next.waitFor({ state: "detached" });
+      await queue.getByRole("button", { name: "Doc", exact: true }).click();
+      const pending = waiting.getByRole("article").filter({ hasText: replyTitle });
+      await pending.getByText("Pending", { exact: true }).waitFor();
+      assert.ok(await waiting.getByRole("button", { name: "Wake", exact: true }).isVisible());
+      await queue.getByRole("button", { name: "All", exact: true }).click();
+      assert.ok(await pending.getByText("Pending", { exact: true }).isVisible());
+    });
+
+    test(`Home places an engine failed delivery in Action Queue at ${width}x${height} in ${theme}`, async (t) => {
+      const failed = {
+        ...draftCard(3),
+        tile: "reminders",
+        source_state: "failed",
+        primary_action: "Review delivery",
+        reply_draft_status: "failed",
+        send_outcome: outcome("failed", true),
+      };
+      const cards = [failed, step(5, "Check the sample lease")];
+      const draft = {
+        version: 3,
+        subject: tourSubject,
+        body: "Here are the sample plans.",
+        status: "failed",
+        send_outcome: failed.send_outcome,
+      };
+      const page = await openHome(t, cards, { cards, draft }, { width, height }, theme);
+      const queue = page.getByRole("region", { name: "Action Queue", exact: true });
+      const moves = page.getByRole("region", { name: "Your Moves", exact: true });
+      assert.equal(await moves.getByRole("link", { name: replyTitle, exact: true }).count(), 0);
+      await queue.getByRole("button", { name: "Replies", exact: true }).click();
+      await queue.getByRole("link", { name: replyTitle, exact: true }).click();
+      await pane(page, replyTitle).getByRole("button", { name: "Send again", exact: true }).waitFor();
+    });
+  }
+
 for (const width of [390, 1440])
   for (const theme of ["light", "dark"] as const)
     test(`Home marks only the confirmed outgoing message in a mixed thread at ${width}px in ${theme}`, async (t) => {

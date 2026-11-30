@@ -246,6 +246,7 @@ details.home-today-row > :not(summary) { margin: 0 0 var(--space-1); padding-inl
 .home-deal-record h1 { flex: 1 0 100%; font-size: var(--font-size-3); }
 .home-deal-record .shared-record-panel-body { display: grid; gap: var(--space-3); }
 .home-deal-record .shared-record-panel-body a { align-content: center; min-height: var(--touch); }
+.home-deal-record :is(.home-email-thread p, blockquote) { white-space: pre-wrap; }
 
 @container home (min-width: 936px) {
   .home-sections.home-executive {
@@ -285,5 +286,5 @@ details.home-today-row > :not(summary) { margin: 0 0 var(--space-1); padding-inl
 }
 @media (max-width: 760px) {
   .inbox-shell .home-utility-controls > :is(button, a),
-  .inbox-shell .home-queue-filters button { min-width: 44px; min-height: 44px; }
+  .inbox-shell .home-queue-filters button { min-width: 44px; min-height: 44px; font-size: 1rem; }
 }

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { pageScroller, TOUCH_LAYOUT } from "../../../js/touch-layout.js";
 import { mountRecordPanel } from "../record-panel";
 import { dealsAtAGlance, reviewCounts, reviewWeek } from "./deal-tiles";
@@ -143,12 +144,22 @@ export function PipelinePulse({
 
 const noAttention: readonly Attention[] = [];
 
-export function DealsAttention({ data, partner }: { data: Deals | undefined; partner: string | null }) {
+export function DealsAttention({
+  data,
+  partner,
+  controller,
+  readItem,
+}: {
+  data: Deals | undefined;
+  partner: string | null;
+  controller: RefObject<ReturnType<typeof mountRecordPanel> | null>;
+  readItem(id: string, signal: AbortSignal): Promise<{ title: string; content: ReactNode } | null>;
+}) {
   const section = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const panel = useRef<HTMLDialogElement>(null);
   const reopen = useRef<HTMLButtonElement>(null);
-  const controller = useRef<ReturnType<typeof mountRecordPanel> | null>(null);
+  const [evidence, setEvidence] = useState<{ target: HTMLElement; content: ReactNode } | null>(null);
   const rows = useRef<readonly Attention[]>(noAttention);
   const loaded = Boolean(data);
   useLayoutEffect(() => {
@@ -159,31 +170,63 @@ export function DealsAttention({ data, partner }: { data: Deals | undefined; par
     const dialog = panel.current;
     const reopenButton = reopen.current;
     const fallback = heading.current;
-    if (!host || !dialog || !reopenButton || !fallback || !loaded) return;
+    if (!host || !dialog || !reopenButton || !fallback) return;
+    if (!loaded && new URLSearchParams(location.search).get("beside")?.startsWith("deal:")) return;
+    const preview = () => document.querySelector<HTMLElement>(".home-executive .home-inline-review");
+    const queue = () => preview()?.closest<HTMLElement>(".home-slice");
     const recordPanel = mountRecordPanel({
       host,
       panel: dialog,
       reopenButton,
       phone: matchMedia(TOUCH_LAYOUT),
       partner,
-      hostFor: (url) => ({ key: url.pathname + url.search, besideKinds: ["deal"] }),
+      hostFor: (url) => ({ key: url.pathname + url.search, besideKinds: ["deal", "home_item"] }),
       renderHost() {},
       capturePosition: () => ({
         folds: [],
         loadedExtent: rows.current.length,
-        scroll: { attention: host.scrollTop, page: pageScroller().scrollTop },
+        scroll: {
+          attention: host.scrollTop,
+          page: pageScroller().scrollTop,
+          queue: queue()?.scrollTop ?? 0,
+          preview: preview()?.scrollTop ?? 0,
+        },
       }),
       restorePosition(position) {
         host.scrollTop = position.scroll.attention ?? 0;
         pageScroller().scrollTop = position.scroll.page ?? 0;
+        const tile = queue();
+        const inline = preview();
+        if (tile) tile.scrollTop = position.scroll.queue ?? 0;
+        if (inline) inline.scrollTop = position.scroll.preview ?? 0;
       },
       focusTargets(returnKey) {
         const control = returnKey && document.getElementById(returnKey);
         return { control: control || null, row: null, heading: fallback };
       },
       editor: () => ({ kind: "clean" }),
-      escapeOwned: () => Boolean(document.querySelector(".home-inline-review")),
-      async read({ parent, source }) {
+      escapeOwned: (selection) => selection?.parent.kind !== "home_item" && Boolean(preview()),
+      async read({ parent, source }, { signal }) {
+        if (parent.kind === "home_item" && !source) {
+          const item = await readItem(parent.id, signal);
+          if (!item) return { kind: "unavailable" };
+          return {
+            kind: "ready",
+            title: item.title,
+            render(body) {
+              const target = document.createElement("div");
+              body.append(target);
+              setEvidence({ target, content: item.content });
+              signal.addEventListener(
+                "abort",
+                () => setEvidence((current) => (current?.target === target ? null : current)),
+                {
+                  once: true,
+                },
+              );
+            },
+          };
+        }
         const deal = !source && rows.current.find((row) => row.id === parent.id);
         if (!deal) return { kind: "unavailable" };
         return {
@@ -215,7 +258,7 @@ export function DealsAttention({ data, partner }: { data: Deals | undefined; par
       controller.current = null;
       recordPanel.dispose();
     };
-  }, [loaded, partner]);
+  }, [controller, loaded, partner, readItem]);
   return (
     <>
       <section className="home-slice home-attention" ref={section} aria-label="Deals Needing Attention">
@@ -248,6 +291,7 @@ export function DealsAttention({ data, partner }: { data: Deals | undefined; par
         </ul>
       </section>
       <dialog id="homeDealRecord" ref={panel} className="shared-record-panel home-deal-record" />
+      {evidence && createPortal(evidence.content, evidence.target)}
     </>
   );
 }

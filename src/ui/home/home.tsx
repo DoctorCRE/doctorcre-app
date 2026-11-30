@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { showToast } from "../../../js/toast.js";
 import type { DocLinkRequest } from "../doc-link";
+import type { mountRecordPanel } from "../record-panel";
 import { SendOutcomeBadge } from "../send-outcome-badge";
 import { HomeWatchDetail } from "../watches/home-detail.tsx";
 import { HomeActions, inQueue, type QueueFilter, QueueFilters } from "./actions";
@@ -64,7 +65,7 @@ import {
 } from "./inbox";
 import { LeadPulse } from "./leads-line.tsx";
 import { MeetingReview, readMeetings, useMeetingOutcomes } from "./meetings";
-import { ReviewCard, reviewDispositionLabel } from "./review-card";
+import { ReviewCard, ReviewEvidence, reviewDispositionLabel } from "./review-card";
 import { recordPages, recordRoutes } from "./routes";
 import {
   CardTile,
@@ -254,10 +255,12 @@ function PartnerAskCard({
   itemId,
   save,
   updated,
+  openRecord,
 }: {
   itemId: string;
   save: (busy: boolean) => void;
   updated: (remove: boolean) => void;
+  openRecord?: ((opener: HTMLButtonElement) => void) | undefined;
 }) {
   const exact = useQuery({
     queryKey: ["partner-ask", itemId],
@@ -334,6 +337,17 @@ function PartnerAskCard({
   return (
     <div className="home-partner-ask">
       <p>{note ? `Note from ${author}` : `Step assigned by ${author}`}</p>
+      {openRecord && (
+        <button
+          id={`home-evidence-${itemId}`}
+          type="button"
+          aria-haspopup="dialog"
+          disabled={saving}
+          onClick={(event) => openRecord(event.currentTarget)}
+        >
+          Open record
+        </button>
+      )}
       <p>
         <a className="inbox-source" href={record}>
           {item.context_label ?? "Open record"}
@@ -433,6 +447,31 @@ function Inbox({
   const redesigned = home && engineHome;
   const partner = actor === "joe" ? "Dell" : actor === "dell" ? "Joe" : "partner";
   const [filter, setFilter] = useState<QueueFilter>("all");
+  const recordPanel = useRef<ReturnType<typeof mountRecordPanel>>(null);
+  const readHomeEvidence = useCallback(
+    async (itemId: string, signal: AbortSignal) => {
+      if (itemId.startsWith("partner_ask:")) {
+        const { item, ask, author } = await readPartnerAskCard(itemId, signal);
+        const note = ask.source.kind === "note";
+        return {
+          title: item.context_label ?? item.title,
+          content: (
+            <>
+              <p>{note ? `Note from ${author}` : `Step assigned by ${author}`}</p>
+              <blockquote>{sourceExcerptText(item.title)}</blockquote>
+              <a href={askResultUrl(ask.target, ask.source)}>{note ? "Open source note" : "Open assigned step"}</a>
+              <a href={askRecordUrl(ask.target)}>Open record</a>
+            </>
+          ),
+        };
+      }
+      const result = await client.linkedReview.read(itemId, signal);
+      if (result.state !== "active") return null;
+      const review = await client.linkedReview.client.load(result.item, signal);
+      return { title: result.item.title, content: <ReviewEvidence review={review} /> };
+    },
+    [client],
+  );
   const { item_id: inboxItemId } = useParams();
   const item_id = home ? new URLSearchParams(route.search).get("card") || undefined : inboxItemId;
   const cache = useQueryClient();
@@ -495,7 +534,7 @@ function Inbox({
     }
     const snapshot = dashboardCards(cache.getQueryData<Snapshot>(queryKey)?.items ?? [], day(new Date()));
     const group = tileOf(saved);
-    const live = snapshot[group].filter((item) => !redesigned || group === "reminders" || inQueue(item, filter));
+    const live = snapshot[group].filter((item) => !redesigned || group !== "inbox" || inQueue(item, filter));
     const kept = live.find((item) => cardKey(item) === cardKey(saved));
     const at = queue.findIndex((item) => cardKey(item) === cardKey(saved));
     const following = [...queue.slice(at + 1), ...queue.slice(0, Math.max(at, 0)).reverse()];
@@ -961,9 +1000,9 @@ function Inbox({
   const homeLoaded = query.data != null;
   useHomeTabBadge(home, homeLoaded ? tiles.reminders.length + tiles.inbox.length : null);
   // The open item's tile as drawn, which Next and moving on after a save walk.
-  const triage = [...drawn.inbox, ...drawn.waiting].filter((item) => inQueue(item, filter));
+  const triage = drawn.inbox.filter((item) => inQueue(item, filter));
   const queue = pinnedTile
-    ? drawn[pinnedTile].filter((item) => !redesigned || pinnedTile === "reminders" || inQueue(item, filter))
+    ? drawn[pinnedTile].filter((item) => !redesigned || pinnedTile !== "inbox" || inQueue(item, filter))
     : [];
   function position(open: InboxItem) {
     const at = queue.findIndex((item) => cardKey(item) === cardKey(open));
@@ -1187,6 +1226,8 @@ function Inbox({
       </button>
     );
     const tile = home ? tileOf(item) : null;
+    const openEvidence = (opener: HTMLButtonElement) =>
+      void recordPanel.current?.openBeside({ parent: { kind: "home_item", id: item.item_id } }, opener.id);
     // The pane's Mark done is the same save as the row's circle; a loaded review offers its own.
     const paneDone = tile === "reminders" && completable && !tourDone && !reviewClient && (
       <button type="button" className="inbox-primary" disabled={busy} onClick={() => finish(item, "complete")}>
@@ -1473,6 +1514,11 @@ function Inbox({
             item={reviewing}
             docLinkRequest={docLinkRequest}
             readOnly={waitingCard || finishedElsewhere}
+            {...(redesigned &&
+              tile === "inbox" &&
+              (item.item_id.startsWith("reply_draft:") || item.item_id.startsWith("suggestion:")) && {
+                openItem: openEvidence,
+              })}
             client={reviewClient}
             drafts={drafts}
             blockSwitching={blockSwitching}
@@ -1498,6 +1544,7 @@ function Inbox({
             {item.partnerAsk ? (
               <PartnerAskCard
                 itemId={item.item_id}
+                openRecord={redesigned ? openEvidence : undefined}
                 save={(busy) => {
                   blockSwitching(busy);
                   if (busy) void beginSave("review");
@@ -1789,7 +1836,8 @@ function Inbox({
               title="Action Queue"
               rows={triage}
               count={triage.length}
-              pinned={pinnedTile !== "reminders" ? reviewing : null}
+              waiting={drawn.waiting}
+              pinned={pinnedTile === "inbox" ? reviewing : null}
               current={reviewing?.item_id || item_id}
               empty={
                 query.isPending
@@ -1836,7 +1884,12 @@ function Inbox({
                 }
                 row={row}
               />
-              <DealsAttention data={deals.data} partner={actor ?? null} />
+              <DealsAttention
+                data={deals.data}
+                partner={actor ?? null}
+                controller={recordPanel}
+                readItem={readHomeEvidence}
+              />
             </div>
           </div>
         </HomeGrid>

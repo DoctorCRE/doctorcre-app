@@ -1,5 +1,6 @@
 import { Component, type ReactNode, useState, useSyncExternalStore } from "react";
 import { pageScroller } from "../../../js/touch-layout.js";
+import { draftDelivery, draftReference } from "./engine-review";
 import type { HomeTileName, InboxItem } from "./inbox";
 
 const dayFormat = new Intl.DateTimeFormat("en-CA", {
@@ -42,6 +43,10 @@ export function repeatsTitle(title: string, why: string | undefined) {
 }
 
 export function tileOf(item: InboxItem): HomeTileName {
+  if (item.dashboard_tile === "reminders" && item.section === "inbox" && item.item_id.startsWith("reply_draft:")) {
+    const delivery = draftDelivery(item);
+    if (delivery ? delivery.outcome === "failed" : draftReference(item)?.status === "failed") return "inbox";
+  }
   if (item.dashboard_tile) return item.dashboard_tile;
   if (waitingSections.includes(item.section)) return "waiting";
   return item.action_id && item.presentation?.primaryAction !== "Review completion" ? "reminders" : "inbox";
@@ -174,6 +179,7 @@ export function CardTile<Item extends InboxItem>({
   current,
   row,
   after = [],
+  waiting = [],
   grouped = false,
   action,
   empty,
@@ -186,6 +192,7 @@ export function CardTile<Item extends InboxItem>({
   current: string | undefined;
   row: (item: Item) => ReactNode;
   after?: ReactNode[];
+  waiting?: readonly Item[];
   grouped?: boolean;
   action?: ReactNode;
   empty?: string;
@@ -193,14 +200,13 @@ export function CardTile<Item extends InboxItem>({
   const [expanded, setExpanded] = useState(false);
   const [unfolded, setUnfolded] = useState(false);
   const isStacked = useStacked();
-  const preview = isStacked ? phonePreviewCount : Number.POSITIVE_INFINITY;
+  const preview = isStacked ? (title === "Action Queue" ? 3 : phonePreviewCount) : Number.POSITIVE_INFINITY;
   const count = live + after.length;
   if (!rows.length && !after.length && !empty) return null;
   const kept = (item: InboxItem) => item.item_id === current || (pinned && cardKey(item) === cardKey(pinned));
   const shown = expanded ? rows : rows.filter((item, index) => index < preview || kept(item));
   const inGroup = (group: ReminderGroup) => shown.filter((item) => grouped && reminderGroup(item) === group);
   const folded = inGroup("folded");
-  const waiting = title === "Action Queue" ? shown.filter((item) => tileOf(item) === "waiting") : [];
   const lateLabel = title === "Your Moves" ? "Overdue" : "Late";
   const late = rows.filter((item) => grouped && reminderGroup(item) === "Late").length;
   return (
@@ -228,7 +234,7 @@ export function CardTile<Item extends InboxItem>({
               )
             );
           })
-        : shown.filter((item) => !waiting.includes(item)).map(row)}
+        : shown.map(row)}
       {folded.length > 0 &&
         (unfolded || folded.some(kept) ? (
           <section aria-label="More than two weeks late">

@@ -286,7 +286,7 @@ async function openHome(
             {
               type: "text",
               text: JSON.stringify(
-                right.reviewReads?.get(call.params.arguments?.id) ?? {
+                right.reviewReads?.get(call.params.arguments?.item_id ?? call.params.arguments?.id) ?? {
                   board_from_engine: true,
                   deals: right.deals ?? deals,
                 },
@@ -340,8 +340,9 @@ for (const [width, height] of [
         },
       };
       const proposal = busySuggestions[0] ?? assert.fail("A synthetic suggestion is required");
+      const suggestionReason = "The practice asked for a copy before the sample tour.";
       const suggestion = {
-        ...reply(11, "Review the sample floor-plan suggestion"),
+        ...reply(710, "Review the sample floor-plan suggestion"),
         suggestions: [{ id: proposal.proposal_id }],
       };
       const home = { ...dashboard, inbox: group([busyReply, ask, suggestion]) };
@@ -349,7 +350,12 @@ for (const [width, height] of [
         theme,
         timezone: "UTC",
         now: "2026-11-26T05:30:00Z",
-        reviewReads: busyReviewReads,
+        reviewReads: new Map([
+          ...busyReviewReads,
+          [busyReply.item_id, busyReply],
+          [suggestion.item_id, suggestion],
+          [proposal.proposal_id, { ...proposal, reason: suggestionReason }],
+        ]),
       });
       page.setDefaultTimeout(5000);
       await page.route(`**/api/engine/home/cards/${encodeURIComponent(ask.item_id)}`, (route) =>
@@ -383,6 +389,17 @@ for (const [width, height] of [
         const positions = await Promise.all([cover, doc, add].map((control) => control.boundingBox()));
         assert.equal(new Set(positions.map((bounds) => bounds?.y)).size, 1);
       }
+      if (width === 390)
+        await t.test("Home controls have readable touch labels", async () => {
+          const filters = page.getByRole("group", { name: "Filter Action Queue" }).getByRole("button");
+          const controls = [cover, add, ...(await filters.all())];
+          for (const control of controls) {
+            assert.equal(await control.evaluate((node) => getComputedStyle(node).fontSize), "16px");
+            const bounds = await control.boundingBox();
+            assert.ok(bounds && bounds.width >= 44 && bounds.height >= 44);
+          }
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        });
       await add.click();
       const quickAdd = page.getByRole("dialog", { name: "Quick add" });
       await quickAdd.waitFor();
@@ -409,11 +426,69 @@ for (const [width, height] of [
         const chip = queue.getByRole("button", { name: filter, exact: true });
         await chip.click();
         assert.equal(await chip.getAttribute("aria-pressed"), "true");
-        assert.deepEqual(await queue.locator("[data-inbox-row] h3").allTextContents(), [title]);
-        await queue.getByRole("link", { name: title, exact: true }).click();
+        assert.deepEqual(
+          await queue
+            .locator("[data-inbox-row]:not(.home-queue-waiting [data-inbox-row]) > .inbox-copy > h3")
+            .allTextContents(),
+          [title],
+        );
+        await queue.getByRole("link", { name: title, exact: true }).press("Enter");
         const preview = queue.getByRole("region", { name: `Details for ${title}` });
         for (const control of controls)
           await preview.getByRole("button", { name: control, exact: true }).first().waitFor();
+        await t.test(`${filter} opens exact evidence beside the inline decisions`, async () => {
+          const open = preview.getByRole("button", { name: filter === "From Dell" ? "Open record" : "Open item" });
+          assert.equal(await open.count(), 1);
+          const editor =
+            filter === "Replies"
+              ? preview.getByRole("textbox", { name: "Message", exact: true })
+              : filter === "Doc"
+                ? preview.getByRole("textbox", { name: "Next step", exact: true })
+                : null;
+          if (filter === "Replies") await preview.getByRole("button", { name: "Edit", exact: true }).click();
+          await editor?.fill("Unsaved sample words");
+          await open.scrollIntoViewIfNeeded();
+          const scrollPosition = () =>
+            open.evaluate((node) => [
+              scrollY,
+              document.getElementById("appMainSlot")?.scrollTop,
+              node.closest(".home-inline-review")?.scrollTop,
+              node.closest(".home-slice")?.scrollTop,
+            ]);
+          const scrollBefore = await scrollPosition();
+          await open.click();
+          const panel = page.getByRole("dialog", {
+            name: filter === "From Dell" ? ask.context_label : title,
+            exact: true,
+          });
+          try {
+            await panel.waitFor();
+            const selected = new URL(page.url()).searchParams.get("beside");
+            const itemId =
+              filter === "Replies" ? busyReply.item_id : filter === "From Dell" ? ask.item_id : suggestion.item_id;
+            assert.equal(selected, `home_item:${itemId}`);
+            assert.equal(await panel.evaluate((node) => node.matches(":modal")), width === 390);
+            if (filter === "From Dell") {
+              await panel.getByText(ask.title, { exact: true }).waitFor();
+              assert.equal(await panel.getByRole("link", { name: "Open source note" }).getAttribute("href"), openUrl);
+            } else if (filter === "Replies") {
+              const answered = panel
+                .getByRole("article")
+                .filter({ has: page.getByRole("button", { name: "Show earlier text" }) });
+              await answered.getByText(answeredMessage.body, { exact: true }).waitFor();
+            } else {
+              await panel.getByText(suggestionReason, { exact: true }).waitFor();
+            }
+          } finally {
+            const close = page.getByRole("dialog").getByRole("button", { name: "Close record" });
+            if (await close.isVisible()) await close.click();
+          }
+          await panel.waitFor({ state: "hidden" });
+          await open.and(page.locator(":focus")).waitFor();
+          assert.deepEqual(await scrollPosition(), scrollBefore);
+          if (editor) assert.equal(await editor.inputValue(), "Unsaved sample words");
+          assert.equal(await preview.getByRole("button", { name: controls[0], exact: true }).first().isVisible(), true);
+        });
         await preview.getByRole("button", { name: /^(Close|Back)/ }).click();
       }
       await queue.getByRole("button", { name: "All", exact: true }).click();
@@ -1858,7 +1933,7 @@ for (const [width, height] of [
         const reminders = page.getByRole("region", { name: "Your Moves", exact: true });
         assert.equal(await reminders.getByRole("heading", { level: 2 }).textContent(), "Your Moves 20 · 17 late");
         const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
-        const expand = inbox.getByRole("button", { name: "See all 31" });
+        const expand = inbox.getByRole("button", { name: "See all 30" });
         if (width === 390) await (touch ? expand.tap() : expand.press("Enter"));
         assert.equal(await inbox.getByRole("article").count(), 31);
         const assertHomeFits = async () => {
@@ -1959,9 +2034,9 @@ test("On a phone the Inbox previews its first rows with See all, like Reminders"
   const inboxRows = [1, 2, 3, 4, 5, 6].map((n) => reply(30 + n, `Send your reply to sample practice ${n}`));
   const page = await openHome(t, 390, 844, [], comingUpDates, { ...dashboard, inbox: group(inboxRows) });
   const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
-  await inbox.getByRole("button", { name: "See all 7" }).waitFor();
+  await inbox.getByRole("button", { name: "See all 6" }).waitFor();
   assert.equal(await inbox.getByRole("article").count(), 4);
-  await inbox.getByRole("button", { name: "See all 7" }).click();
+  await inbox.getByRole("button", { name: "See all 6" }).click();
   assert.equal(await inbox.getByRole("article").count(), 7);
 });
 
@@ -1983,7 +2058,7 @@ for (const [width, height] of [
       });
     const seeAll = page
       .getByRole("region", { name: "Action Queue", exact: true })
-      .getByRole("button", { name: "See all 7" });
+      .getByRole("button", { name: "See all 6" });
     assert.deepEqual(await layout(), { lefts: 4, overflowing: [] }, "overview and workspace before the walkthrough");
     await page.locator("#selfAvatar").click();
     await page.getByRole("button", { name: "How DoctorCRE works", exact: true }).click();
