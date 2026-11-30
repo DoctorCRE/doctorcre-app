@@ -178,8 +178,11 @@ function cardHtml(card) {
     .join("")}</ul>` : "";
   const unread = card.reading?.kind === "unread";
   const routed = card.link.path && card.link.href;
+  const beside = scopedUpdates && (card.kind !== "home_update" || (routed && recordPanel?.canOpen(card.kind, card.id, routed)))
+    ? card.kind : null;
+  const linkTarget = beside === "home_update" ? 'data-open-beside aria-haspopup="dialog"' : 'target="_blank" rel="noopener"';
   const link = routed
-    ? `<span class="note-link" data-link="routed"><a href="${escapeHtml(card.link.href)}" target="_blank" rel="noopener"${unread && card.kind !== "partner_ask" ? ` data-open-unread="${escapeHtml(card.id)}"` : ""}>${escapeHtml(card.link.label)}</a></span>`
+    ? `<span class="note-link" data-link="routed"><a href="${escapeHtml(card.link.href)}" ${linkTarget}${unread && card.kind !== "partner_ask" ? ` data-open-unread="${escapeHtml(card.id)}"` : ""}>${escapeHtml(card.link.label)}</a></span>`
     : "";
   const unrouted = card.link.path && !routed ? `<p class="note-link" data-link="unrouted">${escapeHtml(card.link.sentence)}</p>` : "";
   const quiet = card.quietSuppressed
@@ -194,7 +197,7 @@ function cardHtml(card) {
     : card.read ? "" : `<button class="btn" type="button" data-ack="${escapeHtml(card.id)}">Acknowledge</button>`;
   return rowHtml({
     key: card.id,
-    source: scopedUpdates && card.kind !== "home_update" ? card.kind : null,
+    source: beside,
     attrs: `${card.reading ? "" : `data-priority="${card.severity === "failure" ? "overdue" : "deadline"}" `}data-notification="${escapeHtml(card.id)}"${unreadRow ? " data-unread" : ""}`,
     chip: card.severityLabel ? `<span class="severity-chip" data-severity="${escapeHtml(card.severity || "")}">${escapeHtml(card.severityLabel)}</span>` : "",
     title: card.reason,
@@ -240,11 +243,19 @@ function onRowClick(event) {
   const target = event.target instanceof Element ? event.target : null;
   const row = target?.closest(".update-row[data-row]");
   // A row inside an open run sits in the run's panel, so only the row's own panel is off limits.
-  if (!row || row.contains(target.closest(".row-more")) || (target.closest("a, button") && !target.closest(".row-toggle"))) return false;
+  if (!row || row.contains(target.closest(".row-more"))) return false;
+  const control = target.closest("a, button");
+  const besideLink = control?.matches("a[data-open-beside]");
+  if (control && !besideLink && !control.matches(".row-toggle")) return false;
+  if (besideLink && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return false;
   if (recordPanel && row.dataset.sourceKind) {
     const link = row.querySelector(".note-link a, .row-lead")?.getAttribute("href");
-    if (link && recordPanel.open(row.dataset.sourceKind, row.dataset.row, link)) return true;
+    if (link && recordPanel.open(row.dataset.sourceKind, row.dataset.row, link)) {
+      if (besideLink) event.preventDefault();
+      return !besideLink;
+    }
   }
+  if (besideLink) return false;
   toggleRow(row);
   return true;
 }

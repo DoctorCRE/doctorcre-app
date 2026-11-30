@@ -29,7 +29,7 @@ const recordRoutes = new Map<string, [PanelSelection["parent"]["kind"], string]>
   ["/clients", ["client", "record"]],
   ["/vendors", ["vendor", "record"]],
 ]);
-const sourceScope = { tour_feedback: "tour_feedback", partner_change: "partner" } as const;
+const sourceScope = { home_update: null, tour_feedback: "tour_feedback", partner_change: "partner" } as const;
 const listedSource = (kind: string): kind is keyof typeof sourceScope => Object.hasOwn(sourceScope, kind);
 
 function selectionFor(kind: string, id: string, href: string): PanelSelection | null {
@@ -78,7 +78,7 @@ async function findSource(request: RequestJson, kind: keyof typeof sourceScope, 
   const path = scope === "partner" ? "/api/engine/updates/changes" : "/api/engine/updates";
   const field = scope === "partner" ? "changes" : "updates";
   const idField = scope === "partner" ? "id" : "source_id";
-  const query = new URLSearchParams(scope === "partner" ? { scope } : { tab: scope });
+  const query = new URLSearchParams(scope === "partner" ? { scope } : scope ? { tab: scope } : undefined);
   const takePage = createPageBudget();
   // eslint-disable-next-line no-restricted-syntax -- The shared read budget stops after at most 100 pages.
   for (;;) {
@@ -327,6 +327,8 @@ export function mountUpdatesPanel({ partner, request, renderHost, refresh, resto
       )
         return unavailable;
       const href = row.open_url;
+      if (kind === "home_update" && (row.kind === "partner_ask" || row.kind_label === "Tour feedback"))
+        return unavailable;
       if (parent.kind !== "deal") {
         if (kind !== "partner_change" || typeof row.record !== "string") return unavailable;
         return {
@@ -346,8 +348,17 @@ export function mountUpdatesPanel({ partner, request, renderHost, refresh, resto
         title: record.data.name,
         render(body) {
           addText(body, [record.data.phase, record.data.owner].filter(Boolean).join(" · "));
-          addText(body, kind === "partner_change" ? row.what : (row.why ?? row.title));
-          link(body, href, kind === "tour_feedback" ? "Review feedback" : "Open record");
+          if (kind === "home_update") {
+            addText(body, row.why || row.context_label || row.title);
+            link(
+              body,
+              href,
+              typeof row.primary_action === "string" && row.primary_action ? row.primary_action : "Open deal",
+            );
+          } else {
+            addText(body, kind === "partner_change" ? row.what : (row.why ?? row.title));
+            link(body, href, kind === "tour_feedback" ? "Review feedback" : "Open record");
+          }
         },
       };
     } catch (error) {

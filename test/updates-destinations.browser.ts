@@ -365,13 +365,14 @@ test("Updates header shows both buttons whole on a phone with unread updates", a
   }
 });
 
-test("an update row opens on click and with the keyboard, and marks read from the row", async (t) => {
+test("an update without an exact record opens inline and can still be marked read", async (t) => {
+  const fallback = { ...unread, open_url: "/deals?deal=" };
   const { page, sent } = await open(
     t,
     1280,
     "dark",
     {
-      "GET /api/engine/updates": () => ({ json: { unread_count: 1, updates: [unread] } }),
+      "GET /api/engine/updates": () => ({ json: { unread_count: 1, updates: [fallback] } }),
       "GET /api/engine/updates/changes": () => ({ json: { changes: [change("Joe", "moved it")], next_before: null } }),
       "POST /api/engine/updates/read": () => ({
         json: { ok: true, updates: [{ id: unread.source_id, read_at: "2026-11-21T12:00:00Z" }], unread_count: 0 },
@@ -391,6 +392,11 @@ test("an update row opens on click and with the keyboard, and marks read from th
   assert.equal(await toggle.getAttribute("aria-expanded"), "false", "Enter closes it again");
   await toggle.press("Space");
   assert.equal(await toggle.getAttribute("aria-expanded"), "true", "Space opens it");
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(await row.getByText(fallback.why, { exact: true }).isVisible(), true);
+  const link = row.getByRole("link", { name: fallback.primary_action });
+  assert.equal(await link.getAttribute("href"), fallback.open_url);
+  assert.equal(await link.getAttribute("target"), "_blank");
   const change_ = page.locator("#activityList > .update-row").first();
   await change_.getByRole("button", { name: "moved it" }).click();
   assert.equal(await change_.locator(".row-more").isVisible(), true, "Who did what rows open the same way");
@@ -720,12 +726,16 @@ test("opening an unread update uses the saved read time and returned badge count
     "POST /api/engine/updates/read": () => ({
       json: { ok: true, updates: [{ id: unread.source_id, read_at: "2026-11-21T12:00:00Z" }], unread_count: 2 },
     }),
+    [`GET /api/engine/deals/${deal}`]: () => ({ json: { deal_id: deal, name: "Example Dental" } }),
   });
   await page.goto(updatesPath);
   await page.getByRole("button", { name: "Mark all read" }).waitFor({ timeout: 2500 });
-  const opened = page.waitForEvent("popup");
   await page.getByRole("link", { name: "Open checklist item" }).click();
-  assert.equal(new URL((await opened).url()).searchParams.get("deal"), deal);
+  const panel = page.getByRole("dialog");
+  await panel.getByRole("heading", { name: "Example Dental" }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("beside"), `deal:${deal}`);
+  assert.equal(page.context().pages().length, 1);
+  await panel.getByRole("button", { name: "Close record" }).click();
   await page.getByText("Read at 6:00 AM", { exact: true }).waitFor();
   assert.equal(await page.locator("#navUnreadBadge").getAttribute("aria-label"), "2 unread notifications");
   const [save] = sent.filter(({ key }) => key === "POST /api/engine/updates/read");
@@ -789,10 +799,15 @@ test("checking a read outcome keeps the badge from counting an already read upda
     },
   });
   await page.goto(updatesPath);
-  await page.getByRole("link", { name: unread.primary_action }).click();
+  const markRead = (title: string) =>
+    page
+      .getByRole("listitem")
+      .filter({ has: page.getByRole("heading", { name: title, exact: true }) })
+      .getByRole("button", { name: "Mark read", exact: true });
+  await markRead(unread.title).click();
   const check = page.getByRole("button", { name: "Check outcome" });
   await check.waitFor();
-  await page.getByRole("link", { name: second.primary_action }).press("Enter");
+  await markRead(second.title).press("Enter");
   await page.getByText("Read at 7:00 AM", { exact: true }).waitFor();
   const badge = page.locator("#navUnreadBadge");
   assert.equal(await badge.getAttribute("aria-label"), null);
@@ -1196,6 +1211,63 @@ for (const [width, height] of [
   [390, 844],
 ] as const) {
   for (const theme of ["light", "dark"]) {
+    test(`Home checklist update opens beside Updates and returns at ${width}x${height} in ${theme}`, async (t) => {
+      const checklist = { ...unread, read_at: seen.read_at, unseen: false };
+      const updates = [
+        ...Array.from({ length: 30 }, (_, n) => ({
+          ...checklist,
+          source_id: `90000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+          title: `Earlier row ${n}`,
+        })),
+        checklist,
+      ];
+      const { page } = await open(
+        t,
+        width,
+        theme,
+        {
+          "GET /api/engine/updates": () => ({ json: { unread_count: 0, updates } }),
+          [`GET /api/engine/deals/${deal}`]: () => ({
+            json: { deal_id: deal, name: "Example Dental", phase: "LOI", owner: "Dell" },
+          }),
+        },
+        true,
+        height,
+      );
+      await page.goto(updatesPath);
+      const row = page.getByRole("button", { name: checklist.title, exact: true });
+      await row.scrollIntoViewIfNeeded();
+      const position = () =>
+        page.evaluate(() => [
+          window.scrollY,
+          document.querySelector("#appMainSlot")?.scrollTop ?? 0,
+          document.querySelector("#feedList")?.scrollTop ?? 0,
+        ]);
+      const before = await position();
+      assert.ok(
+        before.some((offset) => offset > 0),
+        "the row is below the initial view",
+      );
+      await row.press("Enter");
+      const panel = page.getByRole("dialog");
+      await panel.getByRole("heading", { name: "Example Dental" }).waitFor({ timeout: 3500 });
+      assert.equal(new URL(page.url()).pathname, "/updates");
+      assert.equal(new URL(page.url()).searchParams.get("beside"), `deal:${deal}`);
+      assert.equal(new URL(page.url()).searchParams.get("beside-source"), `home_update:${checklist.source_id}`);
+      assert.equal(await panel.getByText(checklist.why, { exact: true }).isVisible(), true);
+      assert.equal(
+        await panel.getByRole("link", { name: checklist.primary_action }).getAttribute("href"),
+        checklist.open_url,
+      );
+      assert.equal(await panel.evaluate((el) => el.matches(":modal")), width === 390);
+      assert.equal(page.context().pages().length, 1);
+
+      await panel.getByRole("button", { name: "Close record" }).click();
+      await panel.waitFor({ state: "hidden" });
+      assert.equal(await row.evaluate((el) => document.activeElement === el), true);
+      assert.deepEqual(await position(), before);
+    });
+
     test(`Updates scopes and exact panel return at ${width}x${height} in ${theme}`, async (t) => {
       const feedback = Array.from({ length: 141 }, (_, n) => ({
         ...seen,
