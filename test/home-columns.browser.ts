@@ -415,7 +415,7 @@ for (const [width, height] of [
       await strip.getByRole("region", { name: "Critical Dates (14d)" }).getByText("Today", { exact: true }).waitFor();
       const pulse = strip.getByRole("region", { name: "Pipeline Pulse" });
       await pulse.getByRole("link", { name: /^3\s*Active deals$/ }).waitFor();
-      assert.match((await pulse.textContent()) ?? "", /2\s*New leads/);
+      await pulse.getByRole("link", { name: /^2\s*New leads\b/ }).waitFor();
       await pulse.getByTitle("Sent today unavailable").waitFor();
 
       const queue = page.getByRole("region", { name: "Action Queue" });
