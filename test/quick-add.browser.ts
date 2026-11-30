@@ -4,6 +4,13 @@ import { build } from "esbuild";
 import { chromium, componentDocument } from "./browser-harness.mjs";
 import { ownedServer } from "./fixture-probe.ts";
 
+// Register all cases before waiting for the fixture server.
+let server: Awaited<ReturnType<typeof ownedServer>>;
+test.before(async () => {
+  server = await ownedServer();
+});
+test.after(() => server?.stop());
+
 const fixture = `
   import { mountQuickAdd } from "./src/ui/quick-add.ts";
   const page = document.querySelector("main");
@@ -152,9 +159,6 @@ for (const width of [390, 1440]) {
     assert.equal(await plus.evaluate((node) => node === document.activeElement), true);
   });
 }
-
-const server = await ownedServer();
-test.after(() => server.stop());
 
 for (const [width, height] of [
   [1440, 900],
