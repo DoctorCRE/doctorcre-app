@@ -536,6 +536,7 @@ async function saveStep(command, checkingOutcome = false) {
   view.stepNotice = notice;
   view.stepSaving = false;
   if (editor.open) editor.close();
+  if (view.state.view === "list") return;
   if (calendarPhase(view.result) === "unauthorized") {
     view.stepNotice = null;
     closeDay();

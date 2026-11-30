@@ -33,6 +33,18 @@ const step = (value: number, additions = {}) => ({
   open_url: `/deals?deal=${deal}&focus=next-step&step=${id(value)}`,
   ...additions,
 });
+const initialDueOn = "2026-10-22";
+const movable = step(109, {
+  title: "Call the example lead",
+  owner: "dell",
+  due_on: initialDueOn,
+  record_kind: "lead",
+  record_id: lead,
+  record_label: "Example lead",
+  beside: `lead:${lead}`,
+  open_url: `/leads?lead=${lead}`,
+});
+const movePath = `/api/engine/next-steps/${movable.id}/changes`;
 const records = [
   ...Array.from({ length: 104 }, (_, index) => step(index + 1)),
   step(1, {
@@ -46,16 +58,7 @@ const records = [
   step(106, { due_on: "2026-10-27", hold_until: "infinity" }),
   step(107, { due_on: "2026-11-09", owner: "dell" }),
   step(108, { due_on: null, owner: null }),
-  step(109, {
-    title: "Call the example lead",
-    owner: "dell",
-    due_on: "2026-10-22",
-    record_kind: "lead",
-    record_id: lead,
-    record_label: "Example lead",
-    beside: `lead:${lead}`,
-    open_url: `/leads?lead=${lead}`,
-  }),
+  movable,
   step(110, {
     title: "Call the example contact",
     owner: "dell",
@@ -80,7 +83,7 @@ async function open(page: Page, server: { origin: string }, theme: string) {
   await page.request.post(`${server.origin}/api/test/seed`, { data: { namespace: "calendar-list", reset: true } });
   const queries: URLSearchParams[] = [];
   const writes: Record<string, unknown>[] = [];
-  let day = today;
+  let day = initialDueOn;
   let version = 0;
   let asOf = today;
   await page.route(`${app}/**/*`, async (route) => {
@@ -101,7 +104,8 @@ async function open(page: Page, server: { origin: string }, theme: string) {
       const rows = records
         .filter((row) => owner === "both" || owner === row.owner)
         .map((row) => {
-          const time = timeRank(row.due_on, asOf);
+          const dueOn = row === movable ? day : row.due_on;
+          const time = timeRank(dueOn, asOf);
           const label =
             group === "time"
               ? groupLabels[time]
@@ -120,6 +124,7 @@ async function open(page: Page, server: { origin: string }, theme: string) {
                   : "other_records";
           return {
             ...row,
+            due_on: dueOn,
             group_key,
             group_label: label,
             rank: group === "time" ? time : !row.owner ? 1 : row.record_kind === "deal" ? 0 : 2,
@@ -151,7 +156,7 @@ async function open(page: Page, server: { origin: string }, theme: string) {
           critical_dates: [],
           next_steps: [
             {
-              ...step(1),
+              ...movable,
               what: "Move the example step",
               due_on: day,
               display_on: day,
@@ -163,13 +168,13 @@ async function open(page: Page, server: { origin: string }, theme: string) {
         },
       });
     }
-    if (pathname === `/api/engine/next-steps/${id(1)}/changes`) {
+    if (pathname === movePath) {
       const body: unknown = request.postDataJSON();
       assert.ok(body && typeof body === "object" && "due_on" in body && typeof body.due_on === "string");
       writes.push(body);
       day = body.due_on;
       version += 1;
-      return route.fulfill({ json: { next_step_id: id(1), change_id: version } });
+      return route.fulfill({ json: { next_step_id: movable.id, change_id: version } });
     }
     const response = await page.request.fetch(`${server.origin}${pathname}${search}`, {
       method: request.method(),
@@ -351,6 +356,43 @@ test("Calendar List and move Undo", async (t) => {
     await expect(page.getByRole("dialog", { name: "Record unavailable" })).toBeVisible();
   });
 
+  await t.test("a delayed Month move refreshes List and keeps its filters through reload", async (t) => {
+    const { page } = await newPage(t);
+    const release = Promise.withResolvers<void>();
+    await page.route(`${app}${movePath}`, async (route) => {
+      await release.promise;
+      await route.fallback();
+    });
+    const target = page.locator('#calGrid [role="gridcell"][data-day="2026-10-23"] .cal-day-open');
+    const row = page.getByRole("button", { name: /^Call the example lead/ });
+    const byDeal = page.getByRole("button", { name: "By deal" });
+    const dell = page.getByRole("button", { name: "Dell", exact: true });
+    try {
+      await Promise.all([
+        page.waitForRequest(`${app}${movePath}`),
+        page.getByRole("button", { name: /Move the example step/ }).dragTo(target),
+      ]);
+      await list(page);
+      await byDeal.click();
+      await dell.click();
+      await expect(row).toContainText("Thu, Oct 22, 2026");
+    } finally {
+      release.resolve();
+    }
+    await expect(row).toContainText("Fri, Oct 23, 2026");
+    const filters = () =>
+      page.evaluate(() => {
+        const params = new URLSearchParams(location.search);
+        return [params.get("view"), params.get("group"), params.get("owner")];
+      });
+    assert.deepEqual(await filters(), ["list", "deal", "dell"]);
+    await page.reload();
+    await expect(byDeal).toHaveAttribute("aria-pressed", "true");
+    await expect(dell).toHaveAttribute("aria-pressed", "true");
+    await expect(row).toContainText("Fri, Oct 23, 2026");
+    assert.deepEqual(await filters(), ["list", "deal", "dell"]);
+  });
+
   await t.test("only Undo sends the flag with the version returned by the move", async (t) => {
     const { page, writes } = await newPage(t);
     await page.getByRole("button", { name: /Move the example step/ }).click();
@@ -364,7 +406,7 @@ test("Calendar List and move Undo", async (t) => {
       { idempotency_key: writes[0]?.idempotency_key, due_on: "2026-10-23", strict_version: true, seen_change_id: 0 },
       {
         idempotency_key: writes[1]?.idempotency_key,
-        due_on: today,
+        due_on: initialDueOn,
         strict_version: true,
         seen_change_id: 1,
         undo_move: true,
