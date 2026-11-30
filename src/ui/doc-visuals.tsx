@@ -382,6 +382,8 @@ function DiagramLabel({ lines, x, y, center = false }: { lines: string[]; x: num
 type Point = { x: number; y: number };
 type Box = Point & { width: number; height: number };
 type LabelBox = Box & { lines: string[] };
+type FlowBox = LabelBox & { direction: Direction };
+type GroupBox = FlowBox & { headingHeight: number };
 
 function measureFlowLabel(label: string) {
   const lines = labelLines(label);
@@ -439,12 +441,12 @@ function orderFlowChildren(children: FlowGroup["children"], edges: FlowEdge[], g
 }
 
 function layoutFlow(root: FlowGroup, edges: FlowEdge[], groupIds: Set<string>, gap: Point) {
-  const nodes = new Map<string, LabelBox>();
-  const groups = new Map<string, LabelBox>();
-  function place(item: FlowGroup | FlowNode, x: number, y: number): Box {
+  const nodes = new Map<string, FlowBox>();
+  const groups = new Map<string, GroupBox>();
+  function place(item: FlowGroup | FlowNode, x: number, y: number, direction: Direction): Box {
     const label = measureFlowLabel(item.label);
     if (item.kind === "node") {
-      const box = { x, y, ...label };
+      const box = { x, y, ...label, direction };
       nodes.set(item.id, box);
       return box;
     }
@@ -459,61 +461,25 @@ function layoutFlow(root: FlowGroup, edges: FlowEdge[], groupIds: Set<string>, g
     let right = Math.max(nextX, x + (item === root ? 0 : label.width));
     let bottom = nextY;
     for (const child of children) {
-      const box = place(child, nextX, nextY);
+      const box = place(child, nextX, nextY, item.direction);
       right = Math.max(right, box.x + box.width);
       bottom = Math.max(bottom, box.y + box.height);
       if (horizontal) nextX = right + gap.x;
       else nextY = bottom + gap.y;
     }
     const box = { x, y, width: right - x + padding, height: bottom - y + padding };
-    if (item !== root) groups.set(item.id, { ...box, lines: label.lines });
+    if (item !== root)
+      groups.set(item.id, { ...box, lines: label.lines, headingHeight: heading, direction: item.direction });
     return box;
   }
-  return { nodes, groups, bounds: place(root, 0, 0) };
+  return { nodes, groups, bounds: place(root, 0, 0, root.direction) };
 }
 
-function flowConnection(from: Box, to: Box, horizontal: boolean, track: number | undefined, offset = 0) {
-  if (from === to) {
-    const x = from.x + from.width / 2;
-    const y = from.y;
-    const right = from.x + from.width;
-    const lane = (track ?? y - 14) + offset;
-    return {
-      points: [
-        { x: right, y: y + 14 },
-        { x: right + 12, y: y + 14 },
-        { x: right + 12, y: lane },
-        { x, y: lane },
-        { x, y: lane < y ? y : y + from.height },
-      ],
-      anchor: { x: (right + x) / 2, y: lane },
-    };
-  }
-  const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
-  const end = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
-  if (track !== undefined) {
-    const lane = track + offset;
-    if (horizontal) {
-      return {
-        points: [
-          { x: start.x, y: lane < start.y ? from.y : from.y + from.height },
-          { x: start.x, y: lane },
-          { x: end.x, y: lane },
-          { x: end.x, y: lane < end.y ? to.y : to.y + to.height },
-        ],
-        anchor: { x: (start.x + end.x) / 2, y: lane },
-      };
-    }
-    return {
-      points: [
-        { x: lane < start.x ? from.x : from.x + from.width, y: start.y },
-        { x: lane, y: start.y },
-        { x: lane, y: end.y },
-        { x: lane < end.x ? to.x : to.x + to.width, y: end.y },
-      ],
-      anchor: { x: lane, y: (start.y + end.y) / 2 },
-    };
-  }
+const boxCenter = (box: Box): Point => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+
+function directEdge(from: Box, to: Box, horizontal: boolean): [Point, Point] {
+  const start = boxCenter(from);
+  const end = boxCenter(to);
   if (horizontal) {
     const sign = Math.sign(end.x - start.x);
     start.x += (sign * from.width) / 2;
@@ -523,56 +489,117 @@ function flowConnection(from: Box, to: Box, horizontal: boolean, track: number |
     start.y += (sign * from.height) / 2;
     end.y -= (sign * to.height) / 2;
   }
-  const anchor = {
-    x: (start.x + end.x) / 2 + (horizontal ? 0 : offset),
-    y: (start.y + end.y) / 2 + (horizontal ? offset : 0),
+  return [start, end];
+}
+
+type LabelMeasure = ReturnType<typeof measureFlowLabel>;
+type MeasuredEdge = FlowEdge & { measure: LabelMeasure | undefined };
+
+function edgePill(measure: LabelMeasure, start: Point, end: Point): LabelBox {
+  return {
+    ...measure,
+    x: (start.x + end.x - measure.width) / 2,
+    y: (start.y + end.y - measure.height) / 2,
   };
-  return { points: offset ? [start, anchor, end] : [start, end], anchor };
 }
 
-type MeasuredEdge = FlowEdge & { measure: ReturnType<typeof measureFlowLabel> | undefined };
+const edgeClearance = 6;
 
-function placeEdgeLabel(
-  measure: NonNullable<MeasuredEdge["measure"]>,
-  anchor: Point,
-  horizontal: boolean,
-  occupied: Box[],
-) {
-  const clearance = 6;
-  const axis = horizontal ? "y" : "x";
-  const size = horizontal ? "height" : "width";
-  const step = measure[size] + clearance;
-  const preferred = { ...measure, x: anchor.x - measure.width / 2, y: anchor.y - measure.height / 2 };
-  const origin = preferred[axis];
-  const farEdge = occupied.reduce((edge, box) => Math.max(edge, box[axis] + box[size] + clearance), origin);
-  const limit = Math.ceil((farEdge - origin) / step) * step;
-  const shifted = (offset: number) => ({ ...preferred, [axis]: origin + offset });
-  // eslint-disable-next-line no-restricted-syntax -- Stop at the first offset beyond all occupied boxes.
-  for (let offset = 0; offset < limit; offset = offset > 0 ? -offset : step - offset) {
-    const label = shifted(offset);
-    const clear = occupied.every(
-      (box) =>
-        label.x + label.width + clearance <= box.x ||
-        box.x + box.width + clearance <= label.x ||
-        label.y + label.height + clearance <= box.y ||
-        box.y + box.height + clearance <= label.y,
-    );
-    if (clear) return { label, offset };
+function outwardOffset(footprints: Box[], occupied: Box[], horizontal: boolean, step: number) {
+  const outwardSpan = ({ x, y, width, height }: Box): [number, number] =>
+    horizontal ? [-y - height, -y] : [x, x + width];
+  const intervals = footprints.flatMap((footprint) => {
+    const [near, far] = outwardSpan(footprint);
+    return occupied.flatMap((box) => {
+      const clearAcross = horizontal
+        ? footprint.x + footprint.width + edgeClearance <= box.x || box.x + box.width + edgeClearance <= footprint.x
+        : footprint.y + footprint.height + edgeClearance <= box.y || box.y + box.height + edgeClearance <= footprint.y;
+      if (clearAcross) return [];
+      const [boxNear, boxFar] = outwardSpan(box);
+      return [{ start: boxNear - far - edgeClearance, end: boxFar - near + edgeClearance }];
+    });
+  });
+  let distance = 0;
+  // Each overlapping interval can advance the lane once, to the next clear step.
+  for (const { start, end } of intervals.sort((a, b) => a.start - b.start)) {
+    if (distance <= start) break;
+    if (distance < end) distance = Math.ceil(end / step) * step;
   }
-  return { label: shifted(limit), offset: limit };
+  return horizontal ? -distance : distance;
 }
 
-function layoutEdges(edges: MeasuredEdge[], nodes: Map<string, LabelBox>, groups: Map<string, LabelBox>, gap: Point) {
+function routeEdge({
+  from,
+  to,
+  horizontal,
+  track,
+  measure,
+  occupied,
+}: {
+  from: Box;
+  to: Box;
+  horizontal: boolean;
+  track: number | undefined;
+  measure: LabelMeasure | undefined;
+  occupied: Box[];
+}) {
+  const axis = horizontal ? "y" : "x";
+  const step = (horizontal ? (measure?.height ?? 0) : (measure?.width ?? 0)) + edgeClearance;
+  if (track === undefined) {
+    const points = directEdge(from, to, horizontal);
+    if (!measure) return { points };
+    const pill = edgePill(measure, ...points);
+    const offset = outwardOffset([pill], occupied, horizontal, step);
+    return { points, label: { ...pill, [axis]: pill[axis] + offset } };
+  }
+
+  const start = boxCenter(from);
+  const end = boxCenter(to);
+  if (horizontal) {
+    start.y = from.y;
+    end.y = to.y;
+    if (from === to) start.x += from.width / 4;
+  } else {
+    start.x = from.x + from.width;
+    end.x = to.x + to.width;
+    if (from === to) start.y -= from.height / 4;
+  }
+  const laneStart = { ...start, [axis]: track };
+  const laneEnd = { ...end, [axis]: track };
+  const corridor = {
+    x: Math.min(laneStart.x, laneEnd.x),
+    y: Math.min(laneStart.y, laneEnd.y),
+    width: Math.abs(laneStart.x - laneEnd.x),
+    height: Math.abs(laneStart.y - laneEnd.y),
+  };
+  const pill = measure && edgePill(measure, laneStart, laneEnd);
+  const offset = outwardOffset(pill ? [corridor, pill] : [corridor], occupied, horizontal, step);
+  const lane = track + offset;
+  return {
+    points: [start, { ...laneStart, [axis]: lane }, { ...laneEnd, [axis]: lane }, end],
+    label: pill && { ...pill, [axis]: pill[axis] + offset },
+  };
+}
+
+function layoutEdges(edges: MeasuredEdge[], nodes: Map<string, FlowBox>, groups: Map<string, GroupBox>, gap: Point) {
   const boxes = [...nodes.values()];
-  const occupied: Box[] = [...boxes];
+  const occupied: Box[] = [
+    ...boxes,
+    ...[...groups.values()].map(({ x, y, width, headingHeight }) => ({ x, y, width, height: headingHeight })),
+  ];
+  const top = Math.min(...boxes.map((box) => box.y));
+  const right = Math.max(...boxes.map((box) => box.x + box.width));
   const lanes = new Map<string, number>();
   return edges.flatMap(({ from, to, link, measure }) => {
     const start = groups.get(from) ?? nodes.get(from);
     const end = groups.get(to) ?? nodes.get(to);
     if (!start || !end) return [];
-    const horizontal = start === end || start.x + start.width <= end.x || end.x + end.width <= start.x;
+    const horizontal =
+      start === end
+        ? start.direction === "LR" || start.direction === "RL"
+        : start.x + start.width <= end.x || end.x + end.width <= start.x;
     const separate = horizontal || start.y + start.height <= end.y || end.y + end.height <= start.y;
-    const between = boxes.filter((box) =>
+    const between = boxes.some((box) =>
       horizontal
         ? box.x > Math.min(start.x, end.x) && box.x < Math.max(start.x, end.x)
         : box.y > Math.min(start.y, end.y) && box.y < Math.max(start.y, end.y),
@@ -582,17 +609,14 @@ function layoutEdges(edges: MeasuredEdge[], nodes: Map<string, LabelBox>, groups
     lanes.set(pair, lane + 1);
     const inset = 12 + lane * (horizontal ? gap.y : gap.x);
     let track: number | undefined;
-    if (start === end || !separate || between.length || lane) {
-      const span = [start, end, ...between];
+    if (start === end || !separate || between || lane) {
       track = horizontal
-        ? Math.min(...span.map((box) => box.y)) - inset - (measure?.height ?? 0) / 2
-        : Math.max(...span.map((box) => box.x + box.width)) + inset + (measure?.width ?? 0) / 2;
+        ? Math.min(top, start.y, end.y) - inset - (measure?.height ?? 0) / 2
+        : Math.max(right, start.x + start.width, end.x + end.width) + inset + (measure?.width ?? 0) / 2;
     }
-    const route = flowConnection(start, end, horizontal, track);
-    const placement = measure && placeEdgeLabel(measure, route.anchor, horizontal, occupied);
-    if (placement) occupied.push(placement.label);
-    const { points } = placement?.offset ? flowConnection(start, end, horizontal, track, placement.offset) : route;
-    return [{ link, points, label: placement?.label }];
+    const route = routeEdge({ from: start, to: end, horizontal, track, measure, occupied });
+    if (route.label) occupied.push(route.label);
+    return [{ link, ...route }];
   });
 }
 

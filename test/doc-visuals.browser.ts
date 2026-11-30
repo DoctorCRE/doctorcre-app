@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { build } from "esbuild";
+import worker from "../src/worker.js";
 import { chromium, componentDocument } from "./browser-harness.mjs";
 
 function showAnswer(page: Page, visuals?: unknown[]) {
@@ -73,7 +74,9 @@ const browserScript = async () => {
       contents: `
         import { createRoot } from "react-dom/client";
         import { flushSync } from "react-dom";
-        import * as visuals from "./src/ui/doc-visuals.tsx";
+        import { z } from "zod";
+        z.config({ jitless: true });
+        const visuals = await import("./src/ui/doc-visuals.tsx");
         const root = createRoot(document.getElementById("visuals"));
         window.showAnswer = (response) => flushSync(() => root.render(
           <visuals.DocVisuals blocks={visuals.docVisuals.parse(response.visuals)} />
@@ -83,9 +86,10 @@ const browserScript = async () => {
       resolveDir: process.cwd(),
     },
     jsx: "automatic",
+    define: { "process.env.NODE_ENV": '"production"' },
     bundle: true,
     write: false,
-    format: "iife",
+    format: "esm",
   });
   const script = result.outputFiles[0]?.text;
   assert.ok(script);
@@ -93,21 +97,56 @@ const browserScript = async () => {
 };
 
 async function visualsPage(t: TestContext, width: number, theme = "light") {
+  const origin = "http://localhost";
+  const env = {
+    APP_ENV: "staging",
+    GIT_SHA: "0".repeat(40),
+    PARTNER_SIGN_IN: "engine",
+    PARTNER_APP: { fetch: async () => Response.json({ actor: { slug: "joe" }, csrf_token: "fixture" }) },
+    ASSETS: { fetch: async () => new Response(null) },
+  };
+  const secured = await worker.fetch(new Request(`${origin}/doc-chats`, { method: "HEAD" }), env);
+  const policy = secured.headers.get("content-security-policy") ?? "";
+  assert.match(policy, /script-src 'self'/);
   const script = await browserScript();
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 } });
+  const violations: string[] = [];
+  await page.exposeFunction("recordCspViolation", (directive: string) => violations.push(directive));
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      Reflect.get(
+        window,
+        "recordCspViolation",
+      )([event.effectiveDirective, event.blockedURI, event.sourceFile, event.lineNumber].join(" "));
+    });
+  });
   t.after(async () => {
     try {
-      await page.close();
+      assert.deepEqual(violations, [], "Doc visuals must render without Worker CSP violations");
     } finally {
-      await browser.close();
+      try {
+        await page.close();
+      } finally {
+        await browser.close();
+      }
     }
   });
-  await componentDocument(page, "http://localhost", {
+  const stylesheets = ["css/tokens.css", "css/doc-chats.css"];
+  for (const stylesheet of stylesheets) {
+    const body = await readFile(stylesheet, "utf8");
+    await page.route(`${origin}/${stylesheet}`, (route) => route.fulfill({ contentType: "text/css", body }));
+  }
+  await page.route(`${origin}/visuals-fixture.js`, (route) =>
+    route.fulfill({ contentType: "text/javascript", body: script }),
+  );
+  await componentDocument(page, origin, {
+    headers: { "content-security-policy": policy },
     dispose: (page) => showAnswer(page),
-    html: `<!doctype html><html data-theme="${theme}"><meta name="viewport" content="width=device-width,initial-scale=1"><p>Both suites have measurements.</p><div id="visuals"></div>`,
+    html: `<!doctype html><html data-theme="${theme}"><meta name="viewport" content="width=device-width,initial-scale=1">
+      ${stylesheets.map((stylesheet) => `<link rel="stylesheet" href="/${stylesheet}">`).join("")}
+      <p>Both suites have measurements.</p><div id="visuals"></div><script type="module" src="/visuals-fixture.js"></script>`,
   });
-  await page.addScriptTag({ content: script });
   return page;
 }
 
@@ -203,9 +242,6 @@ test("Doc keeps multiline flowchart edge labels visible between nodes", async (t
     for (const theme of ["light", "dark"]) {
       await t.test(`${width}px in ${theme}`, async (t) => {
         const page = await visualsPage(t, width, theme);
-        for (const stylesheet of ["css/tokens.css", "css/doc-chats.css"]) {
-          await page.addStyleTag({ content: await readFile(stylesheet, "utf8") });
-        }
         for (const orientation of ["TD", "LR"]) {
           const title = "Lease package flow";
           await showAnswer(page, [
@@ -261,9 +297,6 @@ test("Doc keeps every edge-label pill visible in a cyclic flowchart", async (t) 
     for (const theme of ["light", "dark"]) {
       await t.test(`${width}px in ${theme}`, async (t) => {
         const page = await visualsPage(t, width, theme);
-        for (const stylesheet of ["css/tokens.css", "css/doc-chats.css"]) {
-          await page.addStyleTag({ content: await readFile(stylesheet, "utf8") });
-        }
         for (const orientation of ["TD", "LR"]) {
           await t.test(orientation, async () => {
             const title = "Cyclic lease review";
@@ -344,6 +377,185 @@ E --> A`,
       });
     }
   }
+});
+
+async function assertFlowchartGeometry(
+  image: Locator,
+  {
+    targets,
+    labelCount,
+    directEdges = 0,
+    orientation = "LR",
+  }: {
+    targets: string[];
+    labelCount: number;
+    directEdges?: number;
+    orientation?: "LR" | "TD";
+  },
+) {
+  const geometry = await image.evaluate((element) => {
+    if (!(element instanceof SVGSVGElement)) throw new Error("Expected a flowchart SVG");
+    const bounds = ({ x, y, width, height }: { x: number; y: number; width: number; height: number }) => ({
+      x,
+      y,
+      width,
+      height,
+      left: x,
+      top: y,
+      right: x + width,
+      bottom: y + height,
+    });
+    const boxes = (selector: string) =>
+      Array.from(element.querySelectorAll<SVGGraphicsElement>(selector), (item) => bounds(item.getBBox()));
+    return {
+      frame: bounds(element.viewBox.baseVal),
+      nodes: Array.from(element.querySelectorAll<SVGRectElement>(".doc-chat__diagram-node"), (node) => ({
+        name: node.parentElement?.textContent,
+        box: bounds(node.getBBox()),
+      })),
+      labels: boxes(".doc-chat__diagram-edge-label > rect"),
+      headings: boxes(".doc-chat__diagram-group + text"),
+      groups: boxes(".doc-chat__diagram-group"),
+      paths: Array.from(element.querySelectorAll<SVGPathElement>(".doc-chat__diagram-edge > path"), (path) => ({
+        box: bounds(path.getBBox()),
+        arrow: path.hasAttribute("marker-end"),
+        points: Array.from((path.getAttribute("d") ?? "").matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g), ([, x, y]) => ({
+          x: Number(x),
+          y: Number(y),
+        })),
+      })),
+    };
+  });
+  const { frame, nodes, labels, headings, groups, paths } = geometry;
+  const nodeBoxes = nodes.map(({ box }) => box);
+  assert.equal(paths.length, targets.length);
+  for (const [index, target] of targets.entries()) {
+    const path = paths[index];
+    const box = nodes.find(({ name }) => name === target)?.box;
+    assert.ok(box && path?.arrow, `edge ${index + 1} has an arrow to ${target}`);
+    if (index < directEdges) assert.equal(path.points.length, 2, "the direct edge is straight");
+    const endpoint = path.points.at(-1);
+    const approach = path.points.at(-2);
+    assert.ok(endpoint && approach);
+    assert.ok(
+      (endpoint.x === box.left && approach.x < box.left) ||
+        (endpoint.x === box.right && approach.x > box.right) ||
+        (endpoint.y === box.top && approach.y < box.top) ||
+        (endpoint.y === box.bottom && approach.y > box.bottom),
+      `edge ${index + 1} must approach ${target} from outside its node`,
+    );
+    if (index >= directEdges) {
+      assert.ok(
+        orientation === "LR"
+          ? approach.x === endpoint.x && approach.y <= Math.min(...nodeBoxes.map(({ top }) => top)) - 12
+          : approach.y === endpoint.y && approach.x >= Math.max(...nodeBoxes.map(({ right }) => right)) + 12,
+        `edge ${index + 1} must approach ${target} perpendicularly from the outer corridor`,
+      );
+    }
+  }
+  assert.equal(labels.length, labelCount);
+  for (const [index, pill] of labels.entries()) {
+    for (const other of [...nodeBoxes, ...headings, ...labels.slice(0, index)]) {
+      assert.ok(
+        pill.right <= other.left || other.right <= pill.left || pill.bottom <= other.top || other.bottom <= pill.top,
+        `edge-label pill ${index + 1} must clear nodes, headings and other pills`,
+      );
+    }
+  }
+  for (const box of [...nodeBoxes, ...groups, ...labels, ...paths.map(({ box }) => box)]) {
+    assert.ok(
+      box.left > frame.x &&
+        box.right < frame.x + frame.width &&
+        box.top > frame.y &&
+        box.bottom < frame.y + frame.height,
+      "the SVG frame contains all flowchart geometry",
+    );
+  }
+}
+
+test("Doc draws all arrows and edge labels clear of a six-step cycle", async (t) => {
+  for (const width of [390, 1440]) {
+    for (const theme of ["light", "dark"]) {
+      await t.test(`${width}px in ${theme}`, async (t) => {
+        const page = await visualsPage(t, width, theme);
+        for (const orientation of ["TD", "LR"] as const) {
+          await t.test(orientation, async () => {
+            const title = "Package review cycle";
+            await showAnswer(page, [
+              {
+                kind: "diagram",
+                title,
+                mermaid: `flowchart ${orientation}
+A[Step A] --> B[Step B] --> C[Step C] --> D[Step D] --> E[Step E] --> F[Step F]
+A -->|Alpha| F
+B -->|Bravo| E
+A -->|Alpha again| F
+B -->|Crosses Alpha when the example package is ready| F
+F --> A`,
+                sources: [suiteA],
+              },
+            ]);
+            await assertFlowchartGeometry(page.getByRole("img", { name: title }), {
+              targets: [
+                "Step B",
+                "Step C",
+                "Step D",
+                "Step E",
+                "Step F",
+                "Step F",
+                "Step E",
+                "Step F",
+                "Step F",
+                "Step A",
+              ],
+              labelCount: 4,
+              directEdges: 5,
+              orientation,
+            });
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+          });
+        }
+      });
+    }
+  }
+});
+
+test("Doc draws a retry loop clear of its subgraph heading and target", async (t) => {
+  const page = await visualsPage(t, 1440);
+  const title = "Review retry";
+  await showAnswer(page, [
+    {
+      kind: "diagram",
+      title,
+      mermaid: "flowchart LR\nsubgraph Work[Review plan]\nA[Step A] -->|Retry| A\nend",
+      sources: [suiteA],
+    },
+  ]);
+  const image = page.getByRole("img", { name: title });
+  await expect(image.getByText("Review plan")).toBeVisible();
+  await assertFlowchartGeometry(image, { targets: ["Step A"], labelCount: 1 });
+});
+
+test("Doc keeps a direct edge straight when its label moves outside a heading", async (t) => {
+  const page = await visualsPage(t, 1440);
+  const title = "Package handoff";
+  await showAnswer(page, [
+    {
+      kind: "diagram",
+      title,
+      mermaid: `flowchart LR
+subgraph Work[Package review for the sample renewal]
+A[Step A]
+end
+A -->|Continue| B[Step B]`,
+      sources: [suiteA],
+    },
+  ]);
+  await assertFlowchartGeometry(page.getByRole("img", { name: title }), {
+    targets: ["Step B"],
+    labelCount: 1,
+    directEdges: 1,
+  });
 });
 
 test("Doc follows directed edges regardless of flowchart declaration order", async (t) => {
