@@ -263,7 +263,7 @@ export function mountClaudeConsent(host: HTMLElement, options: ConsentOptions) {
 const root = document.querySelector("[data-claude-consent]");
 if (root instanceof HTMLElement) {
   mountClaudeConsent(root, {
-    path: location.pathname,
+    path: location.pathname + location.search,
     origin: location.origin,
     request: (path, init) => fetch(path, init),
     navigate: (url) => location.replace(url),

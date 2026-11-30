@@ -3,7 +3,7 @@ import carrVersion from "../contracts/carr-interface.v1/version.json" with { typ
 import { routeContract, routeKey, actionLinkRoute, isRetiredPage } from "../js/routes.js";
 import { appShellMarkup, navigationItems } from '../js/navigation.js';
 import { isEngineDealDetail } from '../js/local-deals-model.js';
-import { claudeCookieHeader, claudeRoute, isConsentPage, isSameOriginRedirect } from './own-claude.ts';
+import { claudeCookieHeader, claudeRoute, isClaudeBrowserRequest, isConsentPage, isSameOriginRedirect } from './own-claude.ts';
 
 const APP_ROUTES = new Map(Object.entries(routeContract.routes));
 const REDIRECTS = new Map(Object.entries(routeContract.redirects || {}));
@@ -181,9 +181,10 @@ async function claudeFetch(request, env, route) {
 async function claudeResponse(request, env, route) {
   if (!engineSignIn(env)) return json({ error: 'not_found' }, 404);
   if (isConsentPage(route, request)) return noStore(await assetResponse(request, env, '/claude-consent.html'));
+  const browserRequest = isClaudeBrowserRequest(route, request);
   try {
     const response = await claudeFetch(request, env, route);
-    if (route.browser) {
+    if (browserRequest) {
       if (response.status === 400 || response.status === 401) {
         void response.body?.cancel().catch(() => {});
         return copySessionCookies(response, claudeRestartPage(request, response.status));
@@ -204,7 +205,7 @@ async function claudeResponse(request, env, route) {
     }
     return response;
   } catch {
-    return route.browser ? signInPage(request) : json({ error: 'temporarily_unavailable' }, 503);
+    return browserRequest ? signInPage(request) : json({ error: 'temporarily_unavailable' }, 503);
   }
 }
 

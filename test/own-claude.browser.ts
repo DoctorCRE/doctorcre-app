@@ -49,6 +49,9 @@ test("Claude consent page names partner, client, and permissions and handles app
         fetch: async (request: Request) => {
           const url = new URL(request.url);
           if (url.pathname === `/claude/consent/${flowId}`) {
+            if (url.search) {
+              return Response.json({ error: "invalid_request", restart: true }, { status: 400 });
+            }
             if (consent.signedOut) {
               return Response.json({ error: "sign_in_required", restart: true }, { status: 401 });
             }
@@ -264,6 +267,46 @@ test("Claude consent page names partner, client, and permissions and handles app
     await approve.click();
     await page.getByText(/Start again from Claude/).waitFor();
     assert.equal(page.url(), `${server.origin}/claude/consent/${flowId}`);
+    assert.deepEqual(externalRequests, []);
+  });
+
+  await t.test("query parameters on the consent URL refuse on both worker and direct HTML loads", async (t) => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    t.after(() => page.context().close());
+    const externalRequests: string[] = [];
+    await page.route("**/*", async (route) => {
+      const target = route.request().url();
+      if (target.startsWith(server.origin)) return route.continue();
+      externalRequests.push(target);
+      return route.abort();
+    });
+
+    consent = {
+      partner: "Joe",
+      client: "Claude",
+      scopes: ["mcp:read", "mcp:propose"],
+      callback: claudeWebCallback,
+      state: "synthetic-state",
+      consumed: false,
+    };
+
+    const queryUrl = `${server.origin}/claude/consent/${flowId}?state=injected&op=approve`;
+    const workerRefusal = await page.goto(queryUrl);
+    assert.equal(workerRefusal?.status(), 400);
+    await page.getByText(/Start again from Claude/).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Approve" }).count(), 0);
+    assert.deepEqual(externalRequests, []);
+
+    // Defense in depth: even a direct HTML load forwards location.search and refuses without an Approve button.
+    await page.route(queryUrl, async (route) => {
+      if (route.request().resourceType() !== "document") return route.fallback();
+      const directHtml = await route.fetch({ url: `${server.origin}/claude/consent/${flowId}` });
+      return route.fulfill({ response: directHtml });
+    });
+    const directLoad = await page.goto(queryUrl);
+    assert.equal(directLoad?.status(), 200);
+    await page.getByText(/Start again from Claude/).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Approve" }).count(), 0);
     assert.deepEqual(externalRequests, []);
   });
 });

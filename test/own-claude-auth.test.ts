@@ -223,6 +223,29 @@ test("the consent page itself loads without asking the engine", async () => {
   assert.deepEqual(calls.partner, []);
 });
 
+test("a consent URL with query parameters forwards to the engine and renders an app restart page", async () => {
+  const queryPath = `/claude/consent/${flowId}?state=injected&op=approve`;
+  const { send, calls } = fixture((input) => {
+    assert.equal(new URL(input.url).search, "?state=injected&op=approve");
+    return Response.json({ error: "invalid_request", restart: true }, { status: 400 });
+  });
+  for (const method of ["GET", "HEAD"]) {
+    const response = await send(queryPath, {
+      method,
+      headers: { accept: "text/html,application/xhtml+xml", cookie: `${session}; ${binding}` },
+    });
+    assert.equal(response.status, 400, method);
+    assert.equal(response.headers.get("cache-control"), "no-store", method);
+    assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/, method);
+    assert.match(response.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/, method);
+    if (method === "HEAD") assert.equal(response.body, null);
+    else assert.match(await response.text(), /Start again from Claude/);
+  }
+  assert.deepEqual(calls.assets, []);
+  assert.equal(calls.partner.length, 2);
+  assert.equal(calls.partner[0]?.url, app + queryPath);
+});
+
 test("refused browser steps end on an app restart page without following any callback", async (t) => {
   for (const status of [400, 401]) {
     for (const path of [authorizePath, `/claude/resume/${flowId}`]) {

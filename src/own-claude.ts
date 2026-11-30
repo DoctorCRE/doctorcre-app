@@ -25,12 +25,20 @@ export function claudeRoute(pathname: string): ClaudeRoute | null {
   return ROUTES.find(({ path }) => path.test(pathname)) ?? null;
 }
 
-export function isConsentPage(route: ClaudeRoute, request: Request): boolean {
+function isConsentDocument(route: ClaudeRoute, request: Request): boolean {
   return (
     Boolean(route.consent) &&
     (request.method === "GET" || request.method === "HEAD") &&
     request.headers.get("accept") !== "application/json"
   );
+}
+
+export function isConsentPage(route: ClaudeRoute, request: Request): boolean {
+  return isConsentDocument(route, request) && !new URL(request.url).search;
+}
+
+export function isClaudeBrowserRequest(route: ClaudeRoute, request: Request): boolean {
+  return Boolean(route.browser) || isConsentDocument(route, request);
 }
 
 export function claudeCookieHeader(cookieHeader: string | null, allowed: readonly string[]): string | null {
