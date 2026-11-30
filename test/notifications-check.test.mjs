@@ -16,7 +16,7 @@ import {
   PREFERENCE_REFUSALS, QUIET_NOW_BANNER,
   QUIET_SUPPRESSED_MARK, SEVERITIES, SEVERITY_LABELS, TIME_REFUSAL,
   acknowledgeArgs, acknowledgeOperationKey, activityRows, assistantRunLine, dayHeading, foldChanges, groupRecords, groupByDay, preferenceTimeLabel, classifyPreferenceFailure,
-  classifyPreferenceReadFailure, classifyReadFailure, changeRows, parseChangesPage, deepLinkView, deliveryPhrases, feedState,
+  classifyPreferenceReadFailure, classifyReadFailure, changeRows, parseChangesPage, parseUpdates, deepLinkView, deliveryPhrases, feedState,
   notificationCards, unreadCards, preferenceState, preferenceSummary,
   preferenceView, quietNowBanner, setPreferenceArgs, toInputTime, unreadLine,
   validFeedPayload, validPreferencePayload,
@@ -936,4 +936,26 @@ test("Unread only hides already-read rows and keeps the payload unread count", (
   } finally {
     dom.window.close();
   }
+});
+
+test("Doc skill Updates accept only their typed same-origin chat destinations", () => {
+  const chat = "00000000-0000-4000-8000-000000000061";
+  const turn = "00000000-0000-4000-8000-000000000062";
+  const base = `/doc-chats?chat=${chat}`;
+  const parse = (open_url, kind = "doc_skill_result") => parseUpdates({
+    unread_count: 1,
+    updates: [{ source_id: turn, kind, open_url, activity_at: "2026-11-20T15:00:00Z", read_at: null }],
+  });
+  assert.equal(parse(base).updates[0].link.href, base);
+  const child = "00000000-0000-4000-8000-000000000063";
+  const target = `${base}&turn=${turn}&child_job=${child}&question=${turn}`;
+  assert.equal(parse(target, "doc_skill_question").updates[0].link.href, target);
+  for (const href of [
+    `//example.com${base}`, `https://example.com${base}`, `/deals?deal=${chat}`,
+    `${base}&turn=garbage`, `${base}&turn=${turn}#outside`, `${base}&chat=${turn}`,
+    `${base}&child_job=${turn}`, `${base}&turn=${turn}&question=${turn}`, `${base}&mode=live`,
+  ]) {
+    assert.throws(() => parse(href), /Invalid update/, href);
+  }
+  assert.throws(() => parse(base, "checklist_due"), /Invalid update/);
 });

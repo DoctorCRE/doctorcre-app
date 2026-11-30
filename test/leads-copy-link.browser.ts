@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { chromium } from "./browser-harness.mjs";
 import { routeLeads } from "./leads-browser-fixture.mjs";
-import { id } from "./leads-workspace-fixture.mjs";
+import { detail, id } from "./leads-workspace-fixture.mjs";
 
 const leadId = id(1);
 const fallback = "Could not copy link. Copy the address from your browser.";
 
 /** Opens a made-up lead drawer on /leads, with clipboard access. */
-async function openLeadDrawer(t: TestContext) {
+async function openLeadDrawer(t: TestContext, email?: string) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
@@ -17,12 +17,62 @@ async function openLeadDrawer(t: TestContext) {
   });
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://localhost" });
   await routeLeads(page);
-  const url = `http://localhost/leads?lead=${encodeURIComponent(leadId)}`;
+  const url = `http://localhost/leads?lead=${encodeURIComponent(leadId)}${email ? `&email=${email}` : ""}`;
   await page.goto(url);
   const dialog = page.locator("#leadDetail");
   await dialog.getByRole("heading", { name: "Dr. Example 1" }).waitFor();
   assert.equal(await dialog.evaluate((node: HTMLDialogElement) => node.open), true);
   return { page, dialog, url };
+}
+
+test("a lead link opens the exact captured email", async (t) => {
+  const { dialog } = await openLeadDrawer(t, id(600));
+  await dialog.getByText("Synthetic original email: please show available dental space.").waitFor({ timeout: 5000 });
+  assert.equal(await dialog.getByText("Synthetic calendar entry: 2,000 square feet.").isVisible(), false);
+});
+
+for (const parameter of ["lead", "id"]) {
+  test(`a lead link with ${parameter} opens and focuses older correspondence`, async (t) => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const occurredAt = "2026-10-01T10:00:00Z";
+    const recent = Array.from({ length: 100 }, (_, index) => ({
+      id: id(1100 - index),
+      kind: "email_out",
+      occurred_at: occurredAt,
+      summary: "Recent synthetic correspondence",
+    }));
+    const cursor = { id: id(1001), occurred_at: occurredAt };
+    const older = {
+      id: id(1000),
+      kind: "email_out",
+      occurred_at: "2026-09-29T10:00:00Z",
+      summary: "Older filed email",
+      detail: "Synthetic body of the older filed lead email.",
+    };
+    const continuations: unknown[] = [];
+    await routeLeads(page, {
+      getDetail: (row, { correspondence_cursor }) => {
+        if (correspondence_cursor) continuations.push(correspondence_cursor);
+        return {
+          ...detail(row),
+          correspondence: correspondence_cursor ? [older] : recent,
+          correspondence_page: {
+            total: 101,
+            has_more: !correspondence_cursor,
+            next_cursor: correspondence_cursor ? null : cursor,
+          },
+        };
+      },
+    });
+    await page.goto(`http://localhost/leads?${parameter}=${leadId}&email=${older.id}`);
+    const entry = page.locator("#leadDetail details").filter({ hasText: older.detail });
+    await entry.getByText(older.detail, { exact: true }).waitFor({ timeout: 5000 });
+    assert.equal(await entry.getAttribute("open"), "");
+    assert.equal(await entry.locator("summary").evaluate((summary) => summary === document.activeElement), true);
+    assert.deepEqual(continuations, [cursor]);
+  });
 }
 
 test("Copy link writes the lead URL and shows Link copied", async (t) => {

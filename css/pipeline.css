@@ -85,6 +85,7 @@
   body:not(.workspace-open) :is(#appMainSlot:has(#kanban:not([hidden])), #appMainSlot > .shell:has(#kanban:not([hidden])), .pipeline-layout:has(> #kanban:not([hidden]))) { display: flex; flex: 1; flex-direction: column; align-items: stretch; min-height: 0; }
   .kanban { flex: 1; min-width: 0; min-height: 20rem; grid-template-rows: minmax(min(100%, 16rem), 1fr); overflow-y: auto; scrollbar-width: none; }
   .kanban-column { max-height: 100%; overflow-y: auto; scrollbar-width: none; }
+  .kanban:not(:has(.deal-list)) > .kanban-column:not([data-collapsed="true"]) { align-self: stretch; }
   .dealroom-heading { margin-bottom: 0; }
   .kanban:has(#prospectsLane):not(:has(.deal-list)) { grid-template-columns: minmax(96px, 1fr) var(--phase-columns); }
 }
@@ -116,7 +117,8 @@
 .prospect-dialog form label { display: grid; gap: var(--space-2); }
 .prospect-dialog li p { white-space: pre-wrap; overflow-wrap: anywhere; }
 :is(.kanban-column, .deal-list-phase) { --phase: var(--fg-quiet); }
-.kanban-column { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; min-height: 0; padding: 0 var(--space-1) var(--space-1); border: 0; border-radius: var(--radius-3); background: color-mix(in srgb, var(--surface-1) 60%, var(--ground)); overflow-wrap: break-word; }
+/* 2px top padding keeps the sticky heading clear of the inset dashed drop outline. */
+.kanban-column { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; min-height: 0; padding: 2px var(--space-1) var(--space-1); border: 0; border-radius: var(--radius-3); background: color-mix(in srgb, var(--surface-1) 60%, var(--ground)); overflow-wrap: break-word; }
 :is(.kanban-column, .deal-list-phase)[data-column="research"] { --phase: var(--status-info); }
 :is(.kanban-column, .deal-list-phase)[data-column="site_selection"] { --phase: var(--accent); }
 :is(.kanban-column, .deal-list-phase)[data-column="negotiation"] { --phase: var(--status-warn); }

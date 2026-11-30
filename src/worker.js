@@ -50,7 +50,7 @@ const WORKSPACE_GATES = new Set([
   '/notifications', '/conversations',
 ]);
 const PARTNER_HEADERS = ['accept', 'content-type', 'content-length', 'origin',
-  'sec-fetch-site', 'x-carr-csrf', 'x-correlation-id', 'user-agent'];
+  'sec-fetch-site', 'x-carr-csrf', 'x-correlation-id', 'x-requested-with', 'user-agent'];
 const PARTNER_SESSION_COOKIE = '__Host-doctorcre_session';
 const PARTNER_OAUTH_STATE_COOKIE = '__Host-doctorcre_oauth_state';
 const ENGINE_SIGN_IN_COOKIES = [PARTNER_SESSION_COOKIE, PARTNER_OAUTH_STATE_COOKIE];
@@ -294,7 +294,9 @@ function secure(response, path) {
     : "script-src 'self'";
   headers.set("content-security-policy", [
     "default-src 'self'", "base-uri 'none'", "object-src 'none'", `frame-ancestors ${tourEditor ? "'self'" : "'none'"}`,
-    "form-action 'self'", scriptSource, "style-src 'self' https://fonts.googleapis.com",
+    "form-action 'self'", scriptSource,
+    // The sandboxed srcdoc website preview inherits this page's style policy.
+    `style-src 'self' https://fonts.googleapis.com${path === "/doc-chats.html" ? " 'unsafe-inline'" : ""}`,
     "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data:",
     "connect-src 'self' http://127.0.0.1:4682", "worker-src 'self'",
     ...(capture ? ["media-src 'self' blob:"] : []),
@@ -1158,25 +1160,32 @@ function release(env) {
   });
 }
 
-function actionLinkDestination(result) {
+function actionLinkDestination(result, ref) {
   if (!isObject(result) || !isString(result.path)) return null;
+  if (decodeActionLink(ref)?.startsWith('ds:') && result.kind !== 'doc_skill') return null;
   const draftPath = '/api/engine/home/cards/';
   if (result.kind === 'reply_draft' && result.path.startsWith(draftPath)) {
     const card = result.path.slice(draftPath.length);
     return card.startsWith('reply_draft:') && isHomeReviewId(card) ? `/inbox/card/${card}` : null;
   }
+  const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+  if (result.kind === 'doc_skill' && new RegExp(`^/doc-chats\\?chat=${uuid}&turn=${uuid}(&child_job=${uuid})?(&question=${uuid})?$`).test(result.path)) return result.path;
   if (result.kind === 'lead' && /^\/leads\?lead=[^&#]+$/.test(result.path)) return result.path;
   return null;
 }
 
-function retiredActionLink(ref) {
-  if (!/^al1_[A-Za-z0-9_-]{1,120}$/.test(ref)) return false;
+function decodeActionLink(ref) {
+  if (!/^al1_[A-Za-z0-9_-]{1,120}$/.test(ref)) return null;
   try {
-    const encoded = ref.slice(4);
-    const decoded = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
-    return /^(cr|fe):[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:[A-Za-z0-9_-]{1,32}$/.test(decoded)
-      && btoa(decoded).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === encoded;
-  } catch { return false; }
+    return atob(ref.slice(4).replace(/-/g, '+').replace(/_/g, '/'));
+  } catch { return null; }
+}
+
+function retiredActionLink(ref) {
+  const decoded = decodeActionLink(ref);
+  return decoded !== null
+    && /^(cr|fe):[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:[A-Za-z0-9_-]{1,32}$/.test(decoded)
+    && btoa(decoded).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === ref.slice(4);
 }
 
 function unavailableActionLink(request) {
@@ -1189,7 +1198,8 @@ function unavailableActionLink(request) {
 }
 
 async function openEngineActionLink(request, env, url) {
-  const resolver = new URL(`/api/engine/action-links/${url.pathname.slice(3)}`, url);
+  const ref = url.pathname.slice(3);
+  const resolver = new URL(`/api/engine/action-links/${ref}`, url);
   try {
     const response = await engineFetch(new Request(resolver, {
       headers: request.headers,
@@ -1203,7 +1213,7 @@ async function openEngineActionLink(request, env, url) {
       void response.body?.cancel().catch(() => {});
       return response.status === 401 ? partnerLoginRedirect(url) : signInPage(request);
     }
-    const path = actionLinkDestination(await response.json());
+    const path = actionLinkDestination(await response.json(), ref);
     if (!path) return signInPage(request);
     const destination = new URL(path, url);
     if (url.searchParams.get('mode') === 'live') destination.searchParams.set('mode', 'live');
@@ -1351,13 +1361,19 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
   if (pathname.startsWith('/api/engine/')) {
     const tourPlanner = /^\/api\/engine\/deals\/[^/]+\/tours(?:\/|$)/.test(pathname) || pathname === '/api/engine/properties/search';
     if (tourPlanner && !await switchedOn(env, DEAL_TOURS)) return json({ error: 'not_found' }, 404);
-    if (/^\/api\/engine\/doc\/(turns|conversations)(?:\/|$)/.test(pathname) && !engineSignIn(env))
+    if (/^\/api\/engine\/doc\/(turns|conversations|shares|child-jobs)(?:\/|$)/.test(pathname) && !engineSignIn(env))
       return json({ error: 'not_found' }, 404);
-    const documentWriteMethod = /^\/api\/engine\/files\/[a-f0-9]{64}$/.test(pathname) ? 'PUT'
-      : /^\/api\/engine\/deals\/[^/]+\/documents$/.test(pathname) ? 'POST' : null;
+    const fileUpload = /^\/api\/engine\/files\/[a-f0-9]{64}$/.test(pathname);
+    const documentRecord = /^\/api\/engine\/(deals|leads)\/[^/]+\/documents$/.exec(pathname)?.[1];
+    const leadUpload = fileUpload && url.searchParams.get('record') === 'lead';
+    const documentWriteMethod = fileUpload ? 'PUT' : documentRecord ? 'POST' : null;
     const selection = /^\/api\/engine\/(leads|vendors)\/selection$/.exec(pathname);
     const writeMethod = selection ? 'POST' : documentWriteMethod;
-    const allowed = writeMethod ? [writeMethod] : ['GET', 'HEAD', 'POST'];
+    const standingJob = /^\/api\/engine\/doc\/standing-jobs\/([^/]+)$/.exec(pathname);
+    const standingJobDelete = standingJob && isUuid(standingJob[1]);
+    if (standingJobDelete && request.method === 'DELETE' && !engineSignIn(env))
+      return json({ error: 'not_found' }, 404);
+    const allowed = writeMethod ? [writeMethod] : ['GET', 'HEAD', 'POST', ...(standingJobDelete ? ['DELETE'] : [])];
     if (!allowed.includes(request.method)) {
       const response = json({ error: 'method_not_allowed' }, 405);
       response.headers.set('allow', allowed.join(', '));
@@ -1382,7 +1398,8 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
       if (command?.require_open === true && (!await routeToEngine(env, DEALS) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
         return json({ error: 'reload_deals' }, 409);
     }
-    if (documentWriteMethod && (!await routeToEngine(env, DEALS) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
+    const documentBoard = leadUpload || documentRecord === 'leads' ? LEADS : DEALS;
+    if (documentWriteMethod && (!await routeToEngine(env, documentBoard) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
       return json({ error: 'not_found' }, 404);
     const website = /^\/api\/engine\/deals\/[^/]+\/client-website(\/open)?$/.exec(pathname);
     if (website && (!await routeToEngine(env, DEALS) || (!website[1] && !await routeToEngine(env, NEXT_DEAL_SAVES))))
@@ -1403,8 +1420,9 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
       || introductionDoor;
     if (nextDealsOnly && (!await routeToEngine(env, DEALS) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
       return json({ error: 'not_found' }, 404);
-    // Party saves and their read land in the new database, so they follow the Clients and Vendors switch.
+    // Party saves and reads from the new database follow the Clients and Vendors switch.
     const partyDoor = (request.method === 'POST' && /^\/api\/engine\/(?:parties|clients|vendors|party-links)(?:\/[0-9a-fA-F-]{36})?$/.test(pathname))
+      || /^\/api\/engine\/vendors\/[^/]+\/emails\/[^/]+$/.test(pathname)
       || (request.method === 'POST' && introductionDoor)
       || /^\/api\/engine\/parties\/[0-9a-fA-F-]{36}$/.test(pathname)
       // Link's search names no role, so it reads the new database; a Deals client search names its role.
@@ -1422,7 +1440,8 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
         (prospectSave && !prospectDestination && !prospectWrite)))
       return json({ error: 'not_found' }, 404);
     try {
-      const forwarded = new Request(request, { redirect: 'manual' });
+      if (leadUpload) url.searchParams.delete('record');
+      const forwarded = new Request(leadUpload ? new Request(url, request) : request, { redirect: 'manual' });
       if (prospectDestination) {
         url.pathname = prospectDestination;
         return await engineFetch(new Request(url, forwarded), env);

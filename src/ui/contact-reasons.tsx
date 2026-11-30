@@ -39,16 +39,12 @@ const sources: Record<string, string> = {
   "recorder-baldwin-al": "Baldwin County recorder",
   "recorder-other": "Other county recorders",
 };
-function ReasonCard({ row, home }: { row: Card; home: boolean }) {
+function ReasonCard({ row }: { row: Card }) {
   const [reason, basis] = kinds[row.kind];
   const followUp = row.route === "relationship_follow_up";
   const title = followUp ? `Follow up with ${row.client_refs[0] || "client"}` : row.name;
   const clientId = row.client_ids[0];
-  const href = home
-    ? "/leads#contactReasons"
-    : followUp && clientId
-      ? `/clients?record=${encodeURIComponent(clientId)}`
-      : null;
+  const href = followUp && clientId ? `/clients?record=${encodeURIComponent(clientId)}` : null;
   const date = new Date(`${row.evidence_date}T12:00:00Z`).toLocaleDateString("en-US", {
     timeZone: "UTC",
     month: "short",
@@ -151,11 +147,6 @@ function ContactReasons({ payload, error, busy, retired, home, visibleCount }: S
     <>
       <header className={home ? "home-panel-head" : "section-heading"}>
         <h2>Reasons to reach out</h2>
-        {home && (
-          <a className="home-plain-link" data-reason-key="all" href="/leads#contactReasons">
-            All reasons
-          </a>
-        )}
       </header>
       {retired ? (
         <p role="status">Sign in to view contact reasons.</p>
@@ -302,11 +293,7 @@ function ContactReasons({ payload, error, busy, retired, home, visibleCount }: S
                 </>
               )}
               <div className="contact-reason-list">
-                {shown.length ? (
-                  shown.map((row) => <ReasonCard key={row.id} row={row} home={home} />)
-                ) : (
-                  <p>{emptyMessage}</p>
-                )}
+                {shown.length ? shown.map((row) => <ReasonCard key={row.id} row={row} />) : <p>{emptyMessage}</p>}
               </div>
               {rows.length > visibleCount && (
                 <button type="button" className="btn home-outline" data-reason-key="show" data-show-reasons>
@@ -356,13 +343,6 @@ export function createContactReasonsView(host: HTMLElement) {
   return {
     render(state: State) {
       flushSync(() => root.render(<ContactReasons {...state} />));
-      // Pages that summarize the panel count the reasons it shows, which only the parser knows.
-      const shown =
-        state.payload && !state.retired
-          ? { count: state.payload.cards.length, more: Boolean(state.payload.next_cursor) }
-          : null;
-      const Shown = host.ownerDocument.defaultView?.CustomEvent ?? CustomEvent;
-      host.dispatchEvent(new Shown("contact-reasons-shown", { detail: shown }));
     },
     dispose() {
       flushSync(() => root.unmount());

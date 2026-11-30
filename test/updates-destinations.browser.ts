@@ -1581,3 +1581,87 @@ for (const action of ["reply", "make-step"] as const) {
     assert.equal(await panel.getByRole("button", { name: "Make it my step", exact: true }).count(), 0);
   });
 }
+
+test("Mixed Updates open the exact Doc skill question and result", async (t) => {
+  const chat = "00000000-0000-4000-8000-000000000061";
+  const target = { kind: "deal", id: deal };
+  const docRows = (
+    [
+      ["doc_skill_question", "Doc has a question", "Answer Doc", "00000000-0000-4000-8000-000000000062"],
+      ["doc_skill_result", "Doc’s result is ready", "Open result", "00000000-0000-4000-8000-000000000063"],
+    ] as const
+  ).map(([kind, title, primary_action, turn_id]) => ({
+    ...seen,
+    source_id: turn_id,
+    kind,
+    kind_label: "Update",
+    title,
+    primary_action,
+    open_url: `/doc-chats?chat=${chat}&turn=${turn_id}`,
+    doc_skill: { target, conversation_id: chat, turn_id },
+  }));
+  const conversation = { id: chat, title: "Example Doc skill", created_at: unread.activity_at };
+  const fixture = await startWorkerFixture({
+    assets,
+    env: {
+      PARTNER_SIGN_IN: "engine",
+      WORKSPACE_COMMAND_CENTER_READ_ENABLED: "true",
+      ENGINE_ROUTING: { get: async () => "on" },
+      PARTNER_APP: {
+        async fetch(request: globalThis.Request) {
+          switch (new URL(request.url).pathname) {
+            case "/auth/session":
+              return Response.json({ actor: { slug: "joe" }, csrf_token: "synthetic" });
+            case "/api/engine/updates":
+              return Response.json({ unread_count: 1, updates: [unread, ...docRows] });
+            case "/api/engine/updates/changes":
+              return Response.json({ changes: [], next_before: null });
+            case "/api/engine/preferences":
+              return Response.json(preferences);
+            case "/api/engine/doc/conversations":
+              return Response.json({ conversations: [conversation], next_before: null });
+            case `/api/engine/doc/conversations/${chat}`:
+              return Response.json({
+                conversation,
+                turns: docRows.map(({ source_id, title }, index) => ({
+                  id: source_id,
+                  position: index + 1,
+                  created_at: unread.activity_at,
+                  idempotency_key: source_id,
+                  question: title,
+                  state: "answered",
+                  context: null,
+                  draft_review: null,
+                  waiting_reason: null,
+                  confirmation: null,
+                  answer: { kind: "answer", text: `Reply for ${title}`, sources: [], proposal: null },
+                })),
+              });
+            default:
+              return Response.json({}, { status: 404 });
+          }
+        },
+      },
+    },
+  });
+  t.after(() => fixture.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await page.context().addInitScript(() => {
+    localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ walkthroughSeen: { joe: true } }));
+    if (location.pathname !== "/doc-chats") return;
+    const url = new URL(location.href);
+    url.searchParams.set("mode", "live");
+    history.replaceState(null, "", url);
+  });
+  await page.goto(`${fixture.origin}/updates?mode=live`);
+  await page.getByRole("button", { name: unread.title }).waitFor({ timeout: 5000 });
+  for (const item of docRows) {
+    const link = page.getByRole("link", { name: item.primary_action });
+    assert.equal(await link.getAttribute("href"), item.open_url);
+    const [opened] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+    await opened.locator("li:focus").getByText(`Reply for ${item.title}`, { exact: true }).waitFor({ timeout: 5000 });
+    await opened.close();
+  }
+});

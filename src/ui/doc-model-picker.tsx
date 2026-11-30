@@ -13,6 +13,17 @@ const effortNames = {
 
 type Providers = DocPicker["providers"];
 
+export function secondOpinionProviders(providers: Providers, original: DocChoice | null): Providers {
+  return providers
+    .filter(({ provider, readiness }) => readiness === "ready" && (provider === "claude" || provider === "codex"))
+    .flatMap((report) => {
+      if (report.provider !== original?.provider) return [report];
+      if (!original.model) return [];
+      const models = report.models.filter(({ id }) => id !== original.model);
+      return models.length ? [{ ...report, models }] : [];
+    });
+}
+
 function selectable(providers: Providers, choice: DocChoice | null, excluded: DocChoice | null) {
   return providers.filter(
     ({ provider, readiness }) =>
@@ -36,24 +47,29 @@ function ChoiceFields({
   other,
   providers,
   onChange,
+  requireModelFor,
 }: {
-  name: "First" | "Second";
+  name: "First" | "Second" | "Opinion";
   choice: DocChoice | null;
-  other: DocChoice | null;
+  other?: DocChoice | null;
   providers: Providers;
   onChange: (choice: DocChoice | null) => void;
+  requireModelFor?: DocChoice["provider"] | undefined;
 }) {
-  const options = selectable(providers, choice, other);
+  const opinion = name === "Opinion";
+  const options = selectable(providers, choice, other ?? null);
   const models = options.find(({ provider }) => provider === choice?.provider)?.models ?? [];
   const model = models.find(({ id }) => id === choice?.model);
+  const requireModel = !!choice && choice.provider === requireModelFor;
   const efforts = new Set(model?.efforts ?? models.flatMap(({ efforts }) => efforts));
+  const fieldLabel = (field: string) => (opinion ? field : `${name} ${field.toLowerCase()}`);
   return (
     <fieldset className="doc-chat__model-fields">
-      <legend>{name} choice</legend>
+      {!opinion && <legend>{name} choice</legend>}
       <label>
         Provider
         <select
-          aria-label={`${name} provider`}
+          aria-label={fieldLabel("Provider")}
           value={choice?.provider ?? ""}
           onChange={(event) => {
             const { data: provider } = docProvider.safeParse(event.currentTarget.value);
@@ -61,7 +77,7 @@ function ChoiceFields({
           }}
         >
           {!choice || name === "Second" ? (
-            <option value="">{name === "First" ? "Choose a provider" : "None"}</option>
+            <option value="">{name === "Second" ? "None" : "Choose a provider"}</option>
           ) : null}
           {options.map(({ provider }) => (
             <option key={provider} value={provider}>
@@ -75,11 +91,13 @@ function ChoiceFields({
           <label>
             Model
             <select
-              aria-label={`${name} model`}
+              aria-label={fieldLabel("Model")}
               value={choice.model ?? ""}
               onChange={(event) => onChange({ ...choice, model: event.currentTarget.value || null, effort: null })}
             >
-              <option value="">Default</option>
+              <option value="" disabled={requireModel}>
+                {requireModel ? "Choose a model" : "Default"}
+              </option>
               {models.map(({ id, label }) => (
                 <option key={id} value={id}>
                   {label}
@@ -90,8 +108,9 @@ function ChoiceFields({
           <label>
             Effort
             <select
-              aria-label={`${name} effort`}
+              aria-label={fieldLabel("Effort")}
               value={choice.effort ?? ""}
+              disabled={requireModel && !model}
               onChange={(event) =>
                 onChange({ ...choice, effort: docEffort.safeParse(event.currentTarget.value).data ?? null })
               }
@@ -109,6 +128,90 @@ function ChoiceFields({
         </>
       )}
     </fieldset>
+  );
+}
+
+export function SecondOpinionPicker({
+  providers,
+  originalProvider,
+  onClose,
+  onAsk,
+}: {
+  providers: Providers;
+  originalProvider: DocChoice["provider"] | undefined;
+  onClose: () => void;
+  onAsk: (choice: DocChoice) => Promise<string | undefined>;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [choice, setChoice] = useState<DocChoice | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const available = choice && currentChoice(providers, choice);
+  const valid =
+    choice &&
+    providers.some(({ provider }) => provider === choice.provider) &&
+    (choice.model !== null || choice.provider !== originalProvider) &&
+    available?.model === choice.model &&
+    available.effort === choice.effort;
+
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+
+  async function ask() {
+    if (!choice || !valid || asking) return;
+    setAsking(true);
+    setFailure(undefined);
+    try {
+      const refusal = await onAsk(choice);
+      if (refusal) setFailure(refusal);
+      else dialog.current?.close();
+    } catch {
+      setFailure("The second opinion couldn’t be requested. Try again.");
+    } finally {
+      setAsking(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="doc-chat__picker"
+      aria-labelledby="docOpinionPickerTitle"
+      onClose={onClose}
+      onCancel={(event) => {
+        if (asking) event.preventDefault();
+      }}
+    >
+      <header>
+        <strong id="docOpinionPickerTitle">Get a second opinion</strong>
+        <button type="button" className="btn" disabled={asking} onClick={() => dialog.current?.close()}>
+          Close
+        </button>
+      </header>
+      <form
+        className="doc-chat__model-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void ask();
+        }}
+      >
+        <ChoiceFields
+          name="Opinion"
+          choice={choice}
+          providers={providers}
+          requireModelFor={originalProvider}
+          onChange={(next) => {
+            setChoice(next);
+            setFailure(undefined);
+          }}
+        />
+        {failure && <p role="alert">{failure}</p>}
+        <button type="submit" className="btn" disabled={!valid || asking}>
+          Ask for a second opinion
+        </button>
+      </form>
+    </dialog>
   );
 }
 
