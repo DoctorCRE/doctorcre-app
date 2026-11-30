@@ -1902,13 +1902,19 @@ async function swipeReviewTo(review: Locator, target: Locator, label: string) {
       const down = box.y > panel.y + panel.height / 2;
       const x = Math.round(panel.x + panel.width - 24);
       const y = Math.round(panel.y + panel.height * (down ? 0.8 : 0.2));
-      await input.send("Input.synthesizeScrollGesture", {
-        x,
-        y,
-        yDistance: Math.round(panel.height * (down ? -0.55 : 0.55)),
-        gestureSourceType: "touch",
-        speed: 1600,
-      });
+      const distance = Math.round(panel.height * (down ? -0.55 : 0.55));
+      const start = Date.now() / 1000;
+      await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }], timestamp: start });
+      for (const step of [1, 2, 3, 4]) {
+        await input.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x, y: y + Math.round((distance * step) / 4) }],
+          timestamp: start + step * 0.05,
+        });
+      }
+      // Lift after a stationary finger, so momentum cannot carry a reached control out of view.
+      await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [], timestamp: start + 0.4 });
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     }
     assert.ok(await reviewTargetInView(target), `Swiping the review brings ${label} into view`);
   } finally {

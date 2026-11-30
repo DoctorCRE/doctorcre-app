@@ -1,4 +1,4 @@
-import { filedSendOutcomeHtml } from "./ui-deal-activity.generated.js";
+import { filedSendOutcomeHtml } from "./ui-send-outcome.generated.js";
 import { formatCalendarDate, partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
 import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
 import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";

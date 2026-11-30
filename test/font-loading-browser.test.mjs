@@ -69,4 +69,5 @@ test('Home applies available font CSS before the application modules finish down
     assert.equal(await page.locator('#homeRoot[data-home-ready]').count(), 0);
   } finally { release(); }
   await page.locator('.home-slice [data-inbox-row] h3 a').first().waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Home', exact: true }).count(), 1);
 });

@@ -80,6 +80,7 @@ export const UI_ENTRIES = {
   'ui-inbox': 'inbox-entry',
   'ui-email-fold': 'home/email-signature',
   'ui-deal-activity': 'deal-activity',
+  'ui-send-outcome': 'send-outcome',
   'ui-deal-overview-side': 'deal-overview-side',
   'ui-home-today': 'home/today-panel',
   'ui-step-repeat': 'step-repeat',
