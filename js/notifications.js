@@ -1043,6 +1043,18 @@ async function boot() {
       if (!session.revoked) signIns.textContent = "Couldn't load sign-ins.";
     });
   }
+  const claudeConnections = $("claudeConnections");
+  if (claudeConnections && session && document.documentElement.dataset.partnerSignIn === "engine") {
+    void import("./ui-own-claude.generated.js").then(({ mountClaudeConnections }) => {
+      if (session.revoked) return;
+      const view = mountClaudeConnections(claudeConnections, {
+        request: (path, init) => session.fetch(path, init, { recheckForbidden: init?.method === "POST" }),
+      });
+      window.addEventListener("doctorcre-session-invalidated", view.dispose, { once: true });
+    }).catch(() => {
+      if (!session.revoked) claudeConnections.textContent = "Couldn't load Claude connections.";
+    });
+  }
   if (docLink && session) {
     void session.verify().then(async () => {
       if (!session.engineSignIn) return;

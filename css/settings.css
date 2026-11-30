@@ -84,10 +84,10 @@ label.setting-row { cursor: pointer; transition: background-color var(--duration
 
 .doc-preference-settings .action-policy-row { min-width: 0; margin: 0; border-inline: 0; border-top: 0; }
 
-#signIns ul { margin: 0; padding: 0; list-style: none; }
-#signIns > .btn { margin-top: var(--space-3); }
-#signIns > [role="status"] { margin: var(--space-2) 0 0; color: var(--fg-muted); }
-#signIns > [role="status"]:empty { display: none; }
+#signIns ul, #claudeConnections ul { margin: 0; padding: 0; list-style: none; }
+#signIns > .btn, #claudeConnections > .btn { margin-top: var(--space-3); }
+#signIns > [role="status"], #claudeConnections > [role="status"] { margin: var(--space-2) 0 0; color: var(--fg-muted); }
+#signIns > [role="status"]:empty, #claudeConnections > [role="status"]:empty { display: none; }
 .sign-ins-current { display: inline-block; margin-inline-start: var(--space-2); padding: 0 var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-round); color: var(--fg-muted); font-size: var(--font-size-1); }
 .sign-ins-confirm { box-sizing: border-box; max-width: 420px; padding: var(--space-5); }
 .sign-ins-confirm h3 { margin: 0 0 var(--space-4); overflow-wrap: anywhere; }

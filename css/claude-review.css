@@ -1,0 +1,211 @@
+/* Standalone Claude proposal review: one centered card on the token palette. */
+
+.review-shell {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: var(--space-5) var(--space-4);
+}
+
+.review-card {
+  display: grid;
+  gap: var(--space-4);
+  width: min(640px, 100%);
+  padding: var(--space-6);
+  min-width: 0;
+}
+
+.review-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+
+.review-header-text {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.review-card h1 {
+  font-size: var(--font-size-4);
+}
+
+.review-card h2 {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+  font-weight: var(--font-weight-strong);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.review-meta {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+  line-height: var(--line-height-body);
+}
+
+.review-meta strong {
+  color: var(--fg);
+  font-weight: var(--font-weight-strong);
+}
+
+.review-section {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.review-record {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: var(--hairline-width) solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+  min-width: 0;
+}
+
+.review-record-link {
+  color: var(--accent-ink);
+  font-weight: var(--font-weight-strong);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.review-fields {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-3);
+  border: var(--hairline-width) solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+  min-width: 0;
+}
+
+.review-field {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.review-field dt {
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+  font-weight: var(--font-weight-strong);
+}
+
+.review-field dd {
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--font-size-2);
+  line-height: var(--line-height-body);
+  overflow-wrap: anywhere;
+}
+
+.review-quote {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--hairline-strong);
+  background: var(--surface-1);
+  border-radius: 0 var(--radius-1) var(--radius-1) 0;
+  color: var(--fg);
+  font-size: var(--font-size-2);
+  line-height: var(--line-height-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.review-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.review-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-3);
+  border: var(--hairline-width) solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: var(--font-size-2);
+  line-height: var(--line-height-body);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.review-item-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.review-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--space-2);
+  border: var(--hairline-width) solid var(--hairline-strong);
+  border-radius: var(--radius-round);
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+  font-weight: var(--font-weight-strong);
+  white-space: nowrap;
+}
+
+.review-version {
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-1);
+  white-space: nowrap;
+}
+
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+}
+
+.review-status {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--font-size-2);
+  line-height: var(--line-height-body);
+  overflow-wrap: anywhere;
+}
+
+.review-status:empty {
+  display: none;
+}
+
+@media (max-width: 559px) {
+  .review-shell {
+    padding: var(--space-4) var(--space-3);
+  }
+
+  .review-card {
+    padding: var(--space-5) var(--space-4);
+  }
+
+  .review-actions .btn {
+    flex: 1 1 140px;
+  }
+}
