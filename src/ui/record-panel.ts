@@ -43,6 +43,8 @@ const entrySchema = pointSchema.extend({
   beside: pointSchema.nullable(),
 });
 
+const sessionSchema = entrySchema.pick({ partner: true, scope: true });
+
 type Position = z.infer<typeof positionSchema>;
 type Origin = z.infer<typeof originSchema>;
 type Point = z.infer<typeof pointSchema>;
@@ -147,6 +149,24 @@ function panelState(state: unknown) {
   return own.success ? own.data.recordPanel : null;
 }
 
+function partnerSessionScope(win: Window, partner: string | null) {
+  const key = "doctorcre.recordPanel.sessionScope";
+  const scope = win.crypto.randomUUID();
+  try {
+    const { sessionStorage } = win;
+    if (partner === null) {
+      sessionStorage.removeItem(key);
+    } else {
+      const saved = sessionSchema.safeParse(JSON.parse(sessionStorage.getItem(key) ?? "null"));
+      if (saved.success && saved.data.partner === partner) return saved.data.scope;
+      sessionStorage.setItem(key, JSON.stringify({ partner, scope }));
+    }
+  } catch {
+    // History stays usable within this document when session storage is blocked.
+  }
+  return scope;
+}
+
 function button(document: Document, label: string, action: () => void) {
   const control = document.createElement("button");
   control.type = "button";
@@ -169,12 +189,13 @@ export function mountRecordPanel(options: Options) {
   const route = (path: string) => routeOf(url(path), options.hostFor(url(path)));
   const fallback = (path: string) => hostUrl(url(path), options.hostFor(url(path)));
   let partner = options.partner;
+  let sessionScope = partnerSessionScope(win, partner);
+  const belongsToPartnerSession = (saved: Entry) => saved.partner === partner && saved.scope === sessionScope;
   const restored = panelState(history.state);
   const initialPath = pathOf(new URL(location.href));
   const allowedPath =
-    partner && (!restored || restored.partner === partner) ? initialPath : pathOf(fallback(initialPath));
-  const initialEntry = restored?.partner === partner && restored.path === allowedPath ? restored : null;
-  let sessionScope = initialEntry?.scope ?? win.crypto.randomUUID();
+    partner && (!restored || belongsToPartnerSession(restored)) ? initialPath : pathOf(fallback(initialPath));
+  const initialEntry = restored?.path === allowedPath && belongsToPartnerSession(restored) ? restored : null;
   let latestIndex = initialEntry?.index ?? -1;
   const newEntry = (path: string): Entry => ({
     partner,
@@ -449,7 +470,7 @@ export function mountRecordPanel(options: Options) {
     const revision = ++popVersion;
     const path = pathOf(new URL(location.href));
     const incoming = panelState(event.state);
-    const matching = incoming?.path === path && incoming.partner === partner && incoming.scope === sessionScope;
+    const matching = incoming?.path === path && belongsToPartnerSession(incoming);
     const target = matching ? incoming : null;
     const approved =
       traversal &&
@@ -468,16 +489,18 @@ export function mountRecordPanel(options: Options) {
     }
     if (revision !== popVersion || entry !== from || leaving) return;
 
+    const origin = currentOrigin();
     if (target) {
-      const origin = currentOrigin();
       const restore = origin?.index === target.index && origin.path === path ? origin : null;
       if (target.index < entry.index) rememberClose(path);
       show(target, restore);
       return;
     }
     const next = newEntry(incoming ? pathOf(fallback(path)) : path);
+    const restore = !incoming && selection.mode === "beside" && origin?.path === path ? origin : null;
     if (incoming) store(next, "replaceState");
-    show(next);
+    else rememberClose(path);
+    show(next, restore);
   }
 
   function openBeside(exact: PanelSelection, returnKey: string | null) {
@@ -638,7 +661,7 @@ export function mountRecordPanel(options: Options) {
     setPartner(next: string | null) {
       if (next === partner) return;
       partner = next;
-      sessionScope = win.crypto.randomUUID();
+      sessionScope = partnerSessionScope(win, partner);
       confirmation = null;
       lastClosed = null;
       traversal = null;

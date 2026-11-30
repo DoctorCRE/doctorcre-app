@@ -317,7 +317,7 @@ for (const width of [390, 1440]) {
   });
 
   for (const historyMode of ["entry keys", "legacy history"]) {
-    test(`${width}px restores the expanded deal on Back after discarding a dirty Forward (${historyMode})`, async (t) => {
+    test(`${width}px restores the expanded deal after discarding a dirty Forward and reloading Board (${historyMode})`, async (t) => {
       const page = await open(t, width);
       if (historyMode === "legacy history") {
         await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
@@ -340,12 +340,50 @@ for (const width of [390, 1440]) {
       await page.goForward();
       await expect(page).toHaveURL(origin + board);
       await expect(title(page)).toBeHidden();
-      const hostState: unknown = await page.evaluate(() => history.state);
+      assert.deepEqual(await page.evaluate(() => history.state), { host: true });
+
+      await page.reload();
+      await expect(title(page)).toBeHidden();
       await page.goBack();
       await expect(page).toHaveURL(expanded);
       await expect(title(page)).toHaveText("Example deal");
       await expect(recordDraft).toHaveValue("");
-      assert.deepEqual(hostState, { host: true });
+    });
+
+    test(`${width}px restores position and reopens after closing to the host-owned Board (${historyMode})`, async (t) => {
+      const page = await open(t, width);
+      if (historyMode === "legacy history") {
+        await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
+        await page.reload();
+      }
+      await page.locator("#rows").evaluate((list) => {
+        list.scrollTop = 47;
+      });
+      await fixture(page, "step");
+      const beside = `${origin + board}&beside=deal%3Adeal-one&beside-source=next_step%3Astep-one`;
+      await expect(page).toHaveURL(beside);
+      await page.getByRole("button", { name: "Open as page" }).click();
+      await expect(page).toHaveURL(`${origin}/deals?deal=deal-one`);
+
+      await page.evaluate(() => history.go(-2));
+      await expect(page).toHaveURL(origin + board);
+      await expect(title(page)).toBeHidden();
+      await fixture(page, "unmanageHost");
+      await page.goForward();
+      await expect(page).toHaveURL(beside);
+      await expect(title(page)).toHaveText("Example deal");
+      await fixture(page, "movePosition");
+
+      await close(page);
+      await expect(page).toHaveURL(origin + board);
+      await expect(title(page)).toBeHidden();
+      assert.deepEqual(await page.evaluate(() => history.state), { host: true });
+      assert.deepEqual(await fixture(page, "position"), { folds: ["Legal"], loadedExtent: 30, scroll: 47 });
+      await expect(page.locator("#deal")).toBeFocused();
+      await expect(reopen(page)).toBeVisible();
+      await reopen(page).click();
+      await expect(page).toHaveURL(beside);
+      await expect(title(page)).toHaveText("Example deal");
     });
 
     test(`${width}px keeps editing after Forward to an unmanaged entry with the original Board URL (${historyMode})`, async (t) => {
