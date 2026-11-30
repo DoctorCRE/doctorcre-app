@@ -819,6 +819,18 @@ test("Calendar at 390×844 blocks bare N and restores modal day focus after Cmd+
   assert.equal(await isFocused(plus), true);
 });
 
+test("Calendar at 390×844 opens Add deal from Cmd+K and closes the day", async (t) => {
+  const { page, panel, chord } = await openCalendarDay(t, 390);
+  assert.equal(await panel.evaluate((node) => node.matches(":modal")), true);
+  await page.keyboard.press(chord);
+  await switcher(page).getByRole("option", { name: "New deal", exact: true }).click();
+  await page.getByRole("dialog", { name: "Add deal" }).getByRole("textbox", { name: "Deal name" }).waitFor();
+
+  await page.goBack();
+  await page.waitForURL("**/calendar?view=month&d=2026-10-01");
+  await panel.waitFor({ state: "hidden" });
+});
+
 const leadDrawerId = "30000000-0000-0000-0000-000000000001";
 const leadPartyId = "30000000-0000-0000-0000-000000001000";
 const vendorDrawerId = "00000000-0000-4000-8000-000000000001";
