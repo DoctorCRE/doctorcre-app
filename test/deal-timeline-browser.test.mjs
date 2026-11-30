@@ -154,12 +154,18 @@ test('update form offers the current next action and date at phone width', async
   assert.ok((await field.boundingBox()).height >= 44);
  }
  assert.equal(await page.locator('#recordPanel').evaluate(e=>e.scrollWidth<=e.clientWidth),true);
- for (const label of ['Next step','Next date']) {
+ const quickDates=form.getByRole('group',{name:'Quick dates',exact:true});
+ const tabOrder=[
+  form.getByLabel('Next step'),
+  ...['Today','Tomorrow','Next Monday','In 2 weeks','End of month'].map(name=>quickDates.getByRole('button',{name,exact:true})),
+  form.getByLabel('Next date'),
+  form.getByLabel('Choose a date',{exact:true}),
+  form.getByRole('button',{name:'Add update',exact:true}),
+ ];
+ for (const control of tabOrder) {
   await page.keyboard.press('Tab');
-  assert.equal(await form.getByLabel(label).evaluate(e=>e===document.activeElement),true);
+  assert.equal(await control.evaluate(e=>e===document.activeElement),true);
  }
- for (let i=0; i<4 && !await form.getByRole('button',{name:'Add update'}).evaluate(e=>e===document.activeElement); i++) await page.keyboard.press('Tab');
- assert.equal(await form.getByRole('button',{name:'Add update'}).evaluate(e=>e===document.activeElement),true);
 });
 
 for (const timezoneId of ['UTC','America/Chicago','America/Los_Angeles','Asia/Tokyo']) test(`Central deadline browser boundaries in ${timezoneId}`, async t => {

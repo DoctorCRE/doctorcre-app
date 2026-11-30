@@ -95,7 +95,7 @@ for (const width of [1440, 390]) {
     const detail = page.locator('#recordPanel');
     const caption = (scope, text) => scope.getByText(text, { exact: true });
     const capture = (locator, name) => locator.screenshot({ path: join(evidence, `deal-captions-${width}-${name}.png`) });
-    const openParked = () => page.getByRole('button', { name: 'Parked', exact: true }).click();
+    const parkedToggle = page.getByRole('button', { name: 'Parked', exact: true });
     const openDetail = async row => {
       const title = row.operating_state === 'parked' ? caption(card(row), row.name)
         : card(row).getByRole('button', { name: row.name, exact: true });
@@ -106,10 +106,12 @@ for (const width of [1440, 390]) {
     const parkedPhase = caption(detail.locator('#workspaceFacts'), 'Research · Parked');
     const boardUrl = `${origin}/deals?mode=live`;
     await page.goto(boardUrl);
-    await openParked();
+    await parkedToggle.click();
     await card(automatic).waitFor();
     if (width === 390) {
       await page.getByRole('button', { name: 'List', exact: true }).click();
+      assert.equal(await parkedToggle.getAttribute('aria-pressed'), 'false');
+      await parkedToggle.click();
       const step = caption(card(automatic), legacyStep);
       await step.waitFor();
       assert.equal(await step.getAttribute('title'), legacyStep);
@@ -136,7 +138,7 @@ for (const width of [1440, 390]) {
 
     switches.add('deals-from-engine');
     await page.goto(boardUrl);
-    await openParked();
+    await parkedToggle.click();
     await caption(card(automatic), 'Client paused').waitFor();
     await caption(card(partner), 'Client paused').waitFor();
     await capture(page.locator('.parked-lane'), 'parked');
@@ -246,8 +248,9 @@ for (const width of [1440, 390]) {
 
     switches.add('deals-saves-from-engine');
     await page.goto(`${boardUrl}&view=list`);
-    await openParked();
+    if (width === 1440) await parkedToggle.click();
     await caption(card(automatic), 'Parked automatically').waitFor({ timeout: 5000 });
+    assert.equal(await parkedToggle.getAttribute('aria-pressed'), 'true');
     const refreshedBoard = page.waitForResponse(response => revivals === 1 && response.url().endsWith('/mcp')
       && response.request().postDataJSON()?.params?.name === 'deal-room-board');
     await card(automatic).getByRole('button', { name: 'Revive', exact: true }).click();

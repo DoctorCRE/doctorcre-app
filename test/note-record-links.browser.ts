@@ -96,7 +96,7 @@ for (const width of [1440, 390])
       return route.fulfill({ json });
     });
     await page.goto(`${server?.origin}/clients?all=true&mode=live`);
-    await page.locator(".record-row").first().click();
+    await page.locator(".record-row").getByText("Demo Practice 01", { exact: true }).click();
     const section = page
       .getByRole(width < 768 ? "dialog" : "complementary", { name: /Demo Practice 01/ })
       .locator(".client-note");
@@ -121,7 +121,7 @@ test("a named record in a lead plan opens that record", async (t) => {
     }),
   });
   await page.goto("http://localhost/leads");
-  await page.locator(".lead-card").first().click();
+  await page.locator(".lead-card").first().locator(".lead-open").click();
   await page.locator("#detailStage").waitFor();
   const plans = page.locator("#detailBody .detail-panel", {
     has: page.getByRole("heading", { name: "Plans", exact: true }),
