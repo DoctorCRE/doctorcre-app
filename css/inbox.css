@@ -181,3 +181,30 @@ body{margin:0;min-height:100vh;background:var(--ground);color:var(--fg);font-fam
 .inbox-snooze.drop-reason .drop-chip:hover { background: var(--surface-3); border-color: var(--hairline-strong); }
 .drop-reason-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
 .inbox-snooze.drop-reason .drop-reason-actions button { margin: 0; min-height: var(--touch); padding: 0 var(--space-3); font-size: var(--font-size-1); }
+
+.home-cover-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block-end: var(--space-2);
+}
+.home-cover-toolbar h2 { margin: 0; font-size: var(--font-size-3); }
+.home-cover-notice { margin-block-end: var(--space-2); }
+.home-cover-notice p { margin-block: var(--space-2); }
+.home-covered-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  margin-block-start: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.home-covered > a { align-self: start; margin-block-end: var(--space-2); }
+.inbox-shell .home-slice > header > .home-cover-entry {
+  margin-inline-start: auto;
+  white-space: normal;
+  border: 1px solid var(--hairline);
+  color: inherit;
+}

@@ -187,6 +187,7 @@ async function openHome(
     classicScrollbars?: boolean;
     weeklyReview?: typeof reviewItems;
     theme?: "light" | "dark";
+    actor?: "joe" | "dell";
     reviewReads?: ReadonlyMap<string, unknown>;
     failedRead?: "weekly review" | "critical dates";
   } = {},
@@ -200,12 +201,15 @@ async function openHome(
   });
   await page.clock.setFixedTime(new Date("2026-11-25T16:00:00Z"));
   await page.addInitScript(
-    (theme) =>
-      localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ walkthroughSeen: { joe: true }, theme })),
-    right.theme,
+    ({ actor, theme }) =>
+      localStorage.setItem(
+        "doctorcre.visual-preferences",
+        JSON.stringify({ walkthroughSeen: { [actor]: true }, theme }),
+      ),
+    { actor: right.actor ?? "joe", theme: right.theme },
   );
   await page.route("**/auth/session", (route) =>
-    route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic" } }),
+    route.fulfill({ json: { actor: { slug: right.actor ?? "joe" }, csrf_token: "synthetic" } }),
   );
   await page.route(
     (url) => url.pathname === "/" && url.searchParams.get("mode") === "live",
@@ -1793,3 +1797,219 @@ for (const [width, height] of [
     await seeAll.waitFor({ state: "detached" });
     assert.deepEqual(await layout(), { lefts: 3, overflowing: [] }, "three columns again after the walkthrough");
   });
+
+const ownDashboardUrl = "**/api/engine/home/inbox?view=dashboard&contract=home-inbox.v6";
+const coveredGroupTitle = "Follow up on the sample tour";
+const coveredTarget = (n: number, version: number, name: string) => ({
+  item_id: `next_action:${id(n)}`,
+  action_id: id(n),
+  action_version: version,
+  base_version: `${version}:0:inbox`,
+  record_name: name,
+});
+const coveredFirst = coveredTarget(801, 7, "Example Dental");
+const coveredSecond = coveredTarget(802, 13, "Example Therapy");
+const coveredHold = coveredTarget(803, 20, "Example Vision");
+const ineligible = {
+  ...coveredTarget(804, 30, "Example Podiatry"),
+  item_id: `capture_post_call_action:${id(804)}`,
+};
+const coveredGroup = (version: number, taken: boolean) =>
+  card(801, coveredGroupTitle, {
+    ...coveredFirst,
+    action_version: version,
+    primary_action: "Take this",
+    covers: [{ ...coveredFirst, action_version: version }, ...(taken ? [] : [coveredSecond]), ineligible],
+  });
+const coveredHoldCard = card(803, "Check the sample survey", {
+  ...coveredHold,
+  section: "held",
+  hold_until: "2026-12-01T15:00:00Z",
+  returns_at: "2026-12-01T15:00:00Z",
+  waiting_reason: "Held until Dec 1",
+  primary_action: "Take this",
+  covers: [coveredHold],
+});
+
+for (const [width, theme, actor] of [
+  [390, "light", "joe"],
+  [390, "dark", "dell"],
+  [1440, "light", "dell"],
+  [1440, "dark", "joe"],
+] as const) {
+  test(`Covered Home takes only exact shared steps at ${width}px in ${theme}`, async (t) => {
+    const page = await openHome(t, width, 900, [], comingUpDates, busyHome, undefined, { theme, actor });
+    const partner = actor === "joe" ? "Dell" : "Joe";
+    const actorId = id(actor === "joe" ? 1 : 2);
+    const coveredHome = page.getByRole("region", { name: "Covered Home" });
+    let version = 7;
+    let taken = false;
+    let coveredReads = 0;
+    let ownReads = 0;
+    const forbidden: string[] = [];
+    const requests: { path: string; method: string; csrf: string | undefined; body: unknown }[] = [];
+    await page.route(`${ownDashboardUrl}&cover=other`, (route) => {
+      coveredReads++;
+      return route.fulfill({
+        json: {
+          ...dashboard,
+          cover: { user_id: id(actor === "joe" ? 2 : 1), name: partner },
+          reminders: group([coveredGroup(version, taken)]),
+          inbox: group([]),
+          waiting: group([coveredHoldCard]),
+        },
+      });
+    });
+    await page.route(ownDashboardUrl, (route) => {
+      ownReads++;
+      return route.fulfill({
+        json: {
+          ...busyHome,
+          reminders: group(taken ? [card(802, "Follow up on the sample tour for Example Therapy")] : []),
+        },
+      });
+    });
+    await page.route("**/api/engine/next-steps/*/take", (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      requests.push({
+        path,
+        method: request.method(),
+        csrf: request.headers()["x-carr-csrf"],
+        body: request.postDataJSON(),
+      });
+      if (path.endsWith(`/${id(801)}/take`)) {
+        version = 8;
+        return route.fulfill({ status: 409, json: { error: "version_conflict", current_version: version } });
+      }
+      if (path.endsWith(`/${id(803)}/take`))
+        return route.fulfill({ status: 409, json: { error: "open_step_exists", next_step_id: id(805) } });
+      if (path.endsWith(`/${id(802)}/take`)) {
+        if (!taken) {
+          taken = true;
+          return route.fulfill({ status: 503, json: { error: "response_unavailable" } });
+        }
+        return route.fulfill({
+          json: { next_step_id: id(802), owner_party_id: actorId, change_id: 42, replayed: true },
+        });
+      }
+      return route.fulfill({ status: 404, json: { error: "not_found" } });
+    });
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (
+        /^\/api\/engine\/(?:home\/marks|reply-drafts|proposals|doc\/)/.test(path) ||
+        (path === "/mcp" && /save-engine-home-mark|read-engine-home-(?:card|draft)/.test(request.postData() ?? ""))
+      )
+        forbidden.push(path);
+    });
+
+    assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+    await page.getByRole("button", { name: "Cover the other partner" }).click({ timeout: 3000 });
+    await coveredHome.getByRole("heading", { name: `${partner}’s Home` }).waitFor();
+    const returnHome = coveredHome.getByRole("button", { name: "Return to my Home" });
+    assert.ok(await returnHome.isVisible());
+    assert.equal(await page.getByRole("region", { name: "Inbox", exact: true }).count(), 0);
+    assert.equal(await page.getByText(busyReplyTitle, { exact: true }).count(), 0);
+    const markControls = coveredHome.getByRole("button", {
+      name: /^(Flag|Snooze|Wake|Dismiss|Drop|Mark done|Send reply|Review reply|Talk to Doc)\b/,
+    });
+    assert.equal(await markControls.count(), 0);
+    const shared = coveredHome.getByRole("region", { name: "Reminders", exact: true });
+    const take = (record: string) => coveredHome.getByRole("button", { name: `Take this for ${record}`, exact: true });
+    for (const name of ["Example Dental", "Example Therapy"]) {
+      assert.ok(await shared.getByText(name, { exact: true }).isVisible());
+      assert.ok(await take(name).isVisible());
+    }
+    assert.equal(await take("Example Podiatry").count(), 0);
+    assert.ok(await coveredHome.getByText("Held until Dec 1", { exact: true }).isVisible());
+
+    const expectTake = (index: number, actionId: string, baseVersion: number) => {
+      const request = requests[index];
+      assert.equal(request?.path, `/api/engine/next-steps/${actionId}/take`);
+      assert.equal(request.method, "POST");
+      assert.equal(request.csrf, "synthetic");
+      const body = request.body;
+      assert.ok(body && typeof body === "object" && "base_version" in body);
+      assert.match(JSON.stringify(body), /"idempotency_key":"[0-9a-f-]{36}"/);
+      assert.deepEqual(Object.keys(body).sort(), ["base_version", "idempotency_key"]);
+      assert.equal(body.base_version, baseVersion);
+    };
+    const firstRead = coveredReads;
+    await take("Example Dental").click();
+    await coveredHome
+      .getByRole("alert")
+      .filter({ hasText: /step changed/i })
+      .waitFor({ timeout: 3000 });
+    expectTake(0, id(801), 7);
+    assert.ok(coveredReads > firstRead, "the stale step causes a covered read");
+    assert.ok(await take("Example Dental").isVisible());
+    assert.equal(ownReads, 0);
+
+    const nextRead = coveredReads;
+    await take("Example Vision").click();
+    await coveredHome
+      .getByRole("alert")
+      .filter({ hasText: /already have an open step/i })
+      .waitFor({ timeout: 3000 });
+    expectTake(1, id(803), 20);
+    assert.ok(coveredReads > nextRead, "an existing open step causes a covered read");
+    assert.ok(await take("Example Vision").isVisible());
+    assert.equal(taken, false);
+
+    await take("Example Therapy").click();
+    const retry = coveredHome.getByRole("button", { name: "Retry same request" });
+    await retry.waitFor({ timeout: 3000 });
+    expectTake(2, id(802), 13);
+    assert.equal(requests.length, 3, "the browser waits for a partner to retry");
+    await retry.click();
+    await take("Example Therapy").waitFor({ state: "detached", timeout: 3000 });
+    assert.deepEqual(requests[3], requests[2], "the retry uses the same step, version and idempotency key");
+    assert.deepEqual(forbidden, []);
+    assert.equal(requests.length, 4);
+    await returnHome.click();
+    await page.getByText("Follow up on the sample tour for Example Therapy", { exact: true }).waitFor();
+    assert.ok(ownReads > 0, "returning reads your Home without cover");
+    assert.ok(await page.getByRole("region", { name: "Inbox", exact: true }).isVisible());
+    assert.equal(await coveredHome.count(), 0);
+  });
+}
+
+test("Covered Home reads an exact shared card and leaves a private review link unavailable", async (t) => {
+  const page = await openHome(t, 390, 900);
+  const paths: string[] = [];
+  const exactId = `next_action:${id(803)}`;
+  const privateId = `reply_draft:${busyReplyId}`;
+  await page.route(`${ownDashboardUrl}&cover=other`, (route) =>
+    route.fulfill({
+      json: {
+        ...dashboard,
+        cover: { user_id: id(2), name: "Dell" },
+        reminders: group([]),
+        inbox: group([]),
+        waiting: group([]),
+      },
+    }),
+  );
+  await page.route("**/api/engine/home/cards/*", (route) => {
+    const url = new URL(route.request().url());
+    paths.push(decodeURIComponent(url.pathname) + url.search);
+    return route.fulfill(
+      decodeURIComponent(url.pathname).endsWith(exactId) && url.search === "?cover=other"
+        ? { json: coveredHoldCard }
+        : { status: 404, json: { error: "not_found" } },
+    );
+  });
+  await page.goto(`${server.origin}/?mode=live&cover=other&card=${exactId}`);
+  await page.getByRole("button", { name: "Take this for Example Vision" }).waitFor({ timeout: 3000 });
+  assert.deepEqual(paths, [`/api/engine/home/cards/${exactId}?cover=other`]);
+
+  await page.goto(`${server.origin}/?mode=live&cover=other&card=${privateId}`);
+  const coveredHome = page.getByRole("region", { name: "Covered Home" });
+  await coveredHome.getByText("This shared step is unavailable.").waitFor({ timeout: 3000 });
+  assert.equal(await page.getByRole("region", { name: "Inbox", exact: true }).count(), 0);
+  assert.equal(await coveredHome.getByRole("button", { name: /Take this|Review|Send/ }).count(), 0);
+  assert.ok(paths.every((path) => path.endsWith("?cover=other")));
+  await coveredHome.getByRole("button", { name: "Return to my Home" }).click();
+  await page.getByRole("region", { name: "Inbox", exact: true }).waitFor();
+});

@@ -98,6 +98,7 @@ export function HomeTile({
   expanded,
   setExpanded,
   preview = tilePreviewCount,
+  action,
 }: {
   title: string;
   count: number;
@@ -106,6 +107,7 @@ export function HomeTile({
   expanded: boolean;
   setExpanded: (expanded: boolean) => void;
   preview?: number;
+  action?: ReactNode;
 }) {
   return (
     <section className="home-slice" aria-label={title}>
@@ -113,6 +115,7 @@ export function HomeTile({
         <h2 tabIndex={-1}>
           {title} <span>{detail ? `${count} · ${detail}` : count}</span>
         </h2>
+        {action}
         {count > preview && (
           <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
             {expanded ? "Show less" : `See all ${count}`}
@@ -163,7 +166,7 @@ export function useTileRows(items: readonly InboxItem[], pinned: InboxItem | nul
   return grouped ? [...visible].sort(byGroup) : visible;
 }
 
-export function CardTile({
+export function CardTile<Item extends InboxItem>({
   title,
   rows,
   count: live,
@@ -172,16 +175,18 @@ export function CardTile({
   row,
   after = [],
   grouped = false,
+  action,
 }: {
   title: string;
   /** From useTileRows. */
-  rows: readonly InboxItem[];
+  rows: readonly Item[];
   count: number;
   pinned?: InboxItem | null;
   current: string | undefined;
-  row: (item: InboxItem) => ReactNode;
+  row: (item: Item) => ReactNode;
   after?: ReactNode[];
   grouped?: boolean;
+  action?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [unfolded, setUnfolded] = useState(false);
@@ -202,6 +207,7 @@ export function CardTile({
       expanded={expanded}
       setExpanded={setExpanded}
       preview={preview}
+      action={action}
     >
       {grouped
         ? groups.slice(0, 3).map((group) => {

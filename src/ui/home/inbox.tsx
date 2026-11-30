@@ -307,6 +307,39 @@ const cover = (value: unknown): value is Cover =>
   Number.isSafeInteger(value.action_version) &&
   Number(value.action_version) >= 0 &&
   (value.record_name === undefined || value.record_name === null || typeof value.record_name === "string");
+export type CoveredStep = Pick<Cover, "action_id" | "action_version" | "record_name">;
+export type CoveredCard = InboxItem & { takeable: readonly CoveredStep[] };
+
+function isCoveredStep(value: unknown): value is CoveredStep {
+  return (
+    object(value) &&
+    uuid(value.action_id) &&
+    (value.item_id === undefined || value.item_id === `next_action:${value.action_id}`) &&
+    typeof value.action_version === "number" &&
+    Number.isSafeInteger(value.action_version) &&
+    value.action_version >= 0 &&
+    (value.record_name === null || text(value.record_name))
+  );
+}
+
+export function parseCoveredCard(value: unknown): CoveredCard | null {
+  if (
+    !object(value) ||
+    value.source_type !== "next_action" ||
+    value.kind_label !== "Task" ||
+    value.source_state !== "needs_attention" ||
+    (value.section !== "inbox" && value.section !== "held") ||
+    value.primary_action !== "Take this" ||
+    value.checklist_item_ref ||
+    !Array.isArray(value.covers)
+  )
+    return null;
+  const takeable = [...new Map(value.covers.filter(isCoveredStep).map((step) => [step.action_id, step])).values()];
+  if (!takeable.length) return null;
+  const { covers: _covers, ...step } = value;
+  return { ...parseEngineDashboardCard({ ...step, primary_action: "Open" }, {}), takeable };
+}
+
 // Until the engine groups steps, a card without covers is just its own step.
 function parseCovers(value: unknown, itemId: string): readonly [Cover, Cover, ...Cover[]] | undefined {
   if (value === undefined) return undefined;

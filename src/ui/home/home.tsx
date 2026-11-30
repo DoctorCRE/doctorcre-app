@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Link, Route, Routes, useLocation, useParams } from "react-router";
+import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { showToast } from "../../../js/toast.js";
 import type { DocLinkRequest } from "../doc-link";
 import { HomeWatchDetail } from "../watches/home-detail.tsx";
 import { ComingUpTile } from "./coming-up-tile";
-import { readDashboard } from "./dashboard-read";
+import { readCoveredDashboard, readDashboard, type TakeRequest, takeCoveredStep } from "./dashboard-read";
 import { DealsTile } from "./deals-tile";
 import { createDraftEdits, type DraftEdits, type PrivateReplyDraft } from "./draft-edits.ts";
 import { DropReason } from "./drop-reason.tsx";
@@ -17,6 +17,7 @@ import {
   type Action,
   type Command,
   type Cover,
+  type CoveredCard,
   command,
   coverCommand,
   dropCommand,
@@ -217,7 +218,12 @@ type InboxProps = {
   docLinkRequest: DocLinkRequest | undefined;
   drafts: DraftEdits;
 };
-function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
+function Inbox({
+  client,
+  docLinkRequest,
+  drafts,
+  coverPartner,
+}: InboxProps & { coverPartner?: (() => void) | undefined }) {
   const route = useLocation();
   const home = route.pathname === "/";
   const engineHome = document.documentElement.hasAttribute("data-home-today-from-engine");
@@ -1267,6 +1273,11 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
       </article>
     );
   }
+  const coverButton = coverPartner && (
+    <button className="home-cover-entry" type="button" disabled={openingLocked || !!reviewing} onClick={coverPartner}>
+      Cover the other partner
+    </button>
+  );
   return (
     <section
       aria-label="Inbox cards"
@@ -1435,12 +1446,14 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
           )}
         </>
       )}
+      {coverButton && !drawn.reminders.length && <div className="home-cover-toolbar">{coverButton}</div>}
       {home && (
         <HomeGrid snapshot={query.data} calendar={meetings.data}>
           <div className="home-column">
             {query.isPending && <PlaceholderTile />}
             <CardTile
               title="Reminders"
+              action={coverButton}
               grouped
               rows={drawn.reminders}
               count={tiles.reminders.length}
@@ -1574,6 +1587,179 @@ function Inbox({ client, docLinkRequest, drafts }: InboxProps) {
     </section>
   );
 }
+function CoveredHome({
+  search,
+  itemId,
+  returnHome,
+}: {
+  search: string;
+  itemId: string | null;
+  returnHome: () => void;
+}) {
+  const cache = useQueryClient();
+  const covered = useQuery({
+    queryKey: ["covered-home", itemId],
+    queryFn: ({ signal }) => readCoveredDashboard(signal, itemId),
+    gcTime: 0,
+    staleTime: 0,
+  });
+  const inFlight = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<TakeRequest | null>(null);
+  const [notice, setNotice] = useState<{ text: string; conflict?: true } | null>(null);
+  const ready = !covered.isPending;
+  useEffect(() => {
+    const host = document.getElementById("homeRoot");
+    if (ready && host) markHomeReady(host);
+  }, [ready]);
+
+  async function take(request: TakeRequest) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const refusal = await takeCoveredStep(request);
+      setPending(null);
+      if (!refusal) void cache.invalidateQueries({ queryKey });
+      await covered.refetch();
+      setNotice(refusal ? { text: refusal, conflict: true } : { text: "Step moved to your Home." });
+    } catch (error) {
+      setPending(request);
+      setNotice({ text: message(error), conflict: true });
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }
+
+  function row(card: CoveredCard) {
+    const exact = new URLSearchParams(search);
+    exact.set("card", card.item_id);
+    return (
+      <article className="inbox-row" key={cardKey(card)}>
+        <div className="inbox-copy">
+          <h3>
+            {itemId ? (
+              card.title
+            ) : (
+              <Link to={`?${exact}`} replace>
+                {card.title}
+              </Link>
+            )}
+          </h3>
+          {card.waiting_reason && <p className="inbox-why">{card.waiting_reason}</p>}
+          {!repeatsTitle(card.title, card.presentation?.why) && <p className="inbox-why">{card.presentation?.why}</p>}
+          {card.takeable.map((step) => {
+            const record = step.record_name ?? (step.action_id === card.action_id ? card.context_label : null);
+            return (
+              <div className="home-covered-step" key={step.action_id}>
+                {record && <span>{record}</span>}
+                <button
+                  type="button"
+                  aria-label={record ? `Take this for ${record}` : undefined}
+                  disabled={saving || !!pending || covered.isError || covered.isFetching}
+                  onClick={() => void take({ step, idempotencyKey: crypto.randomUUID() })}
+                >
+                  Take this
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </article>
+    );
+  }
+
+  const data = covered.data;
+  const all = new URLSearchParams(search);
+  all.delete("card");
+  return (
+    <section className="home-inbox home-covered" aria-label="Covered Home">
+      <header className="home-cover-toolbar">
+        <h2>{data ? `${data.partner}’s Home` : "Covered Home"}</h2>
+        <button type="button" disabled={saving} onClick={returnHome}>
+          Return to my Home
+        </button>
+      </header>
+      {itemId && (
+        <Link to={`?${all}`} replace>
+          Back to shared work
+        </Link>
+      )}
+      {notice && (
+        <div role={notice.conflict ? "alert" : "status"} className="home-cover-notice">
+          <p>{notice.text}</p>
+          {pending && (
+            <button type="button" disabled={saving} onClick={() => void take(pending)}>
+              Retry same request
+            </button>
+          )}
+        </div>
+      )}
+      {covered.isPending && <p role="status">Loading shared work…</p>}
+      {covered.isError && (
+        <p role="alert">
+          Shared work could not be loaded.{" "}
+          <button type="button" disabled={covered.isFetching || saving} onClick={() => void covered.refetch()}>
+            Retry
+          </button>
+        </p>
+      )}
+      {data?.missing && <p role="status">This shared step is unavailable.</p>}
+      {data && !data.missing && !data.reminders.length && !data.waiting.length && (
+        <p role="status">No shared steps to cover.</p>
+      )}
+      {data && (
+        <HomeGrid snapshot={data}>
+          <div className="home-column">
+            <CardTile
+              title="Reminders"
+              rows={data.reminders}
+              count={data.reminders.length}
+              current={itemId ?? undefined}
+              grouped
+              row={row}
+            />
+          </div>
+          <div className="home-column">
+            <CardTile
+              title="In motion and waiting"
+              rows={data.waiting}
+              count={data.waiting.length}
+              current={itemId ?? undefined}
+              row={row}
+            />
+          </div>
+        </HomeGrid>
+      )}
+    </section>
+  );
+}
+
+function Home(props: InboxProps) {
+  const { search } = useLocation();
+  const navigate = useNavigate();
+  const cache = useQueryClient();
+  const query = new URLSearchParams(search);
+  const covering = query.get("cover") === "other";
+  const engineHome = document.documentElement.hasAttribute("data-home-today-from-engine");
+  function switchHome(cover: boolean) {
+    const next = new URLSearchParams(search);
+    next.delete("card");
+    if (cover) {
+      void cache.invalidateQueries({ queryKey, refetchType: "none" });
+      next.set("cover", "other");
+    } else next.delete("cover");
+    void navigate({ search: next.toString() }, { replace: !cover });
+  }
+  if (covering && engineHome) {
+    const itemId = query.get("card");
+    return <CoveredHome key={itemId} search={search} itemId={itemId} returnHome={() => switchHome(false)} />;
+  }
+  return <Inbox {...props} coverPartner={engineHome ? () => switchHome(true) : undefined} />;
+}
+
 function LinkedReview({
   itemId,
   client,
@@ -1679,7 +1865,7 @@ export function mountInbox(
     <QueryClientProvider client={query}>
       <BrowserRouter>
         <Routes>
-          <Route path="/" element={inbox} />
+          <Route path="/" element={<Home {...props} />} />
           <Route path="/inbox" element={inbox} />
           <Route path="/inbox.html" element={inbox} />
           <Route path="/inbox/card/:item_id" element={<InboxCard {...props} />} />
