@@ -19,9 +19,9 @@ function assertNoWrites(calls) {
 }
 
 async function open(t, { width = 1440, height = 960, actor = 'joe', live = false, minimal = false, simulatedClock = false,
-  reducedMotion = 'no-preference', hasTouch = false, firstSignIn = false, signoutMode = 'success', engineSignIn = false, callUnavailable = false } = {}) {
+  reducedMotion = 'no-preference', hasTouch, firstSignIn = false, signoutMode = 'success', engineSignIn = false, callUnavailable = false } = {}) {
   const browser = await chromium.launch(); t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width, height }, reducedMotion, hasTouch });
+  const page = await browser.newPage({ viewport: { width, height }, reducedMotion, ...(hasTouch === undefined ? {} : { hasTouch }) });
   if (!firstSignIn) await page.addInitScript(() => {
     if (!localStorage.getItem('doctorcre.visual-preferences')) localStorage.setItem('doctorcre.visual-preferences', JSON.stringify({ walkthroughSeen: { joe: true, dell: true } }));
   });
@@ -615,6 +615,14 @@ for (const height of [340, 360]) test(`rail footer stays visible at 1280x${heigh
   const { page } = await open(t, { width: 1280, height, live: true });
   for (const theme of ['dark', 'light']) {
     assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
+    const home = page.locator('.app-shell-navigation > a').first();
+    await home.focus();
+    assert.ok(await home.evaluate(node => {
+      const menu = node.closest('.app-shell-menu').getBoundingClientRect();
+      const rect = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      return rect.top - parseFloat(style.outlineWidth) - parseFloat(style.outlineOffset) >= menu.top;
+    }), 'Home focus outline fits inside the scrolling menu');
     const boxes = await page.locator('.app-shell-controls :is(.quick-add-trigger, #selfAvatar)').evaluateAll(nodes => nodes.map(node => {
       const r = node.getBoundingClientRect();
       return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };

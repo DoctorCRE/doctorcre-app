@@ -441,7 +441,7 @@ body.has-app-layout:has(.toast) .receipt-dock { display: none; }
 
 /* Keep controls visible while navigation scrolls at short viewport heights. */
 @media (min-width: 761px) and (not ((hover: none) and (pointer: coarse) and (max-width: 1023px))) {
-  .app-shell-menu { overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; }
+  .app-shell-menu { overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; padding: 4px; }
   .app-shell-brand, .app-shell-navigation > a, .app-shell-more-toggle, .app-shell-search { flex-shrink: 0; }
   .app-shell-menu { flex: 1 1 0 !important; min-height: 0; }
 }
