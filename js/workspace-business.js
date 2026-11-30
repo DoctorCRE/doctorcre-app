@@ -327,6 +327,7 @@ let vendorSelection = null;
 const vendorSelectionHost = document.createElement("section");
 const vendorTableControls = document.createElement("div");
 vendorTableControls.className = "vendor-table-controls";
+vendorTableControls.setAttribute("role", "none");
 const tableToolbar = document.createElement("div");
 tableToolbar.className = "table-toolbar";
 
