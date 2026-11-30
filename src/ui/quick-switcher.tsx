@@ -18,6 +18,7 @@ type ReadState =
 type Sources = { board: unknown; network: unknown; inbox: unknown };
 type Options = {
   opener: HTMLElement;
+  newDeal?: (() => void) | undefined;
   pages: { label: string; href: string }[];
   read: (publish: (sources: Sources) => void) => Promise<Sources>;
 };
@@ -281,49 +282,26 @@ export function switcherInboxReader(
   ).read;
 }
 
-const ADD_DEAL_FLAG = "doctorcre.quick-switcher.open-add-deal";
-
 function themeActionLabel() {
   return document.documentElement.getAttribute("data-theme") === "dark" ? "Light mode" : "Dark mode";
-}
-
-function openNewDeal() {
-  const add = document.getElementById("addDealOpen");
-  if (add instanceof HTMLElement && location.pathname === "/deals") {
-    add.click();
-    return;
-  }
-  try {
-    sessionStorage.setItem(ADD_DEAL_FLAG, "1");
-  } catch {
-    /* going to Deals still works if this browser blocks storage */
-  }
-  location.assign("/deals");
-}
-
-function clearAddDealFlag() {
-  try {
-    sessionStorage.removeItem(ADD_DEAL_FLAG);
-  } catch {
-    /* nothing stored if this browser blocks storage */
-  }
 }
 
 function flipTheme() {
   document.querySelector<HTMLButtonElement>('[data-pref="theme"]')?.click();
 }
 
-function switcherActions(): ActionDestination[] {
-  return [
-    { id: "action:new-deal", label: "New deal", kind: "Action", run: openNewDeal },
+function switcherActions(newDeal?: () => void): ActionDestination[] {
+  const actions: ActionDestination[] = [
     { id: "action:ask-doc", label: "Ask Doc", kind: "Action", run: () => location.assign("/doc-chats") },
     { id: "action:theme", label: themeActionLabel(), kind: "Action", run: flipTheme },
   ];
+  if (newDeal) actions.unshift({ id: "action:new-deal", label: "New deal", kind: "Action", run: newDeal });
+  return actions;
 }
 
 const isAction = (item: Destination): item is ActionDestination => item.kind === "Action";
 
-export function openQuickSwitcher({ opener, pages, read }: Options) {
+export function openQuickSwitcher({ opener, pages, read, newDeal }: Options) {
   if (document.querySelector("[data-quick-switcher]")) return;
   const dialog = document.createElement("dialog");
   dialog.dataset.quickSwitcher = "";
@@ -343,7 +321,6 @@ export function openQuickSwitcher({ opener, pages, read }: Options) {
   };
   const revoke = () => {
     clearRecents();
-    clearAddDealFlag();
     close();
   };
   window.addEventListener("doctorcre-session-invalidated", revoke, { once: true });
@@ -363,11 +340,11 @@ export function openQuickSwitcher({ opener, pages, read }: Options) {
         close();
     }
   });
-  root.render(<Switcher pages={pages} read={read} close={close} />);
+  root.render(<Switcher newDeal={newDeal} pages={pages} read={read} close={close} />);
   dialog.showModal();
 }
 
-function Switcher({ pages, read, close }: Omit<Options, "opener"> & { close: () => void }) {
+function Switcher({ pages, read, close, newDeal }: Omit<Options, "opener"> & { close: () => void }) {
   const [state, setState] = useState<ReadState>({ kind: "loading" });
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<RecordKind | "All">("All");
@@ -394,7 +371,9 @@ function Switcher({ pages, read, close }: Omit<Options, "opener"> & { close: () 
   );
   const actionResults =
     kind === "All"
-      ? switcherActions().filter((action) => !normalized || action.label.toLocaleLowerCase().includes(normalized))
+      ? switcherActions(newDeal).filter(
+          (action) => !normalized || action.label.toLocaleLowerCase().includes(normalized),
+        )
       : [];
   const results: Destination[] = [...recordResults, ...actionResults];
   const activeIndex = Math.min(active, Math.max(0, results.length - 1));

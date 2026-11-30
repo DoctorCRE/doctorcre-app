@@ -1,3 +1,4 @@
+import { quickAddDeals, takeQuickAdd } from './ui-quick-add.generated.js';
 import { boardPlaceholderHtml, dealPlaceholderHtml, dealTabsHtml, requestedDealTab, workspaceTabs } from './ui-page-placeholders.generated.js';
 import { mountDealPlan, signingCaption } from './ui-deal-plan.generated.js';
 import { hasTourDrafts, legacyTourDraftScope, TOUR_DRAFT_KEYS } from './offline-tour-session.js';
@@ -279,18 +280,6 @@ function syncDealCreation() {
   $('addDealSubmit').textContent = creatingDeal ? 'Saving…' : dealCreation ? 'Check creation outcome' : 'Create deal';
 }
 
-const ADD_DEAL_FLAG = 'doctorcre.quick-switcher.open-add-deal';
-let addDealRequested = false;
-
-function takeAddDealRequest() {
-  try {
-    const requested = sessionStorage.getItem(ADD_DEAL_FLAG) === '1';
-    sessionStorage.removeItem(ADD_DEAL_FLAG);
-    return requested;
-  } catch {
-    return false;
-  }
-}
 async function openAddDeal(client = null, conversion = null, phase = null) {
   const dialog = $('addDealDialog');
   if (dialog.open) return;
@@ -877,10 +866,93 @@ function applyBoardSnapshot(board) {
     || (previousPanelRow && JSON.stringify(previousPanelRow) !== JSON.stringify(state.deals.get(state.panelDeal))))) {
     void refreshPanel({changed:true});
   }
-  if (addDealRequested) {
-    addDealRequested = false;
-    void openAddDeal();
+}
+
+function dealTarget(deal) {
+  return { kind: 'deal', id: deal.id, label: dealName(deal.name) };
+}
+
+function canAddDealDate(detail) {
+  return detail?.next_deal_saves === true && Number.isSafeInteger(detail.deal.seen);
+}
+
+function quickAddDisabledReason(kind) {
+  if (kind === 'deal') return state.boardRead ? null : 'Deal creation is unavailable. Wait for Deals to load.';
+  if (kind === 'prospect' && (!state.nextDealSaves || !$('prospectsLane')))
+    return 'Prospect creation is unavailable.';
+  if (kind === 'critical-date' && !state.nextDealSaves && !canAddDealDate(state.panelDetail))
+    return 'Critical date saves are unavailable.';
+  if (!state.selfActor) return 'Sign in to add to a record.';
+  return null;
+}
+
+function openDealEditor({ kind, deal }) {
+  if (state.panelDetail?.deal.id !== deal || !state.selfActor) return false;
+  selectWorkspaceTab('overview');
+  if (kind === 'critical-date') {
+    const add = $('workspace-overview').querySelector('[popovertarget="addDatePanel"]');
+    if (!add) return false;
+    add.click();
+    $('criticalDateKind').focus();
+    return true;
   }
+  if (kind === 'step') {
+    if (!$('dealUpdateStep')) return false;
+    $('detailNextStepEditor').open = true;
+    $('dealUpdateStep').focus();
+    return true;
+  }
+  const note = $('overviewNote') ?? $('dealUpdate');
+  if (!note || note.disabled) return false;
+  for (const id of ['detailNextStepEditor', 'detailNoteEditor']) {
+    const disclosure = $(id);
+    if (disclosure?.contains(note)) disclosure.open = true;
+  }
+  note.focus();
+  return true;
+}
+
+function openProspectFromQuickAdd() {
+  const lane = $('prospectsLane');
+  if (!lane || lane.hidden || state.panelDeal || !['board', 'list'].includes(state.view)) return false;
+  const open = () => {
+    if (!lane.isConnected || privateSession()?.revoked || state.panelDeal) return true;
+    const editor = lane.querySelector('.prospect-add input[aria-label="Prospect name"]');
+    if (editor) editor.focus();
+    const button = lane.querySelector('button[aria-label="Add prospect"]');
+    button?.click();
+    return Boolean(editor || button);
+  };
+  if (!open()) {
+    const waiting = new AbortController();
+    const observer = new MutationObserver(() => {
+      if (!open()) return;
+      observer.disconnect();
+      waiting.abort();
+    });
+    AbortSignal.timeout(5000).addEventListener('abort', () => {
+      observer.disconnect();
+      if (lane.isConnected && !state.panelDeal && !privateSession()?.revoked)
+        showToast('Could not open Add prospect. Try again.', { error: true });
+    }, { once: true, signal: waiting.signal });
+    observer.observe(lane, { childList: true, subtree: true });
+  }
+  return true;
+}
+
+function openQuickAddForm(action) {
+  if (quickAddDisabledReason(action.kind) || privateSession()?.revoked) return false;
+  if (action.kind === 'deal') {
+    void openAddDeal();
+    return true;
+  }
+  if (action.kind === 'prospect') return openProspectFromQuickAdd();
+  if (state.panelDeal === action.deal) return openDealEditor(action);
+  void openWorkspace(action.deal, document.activeElement).then(() => {
+    if (state.panelDeal === action.deal && !openDealEditor(action))
+      showToast('This form is unavailable for the selected deal.', { error: true });
+  });
+  return true;
 }
 
 function showProspects() {
@@ -2261,7 +2333,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
   const parkingSummary = nextParking && parked ? parkingDetailsHtml(d)
     : parkingNote ? `<p>${esc(parkingNote)}</p>${parker}` : parker || '<p>Parked</p>';
   const controlsAvailable = (state.deals.has(d.id) || (state.nextDealSaves && Number.isSafeInteger(d.seen))) && !ended;
-  const canAddCriticalDate = detail.next_deal_saves === true && Number.isSafeInteger(d.seen);
+  const canAddCriticalDate = canAddDealDate(detail);
   const phaseMove = !fromEngine && !ended ? autoHtml(d) : '';
   const websiteSetup = !fromEngine && !d.client_portal_url && controlsAvailable
     ? clientPortalSetupHtml() : '';
@@ -3800,9 +3872,10 @@ async function boot() {
   }
   if (incomingScope.get('mode') === 'live') $('mondayReviewLink').href = '/deals?view=review&mode=live';
 
-  addDealRequested = takeAddDealRequest();
+  let requestedAdd = takeQuickAdd(incomingScope.get('deal'));
   window.addEventListener('doctorcre-session-invalidated', () => {
-    addDealRequested = false;
+    requestedAdd = null;
+    quickAddDeals.forms = undefined;
     closeActivityFind?.();
   }, { once: true });
   try {
@@ -3836,6 +3909,17 @@ async function boot() {
     applyBoard: (board) => { applyBoardSnapshot(board); },
     onStatus: renderStatus,
   });
+  quickAddDeals.forms = {
+    activeRecord: () => state.panelDetail ? dealTarget(state.panelDetail.deal) : null,
+    targets: () => Array.from(state.deals.values(), dealTarget),
+    disabledReason: quickAddDisabledReason,
+    canAdd: (kind, id) => {
+      if (kind !== 'critical-date') return Boolean(state.selfActor);
+      if (state.panelDetail?.deal.id === id) return canAddDealDate(state.panelDetail);
+      return state.nextDealSaves && Number.isSafeInteger(state.deals.get(id)?.seen);
+    },
+    openForm: openQuickAddForm,
+  };
   $('boardView').setAttribute('aria-pressed',String(state.view === 'board'));
   $('listView').setAttribute('aria-pressed',String(state.view === 'list'));
   $('lostView').setAttribute('aria-pressed',String(state.view === 'lost'));
@@ -3844,8 +3928,20 @@ async function boot() {
   const linkedDeal = incomingScope.get('deal');
   const opening = linkedDeal && openWorkspace(linkedDeal);
   const board = loadBoard();
+  if (requestedAdd && !linkedDeal) void board.then(() => {
+    if (requestedAdd && !openQuickAddForm(requestedAdd) && state.boardRead)
+      showToast(quickAddDisabledReason(requestedAdd.kind) || 'Could not open the form. Try again.', { error: true });
+    requestedAdd = null;
+  });
   if (opening) void opening.then(async () => {
     if (state.panelDeal !== linkedDeal) return;
+    if (requestedAdd) {
+      await board;
+      if (state.panelDeal !== linkedDeal) return;
+      if (requestedAdd && !openQuickAddForm(requestedAdd))
+        showToast('This form is unavailable for the selected deal.', { error: true });
+      requestedAdd = null;
+    }
     if (incomingScope.get('close') === '1') {
       const url = new URL(location.href);
       url.searchParams.delete('close');

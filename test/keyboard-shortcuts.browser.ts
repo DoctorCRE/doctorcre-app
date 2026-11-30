@@ -133,6 +133,7 @@ for (const width of [390, 1440])
         "g then cGo to Calendar",
         "g then vGo to Vendors",
         "/Search this page, or open the quick switcher",
+        "NQuick add",
         "?Show keyboard shortcuts",
         "⌘/Ctrl + KOpen search",
         "j or ↓Next card (Home, Deals)",
@@ -350,7 +351,7 @@ const prospectRows = ["Example Prospect Alder", "Example Prospect Beech"].map((n
 }));
 
 // The seeded board, with the Prospects lane turned on and fed synthetic rows.
-async function withProspects(page: Page) {
+async function withProspects(page: Page, nextDealSaves = false) {
   await page.route("**/mcp", async (route) => {
     const request = route.request();
     const call = request.method() === "POST" ? request.postDataJSON() : null;
@@ -359,7 +360,11 @@ async function withProspects(page: Page) {
     const envelope = await response.json();
     const content = envelope?.result?.content?.[0];
     if (content?.type === "text")
-      content.text = JSON.stringify({ ...JSON.parse(content.text), engine_prospects: true });
+      content.text = JSON.stringify({
+        ...JSON.parse(content.text),
+        engine_prospects: true,
+        ...(nextDealSaves && { next_deal_saves: true }),
+      });
     return route.fulfill({ response, json: envelope });
   });
   await page.route("**/api/engine/prospects**", (route) => {
@@ -722,4 +727,92 @@ test("Escape after S returns focus to the row so j, E and S keep working", async
   assert.equal(await focused(page), names[1]?.trim());
   await page.keyboard.press("s");
   await menu.waitFor();
+});
+
+test("N leaves an existing editor and shortcut dialog in control", async (t) => {
+  const page = await open(t, "/leads");
+  const field = page.locator("#leadSearch");
+  await field.press("n");
+  assert.equal(await field.inputValue(), "n");
+  assert.equal(await isFocused(field), true);
+  const picker = page.getByRole("dialog", { name: "Add a record" });
+  assert.equal(await picker.count(), 0);
+  await page.locator(".quick-switcher-toggle").focus();
+  await page.keyboard.press("?");
+  const help = helpDialog(page);
+  await help.waitFor();
+  await help.getByRole("row", { name: "N Quick add" }).waitFor();
+  await page.keyboard.press("n");
+  assert.equal(await picker.count(), 0);
+  assert.equal(await help.isVisible(), true);
+});
+
+for (const width of [390, 1440]) {
+  test(`a Lead detail offers an eligible Deal Note target at ${width}px`, async (t) => {
+    const page = await open(t, "/leads?mode=live", { width });
+    await page.locator(".lead-card .lead-open").first().click();
+    const lead = page.locator("#leadDetail[open]");
+    const plus = lead.getByRole("button", { name: "Quick add" });
+    const picker = page.getByRole("dialog", { name: "Add a record" });
+    await plus.focus();
+    await page.keyboard.press("n");
+    assert.equal(await picker.count(), 0);
+    await plus.click();
+    await picker.getByRole("button", { name: "Note" }).click();
+    await picker.getByText("Choose a record", { exact: true }).waitFor();
+    const target = picker.locator("[aria-live] button").first();
+    await target.waitFor();
+    const dealName = await target.textContent();
+    await page.keyboard.press("Escape");
+    await picker.waitFor({ state: "detached" });
+    assert.equal(await isFocused(plus), true);
+    await plus.click();
+    await picker.getByRole("button", { name: "Note" }).click();
+    await picker
+      .getByRole("button", { name: dealName ?? "", exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole("heading", { name: dealName ?? "", exact: true })
+      .first()
+      .waitFor();
+    await page.locator("#overviewNote:focus, #dealUpdate:focus").waitFor();
+  });
+
+  test(`a Vendor detail offers an eligible Deal Step target at ${width}px`, async (t) => {
+    const page = await open(t, "/vendors?all=true", { width });
+    await page.locator(".record-row").first().click();
+    const panel = page.locator("#recordPanel");
+    await panel.waitFor();
+    const plus =
+      width === 390
+        ? panel.getByRole("button", { name: "Quick add" })
+        : page.getByRole("button", { name: "Quick add" });
+    const picker = page.getByRole("dialog", { name: "Add a record" });
+    await plus.click();
+    await picker.getByRole("button", { name: "Step" }).click();
+    await picker.getByText("Choose a record", { exact: true }).waitFor();
+    await picker.locator("[aria-live] button").first().waitFor();
+    await page.keyboard.press("Escape");
+    await picker.waitFor({ state: "detached" });
+    assert.equal(await isFocused(plus), true);
+    assert.equal(await panel.isVisible(), true);
+  });
+}
+
+test("Quick add Prospect opens the existing form on the Deals list", async (t) => {
+  const page = await open(t, "/deals?mode=live&view=list", {
+    before: async (page) => {
+      await withProspects(page, true);
+    },
+  });
+  await page.getByRole("button", { name: "Add prospect" }).waitFor();
+  await page.keyboard.press("n");
+  const picker = page.getByRole("dialog", { name: "Add a record" });
+  await picker.getByRole("button", { name: "Prospect" }).click();
+  const name = page.getByRole("textbox", { name: "Prospect name" });
+  await name.waitFor();
+  assert.equal(await isFocused(name), true);
+  await name.press("Escape");
+  await name.waitFor({ state: "detached" });
 });

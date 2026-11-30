@@ -107,6 +107,7 @@ async function openDeal(
   });
   await page.clock.setFixedTime(new Date("2026-11-25T17:00:00Z"));
   const writes: [string, unknown][] = [];
+  const noteTargets: unknown[] = [];
   const { thread = [], rejectNote, ...facts } = extra;
   const notes = [...thread];
   const deal = () => ({
@@ -173,9 +174,20 @@ async function openDeal(
           date.status = body.resolution ?? "open";
           return Response.json({ critical_date_id: date.id, status: date.status });
         }
+        if (request.method === "POST" && path === "/api/engine/next-steps") {
+          const body = await request.json();
+          writes.push([path, { deal: body.deal_id, what: body.what }]);
+          return Response.json({ next_step_id: lateId }, { status: 201 });
+        }
+        if (request.method === "POST" && path === `/api/engine/deals/${dealId}/critical-dates`) {
+          const body = await request.json();
+          writes.push([path, { kind: body.kind, source: body.source }]);
+          return Response.json({ critical_date_id: lateId, status: "open" }, { status: 201 });
+        }
         if (request.method === "POST" && path === "/api/engine/activities") {
           const body = await request.json();
           writes.push([path, body.summary]);
+          noteTargets.push(body.about);
           const refusal = await rejectNote?.();
           if (refusal) return refusal;
           const id = `00000000-0000-4000-8000-0000000ee${String(notes.length).padStart(3, "0")}`;
@@ -219,7 +231,7 @@ async function openDeal(
   await page.goto(`${server.origin}/deals?mode=live&deal=${dealId}`);
   await page.getByRole("region", { name: "Critical dates" }).waitFor();
   await page.waitForLoadState("networkidle");
-  return { page, writes };
+  return { page, writes, noteTargets };
 }
 
 for (const width of [390, 1440]) {
@@ -1210,4 +1222,43 @@ test("on a phone Overview is one column in the design's order with 16px text", a
       .evaluate((n) => getComputedStyle(n).fontSize),
     "16px",
   );
+});
+
+test("Quick add opens existing editors and each save uses the open Deal ID", async (t) => {
+  const { page, writes, noteTargets } = await openDeal(t, 1440, 900);
+  const plus = page.getByRole("button", { name: "Quick add" });
+  const picker = page.getByRole("dialog", { name: "Add a record" });
+  const choose = async (name: string) => {
+    await plus.click();
+    await picker.getByRole("button", { name, exact: true }).click();
+    await picker.waitFor({ state: "detached" });
+  };
+
+  await choose("Step");
+  const step = page.locator("#dealUpdateStep");
+  assert.equal(await step.evaluate((el) => el === document.activeElement), true);
+  await step.fill("Send the example survey");
+  await page.getByRole("button", { name: "Save next step" }).click();
+  await page.waitForFunction(() => document.querySelector("#detailUpdateStatus")?.textContent?.includes("saved"));
+  assert.deepEqual(writes[0], ["/api/engine/next-steps", { deal: dealId, what: "Send the example survey" }]);
+
+  await choose("Note");
+  const note = page.getByRole("textbox", { name: "Deal note", exact: true });
+  assert.equal(await note.evaluate((el) => el === document.activeElement), true);
+  await note.fill("Copied from the example file");
+  await note.press("Enter");
+  await page.getByText("Copied from the example file", { exact: true }).locator("visible=true").waitFor();
+  assert.deepEqual(noteTargets, [[{ deal_id: dealId }]]);
+
+  await choose("Critical date");
+  const date = page.getByRole("dialog", { name: "Add critical date" });
+  await date.getByLabel("Kind", { exact: true }).selectOption("other");
+  await date.locator('input[name="due_on"]').fill("2027-05-17");
+  await date.getByLabel("Where did this date come from?").fill("Example letter");
+  await date.getByRole("button", { name: "Save critical date" }).click();
+  await date.waitFor({ state: "hidden" });
+  assert.deepEqual(writes.at(-1), [
+    `/api/engine/deals/${dealId}/critical-dates`,
+    { kind: "other", source: "Example letter" },
+  ]);
 });

@@ -1,3 +1,4 @@
+import { activeDialog, createQuickAddButton, mountQuickAdd, quickAddDeals, routeQuickAdd, takeQuickAdd } from './ui-quick-add.generated.js';
 import { isTextEntry } from './ui-keyboard-input.generated.js';
 import { mountKeyboardShortcuts } from './ui-keyboard-shortcuts.generated.js';
 import { createMcpRequests } from './mcp-requests.mjs';
@@ -5,10 +6,67 @@ import { privateSession } from './private-session.js';
 import { mountAppLayout } from "./app-layout.js";
 import { TOUCH_LAYOUT } from "./touch-layout.js";
 import { mountPrefs } from "./shell.js";
-import { resolveDealroomBoot } from "./boot-mode.js";
+import { dealsSaveToEngine, resolveDealroomBoot } from "./boot-mode.js";
 import { mountAutoRefresh } from "./auto-refresh.mjs";
 import { mountNavigation } from "./navigation.js";
 import { mountNewVersionNotice } from "./ui-new-version.generated.js";
+import { pageDocContext } from "./doc-context.js";
+
+function mountShellQuickAdd(root, pathname) {
+  const plus = createQuickAddButton(root);
+  plus.setAttribute('aria-keyshortcuts', 'N');
+  const detailClose = root.getElementById(pathname === '/vendors' ? 'recordClose' : 'closeDetail');
+  if (detailClose) detailClose.before(createQuickAddButton(root));
+  const picker = mountQuickAdd(plus, {
+    disabledReason(kind) {
+      if (quickAddDeals.forms) return quickAddDeals.forms.disabledReason(kind);
+      const saves = dealsSaveToEngine(root);
+      if (kind === 'prospect' && (!saves || !root.documentElement.hasAttribute('data-deals-from-engine')))
+        return 'Prospect creation is unavailable.';
+      if (kind === 'critical-date' && !saves) return 'Critical date saves are unavailable.';
+      return null;
+    },
+    activeRecord() {
+      const deal = quickAddDeals.forms?.activeRecord();
+      if (deal) return deal;
+      const selected = pageDocContext?.snapshot().selected;
+      if (selected?.kind === 'lead' || selected?.kind === 'vendors')
+        return { id: selected.id, kind: selected.kind === 'lead' ? 'lead' : 'vendor', label: '' };
+      return null;
+    },
+    canTarget(kind, target) {
+      return target.kind === 'deal' && (quickAddDeals.forms?.canAdd(kind, target.id) ??
+        (kind !== 'critical-date' || target.criticalDates === true));
+    },
+    async targets() {
+      if (quickAddDeals.forms) return quickAddDeals.forms.targets();
+      const [{ createClient }, { dealName }] = await Promise.all([import('./client.js'), import('./pipeline-model.js')]);
+      const { mode, options } = resolveDealroomBoot(root.defaultView.location);
+      const client = await createClient(mode, options);
+      const board = await client.getBoard({ workspace: 'team' });
+      if (!Array.isArray(board?.deals)) throw new Error('Deals are unavailable');
+      return board.deals.map(row => ({
+        kind: 'deal', id: row.id, label: dealName(row.name),
+        criticalDates: board.next_deal_saves === true && Number.isSafeInteger(row.seen),
+      }));
+    },
+    openForm(request) {
+      if ('target' in request && request.target.kind !== 'deal') return false;
+      const action = 'target' in request ? { kind: request.kind, deal: request.target.id } : request;
+      return quickAddDeals.forms?.openForm(action) || routeQuickAdd(action);
+    },
+  });
+  const win = root.defaultView;
+  win.addEventListener('popstate', picker.dismiss);
+  win.addEventListener('hashchange', picker.dismiss);
+  win.addEventListener('pagehide', picker.dismiss);
+  win.addEventListener('doctorcre-session-invalidated', () => {
+    takeQuickAdd(null);
+    for (const trigger of root.querySelectorAll('[data-quick-add-trigger]')) trigger.disabled = true;
+    picker.dispose();
+  }, { once: true });
+  return { picker, plus };
+}
 
 export function mountAppShell(root = document, pathname = globalThis.location?.pathname || "/") {
   const location = globalThis.location;
@@ -49,20 +107,21 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
   toggle.innerHTML = search.innerHTML;
   if (search.hasAttribute("aria-current")) toggle.setAttribute("aria-current", "page");
   search.replaceWith(toggle);
+  const { picker, plus } = mountShellQuickAdd(root, pathname);
   let opening = false, retired = false;
   const open = async () => {
-    if (opening || retired) return;
+    if (opening || retired || activeDialog(root)) return;
     opening = true;
     const opener = root.activeElement instanceof HTMLElement && root.activeElement !== root.body ? root.activeElement : toggle;
     try {
       const [{ openQuickSwitcher, readQuickSwitcherSources, switcherInboxReader }, { navigationItems, switcherUtilityPages, toursDestination }, { createClient }] = await Promise.all([
         import('./ui-quick-switcher.generated.js'), import('./routes.js'), import('./client.js'),
       ]);
-      if (retired) return;
+      if (retired || activeDialog(root)) return;
       const boot = resolveDealroomBoot(location);
       const pages = [...navigationItems, ...switcherUtilityPages].filter(page =>
         !engineSignIn || (!page.carrOnly && page !== toursDestination));
-      openQuickSwitcher({ opener, pages, read: async (publish) => {
+      openQuickSwitcher({ opener, pages, newDeal: () => picker.newDeal(opener), read: async (publish) => {
         const client = await createClient(boot.mode, boot.options);
         return readQuickSwitcherSources(() => client.getBoard(), () => client.getRelationshipNetwork(), switcherInboxReader(createMcpRequests(), boot.mode === "fixture"), publish);
       } });
@@ -72,13 +131,13 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
   };
   toggle.addEventListener('click', open);
   root.defaultView.addEventListener('keydown', event => {
-    if (isTextEntry(event)) return;
+    if (isTextEntry(event) || activeDialog(root)) return;
     if ((mac ? event.metaKey : event.ctrlKey) && event.code === 'KeyK' && !event.altKey && !event.shiftKey) {
       event.preventDefault(); event.stopImmediatePropagation();
       if (!event.repeat) void open();
     }
   }, true);
-  const shortcuts = mountKeyboardShortcuts({ root, openSearch: open });
+  const shortcuts = mountKeyboardShortcuts({ root, openSearch: open, openAdd: event => picker.handleShortcut(event, false) });
   root.defaultView.addEventListener('doctorcre-session-invalidated', () => { retired = true; toggle.disabled = true; shortcuts.dispose(); void history().then(({ clearRecents }) => clearRecents()).catch(() => {}); }, { once: true });
   const home = pathname === '/' && root.getElementById('homeRoot');
   const ready = home && !home.dataset.homeReady
@@ -103,8 +162,13 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
       if (phone.matches) workspace.append(control);
       else topbar.insertBefore(control, topbarEnd);
     }
-    if (phone.matches) workspace.append(callButton);
-    else controls.prepend(callButton);
+    if (phone.matches) {
+      workspace.append(callButton);
+      controls.prepend(plus);
+    } else {
+      controls.prepend(callButton);
+      topbar.insertBefore(plus, topbarEnd);
+    }
   };
   phone.addEventListener("change", arrangeControls);
   arrangeControls();

@@ -161,7 +161,9 @@ test("the switcher passes axe with the Actions group shown and with no matches",
 });
 
 async function chooseNewDeal(page: import("playwright").Page) {
-  const switcher = await openSwitcher(page);
+  await page.getByRole("button", { name: "Quick switcher" }).waitFor();
+  await page.keyboard.press("ControlOrMeta+k");
+  const switcher = page.getByRole("dialog", { name: "Quick switcher" });
   const input = switcher.getByRole("combobox", { name: "Jump to" });
   await input.fill("new deal");
   await highlightOption(input, switcher, "New deal");
