@@ -17,6 +17,9 @@ await mkdir(shots, { recursive: true });
 const dealId = "00000000-0000-4000-8000-00000000d160";
 const stepId = "00000000-0000-4000-8000-00000000a101";
 const successorId = "00000000-0000-4000-8000-00000000a102";
+const secondStepId = "00000000-0000-4000-8000-00000000a103";
+const firstPacketInstruction = "Prepare the sample packet for the broker";
+const secondPacketInstruction = "Prepare the sample packet for the inspector";
 const suggestionId = "00000000-0000-4000-8000-00000000b101";
 const filingId = "00000000-0000-4000-8000-00000000b102";
 const workflow = {
@@ -46,6 +49,7 @@ async function openDeal(
     secondEmail = false,
     at = "2026-11-25T17:00:00Z",
     progress,
+    secondProgress,
     repeat = false,
   }: {
     holdEmail?: boolean;
@@ -53,10 +57,16 @@ async function openDeal(
     secondEmail?: boolean;
     at?: string;
     progress?: ReturnType<typeof stepItemProgressFixture>;
+    secondProgress?: ReturnType<typeof stepItemProgressFixture>;
     repeat?: boolean;
   } = {},
 ) {
   const successor = repeat ? stepItemProgressFixture(successorId, 81) : undefined;
+  const checklists = new Map([
+    [stepId, progress],
+    [secondStepId, secondProgress],
+    [successorId, successor],
+  ]);
   const writes: [string, unknown][] = [];
   const emailReads: string[] = [];
   let releaseEmail = () => {};
@@ -109,19 +119,39 @@ async function openDeal(
     change_id: number;
     set_on: string;
     title?: string;
+    display_title?: string;
+    display_instruction?: string;
     repeat_cadence?: string;
   }[] = [
     {
       id: stepId,
       owner: "dell",
-      description: "Call the landlord's broker about the counter",
+      description: secondProgress ? firstPacketInstruction : "Call the landlord's broker about the counter",
       due_on: "2026-11-24",
       status: "open",
       change_id: 3,
       set_on: "2026-11-18",
       ...(successor ? { repeat_cadence: "every_week" } : progress && { title: "Sample packet" }),
+      ...(secondProgress && { display_title: "Sample packet", display_instruction: firstPacketInstruction }),
     },
   ];
+  if (secondProgress) {
+    steps = [
+      ...steps,
+      {
+        id: secondStepId,
+        owner: "joe",
+        description: secondPacketInstruction,
+        due_on: "2026-11-27",
+        status: "open",
+        change_id: secondProgress.version,
+        set_on: "2026-11-18",
+        title: "Sample packet",
+        display_title: "Sample packet",
+        display_instruction: secondPacketInstruction,
+      },
+    ];
+  }
   let workflowSuggestions = workflowWith ? [workflow] : [];
   if (workflowWith === "open") steps = steps.map((step) => ({ ...step, description: workflow.what }));
   else if (workflowWith) steps = [];
@@ -136,10 +166,12 @@ async function openDeal(
     seen: 4 + writes.length,
     kind: "lease",
     next_deal_saves: true,
-    next_actions: (progress?.ended ? [] : steps).map((step) => {
-      const checklist = step.id === successorId ? successor : progress;
-      return checklist ? { ...step, ...checklist.read(), change_id: checklist.version } : step;
-    }),
+    next_actions: steps
+      .filter((step) => !checklists.get(step.id)?.ended)
+      .map((step) => {
+        const checklist = checklists.get(step.id);
+        return checklist ? { ...step, ...checklist.read(), change_id: checklist.version } : step;
+      }),
     critical_dates: [],
     vendors: [],
     email_follow_ups: suggestions,
@@ -189,7 +221,7 @@ async function openDeal(
           writes.push([path, date]);
           return Response.json({ critical_date_id: stepId, status: "open" });
         }
-        const checklist = [progress, successor].find((fixture) => fixture && path.startsWith(fixture.path));
+        const checklist = [...checklists.values()].find((fixture) => fixture && path.startsWith(fixture.path));
         if (request.method === "POST" && checklist && path.endsWith("/progress")) {
           return checklist.save(path.split("/").at(-2) ?? "", await request.json());
         }
@@ -684,3 +716,42 @@ for (const [width, height] of [
         });
       if (width === 1440 && theme === "dark") await verifyStepEnded(page, open, progress);
     });
+
+test("Same-title Deal steps show their own instructions and save each checklist independently", async (t) => {
+  const progress = stepItemProgressFixture(stepId);
+  const secondProgress = stepItemProgressFixture(secondStepId, 91);
+  const { tile } = await openDeal(t, { width: 1440, height: 900 }, "light", { progress, secondProgress });
+  const open = tile.getByRole("list", { name: "Open steps", exact: true });
+  assert.equal(await open.getByText(firstPacketInstruction, { exact: true }).isVisible(), true);
+  assert.equal(
+    await open.getByText(secondPacketInstruction, { exact: true }).isVisible(),
+    true,
+    "inspector instruction",
+  );
+  const packet = (instruction: string) => open.getByRole("listitem").filter({ hasText: instruction });
+  const broker = packet(firstPacketInstruction);
+  const inspector = packet(secondPacketInstruction);
+  const firstItem = (row: typeof broker) =>
+    row.getByRole("checkbox", { name: "Send the sample plan", exact: true }).first();
+  assert.equal(await broker.getByRole("checkbox").count(), 3);
+  assert.equal(await inspector.getByRole("checkbox").count(), 3);
+
+  await firstItem(broker).click();
+  await broker.getByText("1 of 3 done", { exact: true }).waitFor();
+  assert.equal(await firstItem(broker).isChecked(), true);
+  assert.equal(await firstItem(inspector).isChecked(), false);
+  assert.equal(secondProgress.writes.length, 0);
+
+  await firstItem(inspector).click();
+  await inspector.getByText("1 of 3 done", { exact: true }).waitFor();
+  assert.equal(await firstItem(inspector).isChecked(), true);
+  assert.equal(await firstItem(broker).isChecked(), true);
+  assert.deepEqual(
+    progress.writes.map(({ item }) => item),
+    [progress.firstId],
+  );
+  assert.deepEqual(
+    secondProgress.writes.map(({ item }) => item),
+    [secondProgress.firstId],
+  );
+});

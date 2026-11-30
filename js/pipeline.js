@@ -2329,13 +2329,18 @@ function openDealStepsHtml(detail, steps, today) {
   const undo = canUndo ? '<button type="button" class="btn" data-undo-repeat-step data-detail-focus="undo-repeat-step">Undo</button>' : '';
   const label = isClosedDeal(detail.deal) && steps.length ? 'Open before this deal ended' : 'Open';
   const canSave = detail.next_deal_saves && Number.isSafeInteger(detail.deal.seen);
-  const groups = Map.groupBy(steps, step => step.title || step.description.trim());
-  const rows = Array.from(groups, ([wording, owners]) => {
-    const { id, display_title: title = wording, display_instruction: instruction } = owners[0];
-    const textId = `step-text-${esc(id)}`;
+  const displayedSteps = steps.map(step => {
+    const description = step.description?.trim();
+    const { display_title: title = step.title || description, display_instruction: instruction = description } = step;
+    return { step, title, instruction: instruction && instruction !== title ? instruction : null };
+  });
+  const groups = Map.groupBy(displayedSteps, ({ title, instruction }) => JSON.stringify([title, instruction]));
+  const rows = Array.from(groups.values(), owners => {
+    const { step, title, instruction } = owners[0];
+    const textId = `step-text-${esc(step.id)}`;
     return `<li><strong id="${textId}">${esc(title)}</strong>
       ${instruction ? `<p>${esc(instruction)}</p>` : ''}
-      ${owners.map(step => openStepOwnerHtml(step, textId, canSave, today)).join('')}
+      ${owners.map(({ step }) => openStepOwnerHtml(step, textId, canSave, today)).join('')}
     </li>`;
   }).join('');
   return `<h3 class="deal-steps-group">${label}</h3>
