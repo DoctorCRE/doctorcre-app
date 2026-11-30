@@ -1341,11 +1341,12 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
 
   if (engineSignIn(env) && pathname.startsWith('/auth/')) {
     const session = pathname === '/auth/session';
+    const documentRequest = request.method === 'GET' && !session && pathname !== '/auth/sessions';
     const referer = session && URL.parse(request.headers.get('referer') ?? '');
     // Older cached day pages must stop before seeing a new identity or issuing a CARR read.
     const retiredDay = referer?.origin === url.origin && referer.pathname === '/tours/day.html';
     const response = retiredDay ? json({ error: 'tour_day_moved' }, 503)
-      : await authResponse(request, env, request.method === 'GET' && !session);
+      : await authResponse(request, env, documentRequest);
     if (session) response.headers.set('x-doctorcre-partner-sign-in', 'engine');
     return response;
   }

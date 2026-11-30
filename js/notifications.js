@@ -785,6 +785,27 @@ async function boot() {
   const boot_ = resolveDealroomBoot(location);
   const docLink = $("docLinkSettings");
   const session = privateSession();
+  const signIns = $("signIns");
+  if (signIns && session && document.documentElement.dataset.partnerSignIn === "engine") {
+    void import("./ui-sign-ins.generated.js").then(({ mountSignIns }) => {
+      if (session.revoked) return;
+      const view = mountSignIns(signIns, {
+        request: sessionFetch,
+        signOutCurrent(event) {
+          const button = $("accountSignOut");
+          const avatar = $("selfAvatar");
+          if (!button || button.disabled) return;
+          event.stopPropagation();
+          if ($("accountMenu")?.hidden) avatar?.click();
+          button.focus();
+          button.click();
+        },
+      });
+      window.addEventListener("doctorcre-session-invalidated", view.dispose, { once: true });
+    }).catch(() => {
+      if (!session.revoked) signIns.textContent = "Couldn't load sign-ins.";
+    });
+  }
   if (docLink && session) {
     void session.verify().then(async () => {
       if (!session.engineSignIn) return;
