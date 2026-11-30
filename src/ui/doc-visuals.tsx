@@ -1,6 +1,4 @@
-import { useEffect, useId, useState } from "react";
-// Mermaid's published declarations import this package without declaring it.
-import type {} from "type-fest";
+import { useId, useState } from "react";
 import { z } from "zod";
 
 const citation = z.object({
@@ -47,28 +45,6 @@ type DocVisual = z.infer<typeof docVisuals>[number];
 type Citation = z.infer<typeof citation>;
 type Chart = Extract<DocVisual, { kind: "chart" }>;
 type Diagram = Extract<DocVisual, { kind: "diagram" }>;
-
-type DiagramRenderer = (id: string, source: string) => Promise<string>;
-type Mermaid = Pick<typeof import("mermaid").default, "initialize" | "render">;
-
-export function mermaidDiagramRenderer(load: () => Promise<Mermaid>): DiagramRenderer {
-  let initialized: Promise<Mermaid> | undefined;
-  return async (id, source) => {
-    initialized ??= load().then((mermaid) => {
-      mermaid.initialize({
-        securityLevel: "strict",
-        startOnLoad: false,
-        htmlLabels: false,
-        suppressErrorRendering: true,
-        theme: document.documentElement.dataset.theme === "dark" ? "dark" : "neutral",
-      });
-      return mermaid;
-    });
-    const mermaid = await initialized;
-    const { svg } = await mermaid.render(id, source);
-    return svg;
-  };
-}
 
 // An answer is an ordered snapshot. Its rows and blocks have no independent IDs.
 function snapshotItems<T>(items: readonly T[]) {
@@ -165,6 +141,7 @@ function ChartBody({ chart, points, unit }: Chart) {
             onPointerEnter={(event) => {
               if (event.pointerType === "mouse") selectPoint(index);
             }}
+            onFocus={() => selectPoint(index)}
             onClick={() => selectPoint(index)}
           />
         ))}
@@ -185,42 +162,443 @@ function ChartBody({ chart, points, unit }: Chart) {
   );
 }
 
-function canRenderDiagram(source: string) {
-  return (
-    /^(?:flowchart (?:TD|LR)|timeline)\r?\n/.test(source) &&
-    !/\b(?:click|href|style|classDef)\b|%%\{|<|[a-z][\w+.-]*:\/\/|\b(?:blob|data|file|javascript|mailto|sms|tel):/i.test(
+type Direction = "TD" | "TB" | "BT" | "LR" | "RL";
+type FlowNode = { kind: "node"; id: string; label: string };
+type FlowGroup = { kind: "group"; id: string; label: string; direction: Direction; children: (FlowNode | FlowGroup)[] };
+type FlowEdge = { from: string; to: string; link: string; label: string };
+type TimelineRow = { kind: "section"; label: string } | { kind: "period"; label: string; events: string[] };
+
+const direction = z.enum(["TD", "TB", "BT", "LR", "RL"]);
+const diagramText = /(?:[^"()[\]{}|;#<>`@~\p{Cc}]+|"[^"#<>`\p{Cc}]+")/u.source;
+// Keep the statement grammar in sync with Engine 79c721e (src/doc-tools.ts).
+const flowKeyword =
+  /(?:class|classDef|click|default|end|flowchart|graph|href|interpolate|linkStyle|style|subgraph|swimlane-beta|_blank|_parent|_self|_top)\b/
+    .source;
+const foldedKeywords =
+  "activate|actor|alt|and|as|autonumber|box|break|create|critical|deactivate|destroy|details|else|link|links|loop|note|off|opt|option|over|par|par_over|participant|properties|rect|scale|sequencediagram|state|statediagram|statediagram-v2|title|width".replace(
+    /[a-z]/g,
+    (letter) => `[${letter}${letter.toUpperCase()}]`,
+  );
+const reservedId = `(?:accDescr|accTitle|call|direction|${foldedKeywords})(?![\\w-])`;
+const link = /-->|---(?![ox])|-\.->|==>/.source;
+const nodeId = `(?![0-9]*(?:${flowKeyword}|${reservedId}))[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*`;
+const square = [/\[(?![/\\])/.source, /\]/.source];
+const nodeShapes = [
+  square,
+  [/\((?!-)/.source, /\)/.source],
+  [/\{/.source, /\}/.source],
+  [/\(\((?!-)/.source, /\)\)/.source],
+  [/\(\(\(/.source, /\)\)\)/.source],
+  [/\(-/.source, /-\)/.source],
+  [/\{\{/.source, /\}\}/.source],
+  [/\(\[/.source, /\]\)/.source],
+  [/\[\[/.source, /\]\]/.source],
+  [/\[\(/.source, /\)\]/.source],
+  [/\[\//.source, /\/\]/.source],
+  [/\[\//.source, /\\\]/.source],
+  [/\[\\/.source, /\/\]/.source],
+  [/\[\\/.source, /\\\]/.source],
+];
+const node = (capture: boolean) =>
+  `(?![xo](?:${link}))${capture ? `(?<id>${nodeId})` : nodeId}` +
+  `(?:${nodeShapes.map(([open, close]) => `${open}${capture ? `(${diagramText})` : diagramText}${close}`).join("|")})?`;
+const edge = `(?:${link})(?:[ \t]*\\|${diagramText}\\|)?`;
+const flowStatement = new RegExp(`^${node(false)}(?:[ \t]*${edge}[ \t]*${node(false)})*$`, "u");
+const flowToken = new RegExp(`(?<link>${link})(?:[ \t]*\\|(?<label>${diagramText})\\|)?|${node(true)}`, "gu");
+const subgraph = new RegExp(`^subgraph[ \t]+(${nodeId})(?:[ \t]*${square[0]}(${diagramText})${square[1]})?$`, "u");
+
+function parseFlow(lines: string[], initialDirection: Direction) {
+  const root: FlowGroup = { kind: "group", id: "", label: "", direction: initialDirection, children: [] };
+  const groups = [{ group: root, openedAt: 0 }];
+  const nodes = new Map<string, FlowNode>();
+  const groupIds = new Set<string>();
+  const edges: FlowEdge[] = [];
+  let statements = 0;
+  for (const line of lines) {
+    const statement = line.trim().replace(/;\s*$/, "").trimEnd();
+    const group = groups.at(-1)?.group ?? root;
+    const localDirection = direction.safeParse(/^direction[ \t]+(\w+)$/.exec(statement)?.[1]);
+    const opening = subgraph.exec(statement);
+    if (localDirection.success && group !== root) {
+      group.direction = localDirection.data;
+    } else if (/direction\s+(?:TD|TB|BT|LR|RL)/.test(statement)) {
+      return null;
+    } else if (opening?.[1]) {
+      const child: FlowGroup = {
+        kind: "group",
+        id: opening[1],
+        label: opening[2] ?? opening[1],
+        direction: group.direction,
+        children: [],
+      };
+      group.children.push(child);
+      groupIds.add(child.id);
+      groups.push({ group: child, openedAt: statements });
+    } else if (statement === "end") {
+      if (groups.length === 1 || groups.pop()?.openedAt === statements) return null;
+    } else if (flowStatement.test(statement)) {
+      statements++;
+      let previous: string | undefined;
+      let pendingEdge: { link: string; label: string } | undefined;
+      for (const token of statement.matchAll(flowToken)) {
+        const id = token.groups?.id;
+        const link = token.groups?.link;
+        if (link) pendingEdge = { link, label: token.groups?.label ?? "" };
+        if (!id) continue;
+        const label = token.slice(4).find((label) => label !== undefined);
+        const existing = nodes.get(id);
+        if (!existing) {
+          const node: FlowNode = { kind: "node", id, label: label ?? id };
+          nodes.set(id, node);
+          group.children.push(node);
+        } else if (label !== undefined) {
+          existing.label = label;
+        }
+        if (previous && pendingEdge) edges.push({ from: previous, to: id, ...pendingEdge });
+        previous = id;
+      }
+    } else return null;
+  }
+  return statements && groups.length === 1 ? { root, edges, groupIds } : null;
+}
+
+const timelineKeyword =
+  /^(?:timeline|title|section|accTitle|accDescr|end|subgraph|direction|click|call|href|style|linkStyle|classDef|class|interpolate|flowchart|graph)\b/i;
+const timelineText = /^(?!%)(?=.*[\p{L}\p{N}])[\p{L}\p{M}\p{N} .,!?'"’“”&+/$%_()–—-]+$/u;
+const validTimelineLabel = (label: string) => timelineText.test(label) && !timelineKeyword.test(label);
+
+function parseTimeline(lines: string[]) {
+  let title = "";
+  let period: Extract<TimelineRow, { kind: "period" }> | undefined;
+  const rows: TimelineRow[] = [];
+  for (const line of lines) {
+    const statement = line.trim();
+    const heading = /^(title|section)[ \t]+(.+)$/i.exec(statement);
+    if (heading?.[2]) {
+      if (!validTimelineLabel(heading[2])) return null;
+      if (heading[1]?.toLowerCase() === "title") title = heading[2];
+      else {
+        rows.push({ kind: "section", label: heading[2] });
+        period = undefined;
+      }
+      continue;
+    }
+    const [time = "", ...events] = statement.split(":");
+    if (!events.length || !events.every((event) => /^[ \t]/.test(event) && validTimelineLabel(event.trim()))) {
+      return null;
+    }
+    if (time) {
+      const label = time.trimEnd();
+      if (!validTimelineLabel(label)) return null;
+      period = { kind: "period", label, events: [] };
+      rows.push(period);
+    } else if (!period || !/^[ \t]/.test(line)) return null;
+    period.events.push(...events.map((event) => event.trim()));
+  }
+  return rows.some((row) => row.kind === "period") ? { title, rows } : null;
+}
+
+function parseDiagram(source: string) {
+  if (
+    /[^\S \t\r\n]|\r(?!\n)/u.test(source) ||
+    /\b(?:click|href|style|classDef)\b|%%\{|<|[a-z][\w+.-]*:\/\/|\b(?:blob|data|file|javascript|mailto|sms|tel):/i.test(
       source,
     )
+  )
+    return null;
+  const [header, ...body] = source.split(/\r?\n/);
+  const lines = body.filter((line) => line.trim() && !/^[ \t]*%%.+$/.test(line));
+  if (lines.some((line) => line.includes("%%"))) return null;
+  if (header === "timeline") {
+    const timeline = parseTimeline(lines);
+    return timeline && { kind: "timeline" as const, ...timeline };
+  }
+  const orientation = direction.safeParse(/^flowchart (TD|LR|RL|BT)$/.exec(header ?? "")?.[1]);
+  if (!orientation.success) return null;
+  const flow = parseFlow(lines, orientation.data);
+  return flow && { kind: "flowchart" as const, ...flow };
+}
+
+const labelLineHeight = 20;
+const diagramPadding = 16;
+
+// Reserve two monospace cells for wide glyphs.
+const textCells = (text: string) => text.replace(/[^\x20-\x7e]/gu, "  ").length;
+
+function labelLines(label: string) {
+  const lines: string[] = [];
+  let line = "";
+  const maxCells = 24;
+  for (const word of label
+    .replace(/^"(.*)"$/, "$1")
+    .trim()
+    .split(/\s+/)) {
+    if (line && textCells(line) + 1 + textCells(word) > maxCells) {
+      lines.push(line);
+      line = "";
+    }
+    if (line) line += " ";
+    for (const letter of word) {
+      if (textCells(line) + textCells(letter) > maxCells) {
+        lines.push(line);
+        line = "";
+      }
+      line += letter;
+    }
+  }
+  return [...lines, line];
+}
+
+function DiagramLabel({ lines, x, y, center = false }: { lines: string[]; x: number; y: number; center?: boolean }) {
+  return (
+    <text x={x} y={y} textAnchor={center ? "middle" : "start"}>
+      {snapshotItems(lines).map(({ item: line, key }, index) => (
+        <tspan key={key} x={x} dy={index ? labelLineHeight : 0}>
+          {line}
+        </tspan>
+      ))}
+    </text>
   );
 }
 
-function DiagramBody({ diagram, render }: { diagram: Diagram; render: DiagramRenderer }) {
-  const id = useId();
-  const { mermaid, sources, title } = diagram;
-  const [image, setImage] = useState<{ url: string; width: number }>();
-  useEffect(() => {
-    if (!canRenderDiagram(mermaid)) return;
-    const deadline = performance.now() + 5000;
-    let mounted = true;
-    // The image keeps the renderer's SVG outside the app document.
-    render(`doc-visual-${id.replace(/[^a-z0-9_-]/gi, "")}`, mermaid)
-      .then((svg) => {
-        if (!mounted || performance.now() > deadline) return;
-        const svgRoot = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
-        const width = Number(svgRoot.getAttribute("viewBox")?.split(/\s+/)[2] ?? svgRoot.getAttribute("width"));
-        setImage({ url: `data:image/svg+xml,${encodeURIComponent(svg)}`, width: width > 0 ? Math.ceil(width) : 300 });
-      })
-      .catch(() => {});
-    return () => {
-      mounted = false;
+type Point = { x: number; y: number };
+type Box = Point & { width: number; height: number };
+type LabelBox = Box & { lines: string[] };
+
+function measureFlowLabel(label: string) {
+  const lines = labelLines(label);
+  return {
+    lines,
+    width: Math.max(56, ...lines.map((line) => textCells(line) * 9 + 24)),
+    height: lines.length * labelLineHeight + 16,
+  };
+}
+
+function layoutFlow(root: FlowGroup, groupIds: Set<string>, gap: Point) {
+  const nodes = new Map<string, LabelBox>();
+  const groups = new Map<string, LabelBox>();
+  function place(item: FlowGroup | FlowNode, x: number, y: number): Box {
+    const label = measureFlowLabel(item.label);
+    if (item.kind === "node") {
+      const box = { x, y, ...label };
+      nodes.set(item.id, box);
+      return box;
+    }
+    const horizontal = item.direction === "LR" || item.direction === "RL";
+    const reversed = item.direction === "BT" || item.direction === "RL";
+    const children = reversed ? [...item.children].reverse() : item.children;
+    const padding = item === root ? 0 : diagramPadding;
+    const heading = item === root ? 0 : label.height;
+    let nextX = x + padding;
+    let nextY = y + heading;
+    let right = Math.max(nextX, x + (item === root ? 0 : label.width));
+    let bottom = nextY;
+    for (const child of children) {
+      if (child.kind === "node" && groupIds.has(child.id)) continue;
+      const box = place(child, nextX, nextY);
+      right = Math.max(right, box.x + box.width);
+      bottom = Math.max(bottom, box.y + box.height);
+      if (horizontal) nextX = right + gap.x;
+      else nextY = bottom + gap.y;
+    }
+    const box = { x, y, width: right - x + padding, height: bottom - y + padding };
+    if (item !== root) groups.set(item.id, { ...box, lines: label.lines });
+    return box;
+  }
+  return { nodes, groups, bounds: place(root, 0, 0) };
+}
+
+function flowConnection(from: Box, to: Box, horizontal: boolean, track: number | undefined) {
+  if (from === to) {
+    const x = from.x + from.width / 2;
+    const y = from.y;
+    const right = from.x + from.width;
+    const upper = track ?? y - 14;
+    return { path: `M${right} ${y + 14} h12 V${upper} H${x} V${y}`, x: (right + x) / 2, y: upper };
+  }
+  const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
+  const end = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+  if (track !== undefined) {
+    if (horizontal) {
+      return { path: `M${start.x} ${from.y} V${track} H${end.x} V${to.y}`, x: (start.x + end.x) / 2, y: track };
+    }
+    const x = track;
+    return {
+      path: `M${from.x + from.width} ${start.y} H${x} V${end.y} H${to.x + to.width}`,
+      x,
+      y: (start.y + end.y) / 2,
     };
-  }, [id, mermaid, render]);
+  }
+  if (horizontal) {
+    const sign = Math.sign(end.x - start.x);
+    start.x += (sign * from.width) / 2;
+    end.x -= (sign * to.width) / 2;
+  } else {
+    const sign = Math.sign(end.y - start.y);
+    start.y += (sign * from.height) / 2;
+    end.y -= (sign * to.height) / 2;
+  }
+  return { path: `M${start.x} ${start.y} L${end.x} ${end.y}`, x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+}
+
+function layoutEdges(
+  edges: FlowEdge[],
+  nodes: Map<string, LabelBox>,
+  groups: Map<string, LabelBox>,
+  labels: ReturnType<typeof measureFlowLabel>[],
+  gap: Point,
+) {
+  const boxes = [...nodes.values()];
+  const lanes = new Map<string, number>();
+  return edges.flatMap(({ from, to, link, label }, index) => {
+    const start = groups.get(from) ?? nodes.get(from);
+    const end = groups.get(to) ?? nodes.get(to);
+    const measure = labels[index];
+    if (!start || !end || !measure) return [];
+    const horizontal = start === end || start.x + start.width <= end.x || end.x + end.width <= start.x;
+    const between = boxes.filter((box) =>
+      horizontal
+        ? box.x > Math.min(start.x, end.x) && box.x < Math.max(start.x, end.x)
+        : box.y > Math.min(start.y, end.y) && box.y < Math.max(start.y, end.y),
+    );
+    const pair = [from, to].sort().join("/");
+    const lane = lanes.get(pair) ?? 0;
+    lanes.set(pair, lane + 1);
+    const inset = 12 + lane * (horizontal ? gap.y : gap.x);
+    let track: number | undefined;
+    if (start === end || between.length || lane) {
+      const span = [start, end, ...between];
+      track = horizontal
+        ? Math.min(...span.map((box) => box.y)) - inset
+        : Math.max(...span.map((box) => box.x + box.width)) + inset;
+    }
+    const { path, x, y } = flowConnection(start, end, horizontal, track);
+    return [{ link, path, x, y, label: label ? measure : undefined }];
+  });
+}
+
+function FlowchartSvg({ root, edges, groupIds, title }: NonNullable<ReturnType<typeof parseFlow>> & { title: string }) {
+  const arrow = useId();
+  const labels = edges.map(({ label }) => measureFlowLabel(label));
+  const gap = {
+    x: Math.max(48, ...labels.map(({ width }) => width + 12)),
+    y: Math.max(44, ...labels.map(({ height }) => height + 12)),
+  };
+  const { nodes, groups, bounds } = layoutFlow(root, groupIds, gap);
+  const connections = layoutEdges(edges, nodes, groups, labels, gap);
+  const left = Math.min(0, ...connections.map(({ x, label }) => x - (label?.width ?? 0) / 2)) - diagramPadding;
+  const top = Math.min(0, ...connections.map(({ y, label }) => y - (label?.height ?? 0))) - diagramPadding;
+  const right =
+    Math.max(bounds.width, ...connections.map(({ x, label }) => x + (label?.width ?? 0) / 2)) + diagramPadding;
+  const width = right - left;
+  const height = bounds.height + diagramPadding - top;
+  return (
+    <svg
+      className="doc-chat__diagram"
+      role="img"
+      aria-label={title}
+      width={width}
+      height={height}
+      viewBox={`${left} ${top} ${width} ${height}`}
+    >
+      <defs>
+        <marker
+          id={arrow}
+          markerWidth="8"
+          markerHeight="8"
+          refX="8"
+          refY="4"
+          orient="auto"
+          markerUnits="userSpaceOnUse"
+        >
+          <path className="doc-chat__diagram-arrow" d="M0 0 L8 4 L0 8 Z" />
+        </marker>
+      </defs>
+      {[...groups].reverse().map(([id, { x, y, width, height, lines }]) => (
+        <g key={id}>
+          <rect className="doc-chat__diagram-group" x={x} y={y} width={width} height={height} rx="8" />
+          <DiagramLabel x={x + diagramPadding} y={y + labelLineHeight} lines={lines} />
+        </g>
+      ))}
+      {snapshotItems(connections).map(({ item: { path, x, y, link, label }, key }) => (
+        <g key={key} className="doc-chat__diagram-edge">
+          <path
+            d={path}
+            markerEnd={link === "---" ? undefined : `url(#${arrow})`}
+            strokeDasharray={link === "-.->" ? "4 3" : undefined}
+            strokeWidth={link === "==>" ? 3 : 1.5}
+          />
+          {label && (
+            <DiagramLabel x={x} y={y - 6 - (label.lines.length - 1) * labelLineHeight} lines={label.lines} center />
+          )}
+        </g>
+      ))}
+      {[...nodes].map(([id, { x, y, width, height, lines }]) => (
+        <g key={id}>
+          <rect className="doc-chat__diagram-node" x={x} y={y} width={width} height={height} rx="8" />
+          <DiagramLabel x={x + width / 2} y={y + labelLineHeight + 2} lines={lines} center />
+        </g>
+      ))}
+    </svg>
+  );
+}
+
+function TimelineSvg({ heading, rows, title }: { heading: string; rows: TimelineRow[]; title: string }) {
+  const spine = 16;
+  const left = 34;
+  const contentWidth = 272;
+  const headingLines = heading ? labelLines(heading) : [];
+  let nextY = labelLineHeight + headingLines.length * labelLineHeight;
+  const entries = snapshotItems(rows).map(({ item: row, key }) => {
+    const y = nextY;
+    const lines = labelLines(row.label);
+    nextY += lines.length * labelLineHeight;
+    const events =
+      row.kind === "period"
+        ? snapshotItems(row.events).map(({ item, key }) => {
+            const y = nextY;
+            const lines = labelLines(item);
+            nextY += lines.length * labelLineHeight;
+            return <DiagramLabel key={key} lines={lines} x={left + diagramPadding} y={y} />;
+          })
+        : [];
+    nextY += 14;
+    return (
+      <g key={key} className={row.kind === "section" ? "doc-chat__diagram-heading" : undefined}>
+        {row.kind === "period" && <circle className="doc-chat__diagram-arrow" cx={spine} cy={y - 5} r="4" />}
+        <DiagramLabel lines={lines} x={left} y={y} />
+        {events}
+      </g>
+    );
+  });
+  return (
+    <svg className="doc-chat__diagram" role="img" aria-label={title} width={left + contentWidth} height={nextY}>
+      {heading && (
+        <g className="doc-chat__diagram-heading">
+          <DiagramLabel lines={headingLines} x={left} y={labelLineHeight} />
+        </g>
+      )}
+      <path
+        className="doc-chat__diagram-spine"
+        d={`M${spine} ${labelLineHeight * (1 + headingLines.length) - 5} V${nextY - labelLineHeight}`}
+      />
+      {entries}
+    </svg>
+  );
+}
+
+function DiagramBody({ mermaid, sources, title }: Diagram) {
+  const diagram = parseDiagram(mermaid);
   return (
     <>
-      {image && (
-        <div className="doc-chat__table-scroll">
-          <img src={image.url} alt={title} width={image.width} onError={() => setImage(undefined)} />
-        </div>
+      {diagram && (
+        <section className="doc-chat__table-scroll" aria-label={`${title} diagram`}>
+          {diagram.kind === "flowchart" ? (
+            <FlowchartSvg {...diagram} title={title} />
+          ) : (
+            <TimelineSvg heading={diagram.title} rows={diagram.rows} title={title} />
+          )}
+        </section>
       )}
       <pre className="doc-chat__diagram-text">{mermaid}</pre>
       <SourceLinks sources={sources} />
@@ -228,7 +606,7 @@ function DiagramBody({ diagram, render }: { diagram: Diagram; render: DiagramRen
   );
 }
 
-function VisualBody({ block, render }: { block: DocVisual; render: DiagramRenderer }) {
+function VisualBody({ block }: { block: DocVisual }) {
   switch (block.kind) {
     case "table":
       return (
@@ -266,22 +644,16 @@ function VisualBody({ block, render }: { block: DocVisual; render: DiagramRender
     case "chart":
       return <ChartBody {...block} />;
     case "diagram":
-      return <DiagramBody key={block.mermaid} diagram={block} render={render} />;
+      return <DiagramBody {...block} />;
   }
 }
 
-export function DocVisuals({
-  blocks,
-  renderDiagram,
-}: {
-  blocks: readonly DocVisual[];
-  renderDiagram: DiagramRenderer;
-}) {
+export function DocVisuals({ blocks }: { blocks: readonly DocVisual[] }) {
   const id = useId();
   return snapshotItems(blocks).map(({ item: block, key }) => (
     <section key={key} aria-labelledby={`${id}-${key}`} className="doc-chat__visual">
       <h3 id={`${id}-${key}`}>{block.title}</h3>
-      <VisualBody block={block} render={renderDiagram} />
+      <VisualBody block={block} />
     </section>
   ));
 }

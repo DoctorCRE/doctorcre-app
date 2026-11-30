@@ -16,14 +16,12 @@ import {
 } from "./doc-link";
 import { ApprovalDetails, type ApprovalScope, approvalScope } from "./doc-link-settings";
 import { DocModelPicker } from "./doc-model-picker";
-import { DocVisuals, docVisuals, mermaidDiagramRenderer } from "./doc-visuals";
+import { DocVisuals, docVisuals } from "./doc-visuals";
 import { submitOnEnter } from "./keyboard-input";
 import { refreshWhileVisible } from "./visible-refresh";
 
 // The app's Content Security Policy blocks dynamic code evaluation.
 z.config({ jitless: true });
-
-const renderDocDiagram = mermaidDiagramRenderer(async () => (await import("mermaid")).default);
 
 const recordRef = z.object({
   kind: z.enum(["deal", "lead", "client", "email"]),
@@ -1535,7 +1533,7 @@ function DocChat() {
                       <>
                         <DocReply text={turn.answer.text} />
                         {turn.state === "answered" && turn.answer.kind === "answer" && (
-                          <DocVisuals blocks={turn.answer.visuals} renderDiagram={renderDocDiagram} />
+                          <DocVisuals blocks={turn.answer.visuals} />
                         )}
                         <Sources sources={turn.answer.sources} matches={turn.answer.kind === "clarification"} />
                         {turn.state === "answered" && credited && (

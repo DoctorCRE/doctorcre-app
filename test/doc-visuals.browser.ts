@@ -74,23 +74,8 @@ const browserScript = async () => {
         import { flushSync } from "react-dom";
         import * as visuals from "./src/ui/doc-visuals.tsx";
         const root = createRoot(document.getElementById("visuals"));
-        let configuration;
-        const renderDiagram = visuals.mermaidDiagramRenderer(async () => ({
-          initialize(value) { configuration = value; },
-          async render(id, source) {
-            if (configuration.securityLevel !== "strict" || configuration.startOnLoad !== false ||
-                configuration.htmlLabels !== false || configuration.suppressErrorRendering !== true) {
-              throw Error("Strict Mermaid required");
-            }
-            if (source.includes("Fixture unavailable")) throw Error("Fixture renderer unavailable");
-            if (source.includes("Fixture delayed")) {
-              await new Promise(resolve => setTimeout(resolve, 12000));
-            }
-            return { svg: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>' };
-          },
-        }));
         window.showAnswer = (response) => flushSync(() => root.render(
-          <visuals.DocVisuals blocks={visuals.docVisuals.parse(response.visuals)} renderDiagram={renderDiagram} />
+          <visuals.DocVisuals blocks={visuals.docVisuals.parse(response.visuals)} />
         ));
       `,
       loader: "tsx",
@@ -149,6 +134,15 @@ for (const width of [390, 1440]) {
       assert.equal(await months.locator("polyline").count(), 1);
     }
 
+    const area = host.getByRole("region", { name: bar.title });
+    const mark = area.getByRole("button", { name: "Suite A", exact: true });
+    const selection = area.getByRole("region", { name: "Selected point" });
+    await host.getByRole("link", { name: "Suite B", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await expect(mark).toBeFocused();
+    await expect(selection).toContainText("Suite A 2,400 sq ft");
+    await expect(selection.getByRole("link", { name: suiteA.label })).toHaveAttribute("href", suiteA.href);
+
     await show(diagrams);
     assert.deepEqual(
       await host.getByRole("heading").allTextContents(),
@@ -159,7 +153,19 @@ for (const width of [390, 1440]) {
       await expect(scope.getByRole("img", { name: diagram.title })).toBeVisible();
       assert.equal(await scope.locator("pre").textContent(), diagram.mermaid);
     }
-    const blocked = { ...diagrams[0], mermaid: "flowchart TD\nA[<b>Example label</b>]" };
+    const [approval, , timeline] = diagrams;
+    assert.ok(approval && timeline);
+    for (const direction of ["RL", "BT"]) {
+      const diagram = { ...approval, mermaid: `flowchart ${direction}\nA[First step] --> B[Next step]` };
+      await show([diagram]);
+      const image = host.getByRole("img", { name: diagram.title });
+      const first = await image.getByText("First step").boundingBox();
+      const next = await image.getByText("Next step").boundingBox();
+      assert.ok(first && next);
+      const axis = direction === "RL" ? "x" : "y";
+      assert.ok(first[axis] > next[axis]);
+    }
+    const blocked = { ...approval, mermaid: "flowchart TD\nA[<b>Example label</b>]" };
     await show([blocked]);
     const blockedRegion = host.getByRole("region", { name: "Approval steps" });
     assert.equal(await blockedRegion.locator("pre").textContent(), blocked.mermaid);
@@ -167,18 +173,19 @@ for (const width of [390, 1440]) {
     await expect(blockedRegion.getByRole("img")).toHaveCount(0);
     await expect(blockedRegion.getByRole("link", { name: suiteA.label })).toHaveAttribute("href", suiteA.href);
 
-    await page.clock.install();
-    await show([{ ...diagrams[0], mermaid: "flowchart TD\nA[Fixture delayed]" }]);
-    const delayed = host.getByRole("region", { name: "Approval steps" });
-    await expect(delayed.locator("pre")).toHaveText("flowchart TD\nA[Fixture delayed]");
-    await page.clock.runFor(15000);
-    await expect(delayed.getByRole("img")).toHaveCount(0);
-
-    await show([{ ...diagrams[2], mermaid: "timeline\n2026 : Fixture unavailable : Compare terms" }]);
-    const fallback = host.getByRole("region", { name: "Recorded sequence" });
-    assert.equal(await fallback.getByRole("img").count(), 0);
-    assert.match((await fallback.locator("pre").textContent()) ?? "", /Fixture unavailable : Compare terms/);
-    assert.equal(await fallback.getByRole("link", { name: suiteA.label }).getAttribute("href"), suiteA.href);
+    const invalid = [
+      { ...approval, mermaid: "flowchart TD\nsubgraph Work\nA\nend\nend" },
+      { ...approval, mermaid: "flowchart TD\nstate --> B" },
+      { ...timeline, mermaid: "timeline\n2026 :Review lease" },
+      { ...timeline, mermaid: "timeline\n2026 : Review lease\nsection Later\n  : Plan tour" },
+    ];
+    for (const diagram of invalid) {
+      await show([diagram]);
+      const fallback = host.getByRole("region", { name: diagram.title });
+      await expect(fallback.getByRole("img")).toHaveCount(0);
+      assert.equal(await fallback.locator("pre").textContent(), diagram.mermaid);
+      await expect(fallback.getByRole("link", { name: suiteA.label })).toHaveAttribute("href", suiteA.href);
+    }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   });
 }

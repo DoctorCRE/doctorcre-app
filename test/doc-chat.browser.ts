@@ -3233,9 +3233,22 @@ const tourChart = {
   ],
 };
 const visualDiagrams = [
-  { title: "Approval steps", mermaid: "flowchart TD\nA[Compare terms] --> B[Review lease]" },
-  { title: "Suite choice", mermaid: "flowchart LR\nA[Compare suites] --> B[Choose suite]" },
-  { title: "Recorded sequence", mermaid: "timeline\n2026 : Review lease\n  : Plan tour" },
+  {
+    title: "Approval steps",
+    mermaid:
+      'flowchart TD\n%% review\nsubgraph Work[Work plan]\n direction LR\nA("Compare terms") -->|Ready| B[[Review lease]];\nend\nWork -.-> C{Sign lease}',
+    labels: ["Work plan", "Compare terms", "Ready", "Review lease", "Sign lease"],
+  },
+  {
+    title: "Suite choice",
+    mermaid: "flowchart LR\nA[Compare suites] --> B[Choose suite] ==> C[Schedule tour]",
+    labels: ["Compare suites", "Choose suite", "Schedule tour"],
+  },
+  {
+    title: "Recorded sequence",
+    mermaid: "timeline\ntitle Lease work\nsection First steps\n2026 : Review lease : Request draft\n  : Plan tour",
+    labels: ["Lease work", "First steps", "2026", "Review lease", "Request draft", "Plan tour"],
+  },
 ].map((diagram) => ({ kind: "diagram", ...diagram, sources: [tourSource] }));
 const blockedDiagram = {
   kind: "diagram",
@@ -3268,7 +3281,11 @@ for (const viewport of [
           ...turn,
           id: "00000000-0000-4000-8000-000000000003",
           position: 2,
-          answer: { ...answeredTurn.answer, text: "Here are the recorded steps.", visuals: visualDiagrams },
+          answer: {
+            ...answeredTurn.answer,
+            text: "Here are the recorded steps.",
+            visuals: visualDiagrams.map(({ labels, ...diagram }) => diagram),
+          },
         },
         {
           ...turn,
@@ -3305,7 +3322,12 @@ for (const viewport of [
       );
       const pageErrors: Error[] = [];
       page.on("pageerror", (error) => pageErrors.push(error));
+      const violations: string[] = [];
+      await page.exposeFunction("recordDiagramCspViolation", (directive: string) => violations.push(directive));
       await page.addInitScript((theme) => {
+        document.addEventListener("securitypolicyviolation", (event) => {
+          Reflect.get(window, "recordDiagramCspViolation")(event.effectiveDirective);
+        });
         localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
       }, theme);
 
@@ -3342,7 +3364,8 @@ for (const viewport of [
         }
       };
 
-      await page.goto(`${origin}/doc-chats?mode=live`);
+      const navigation = await page.goto(`${origin}/doc-chats?mode=live`);
+      assert.match(navigation?.headers()["content-security-policy"] ?? "", /style-src 'self'(?: |;|$)/);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await page.getByLabel("Question for Doc").fill(question);
       await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -3362,12 +3385,14 @@ for (const viewport of [
         const region = page.getByRole("region", { name: diagram.title });
         const image = region.getByRole("img", { name: diagram.title });
         await expect(image).toBeVisible();
-        await expect
-          .poll(() => image.evaluate((element) => element instanceof HTMLImageElement && element.naturalWidth))
-          .toBeGreaterThan(0);
+        for (const label of diagram.labels) await expect(image.getByText(label, { exact: true })).toBeVisible();
+        await expect(image.getByText("Work", { exact: true })).toHaveCount(0);
         await expect(region.locator("pre")).toHaveText(diagram.mermaid, { useInnerText: true });
         await expect(region.getByRole("link", { name: tourSource.label })).toHaveAttribute("href", tourSource.href);
       }
+      const wide = page.getByRole("region", { name: "Suite choice diagram", exact: true });
+      const scrolls = await wide.evaluate((element) => element.scrollWidth > element.clientWidth);
+      assert.equal(scrolls, viewport.width === 390);
       for (const diagram of [blockedDiagram, brokenDiagram]) {
         const region = page.getByRole("region", { name: diagram.title });
         assert.equal(await region.locator("pre").textContent(), diagram.mermaid);
@@ -3376,6 +3401,10 @@ for (const viewport of [
       }
       await expect(page.getByText("The source record is still available.", { exact: true })).toBeVisible();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.equal(violations.length, 0, [...new Set(violations)].join(", "));
+      await expect(
+        page.locator("svg.doc-chat__diagram[style], svg.doc-chat__diagram [style], svg.doc-chat__diagram style"),
+      ).toHaveCount(0);
       assert.deepEqual(pageErrors, []);
       await page.route(`${origin}${tourSource.href}`, (route) => route.fulfill({ body: "Example tour" }));
       await selection.getByRole("link", { name: tourSource.label }).click();
