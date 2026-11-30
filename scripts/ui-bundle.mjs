@@ -34,6 +34,7 @@ export const UI_ENTRIES = {
   'ui-record-links': 'record-links',
   'ui-relationship-shapes': 'relationship-shapes',
   'ui-card-menu': 'card-quick-menu',
+  'ui-directory-selection': 'directory-selection',
   'ui-saved-list-views': 'saved-list-views',
   'ui-note-bullets': 'note-bullets',
   'ui-card-due': 'card-due',

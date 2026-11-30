@@ -280,7 +280,9 @@ ${await response.text()}`;
     && (clientsVendorsFromEngine || partnerSignIn) && await switchedOn(env, 'vendor-territory-tiles');
   const workPage = (path === '/pipeline.html' && pathname === '/deals')
     || (path === '/business.html' && pathname === '/clients');
-  if (!workPage && !partnerSignIn && !homeToday && !dealsFromEngine && !dealSavesFromEngine && !clientsVendorsFromEngine && !tourPlanner) return asset;
+  const directorySelection = (pathname === '/leads' || pathname === '/vendors')
+    && await directorySelectionOn(env, pathname.slice(1));
+  if (!directorySelection && !workPage && !partnerSignIn && !homeToday && !dealsFromEngine && !dealSavesFromEngine && !clientsVendorsFromEngine && !tourPlanner) return asset;
   const date = dealSavesFromEngine && ['/pipeline.html', '/lease-anniversaries.html', '/workspace.html', '/inbox.html'].includes(path)
     ? await env.ENGINE_ROUTING.get('deal-cutover-date', { cacheTtl: 30 }).catch(() => null)
     : null;
@@ -292,6 +294,7 @@ ${await response.text()}`;
         node.setAttribute('data-updates-from-engine', '');
         node.setAttribute('data-partner-sign-in', 'engine');
       }
+      if (directorySelection) node.setAttribute('data-directory-selection', '');
       if (clientsVendorsFromEngine) node.setAttribute('data-clients-vendors-from-engine', '');
       if (vendorTerritoryTiles) node.setAttribute('data-vendor-territory-tiles', '');
       if (tourPlanner) node.setAttribute('data-deal-tours-from-engine', '');
@@ -451,6 +454,11 @@ function routeToEngine(env, key, usedOnDeals = false) {
   if (key === HOME) return homeOnEngine(env);
   if (engineSignIn(env) && (usedOnDeals || ENGINE_SIGN_IN_KEYS.has(key))) return true;
   return switchedOn(env, key);
+}
+
+async function directorySelectionOn(env, directory) {
+  if (directory === 'vendors') return routeToEngine(env, CLIENTS_VENDORS);
+  return await routeToEngine(env, LEADS) && await routeToEngine(env, NEXT_DEAL_SAVES);
 }
 
 const FALLBACK_DEADLINE_MS = 2_000;
@@ -1257,12 +1265,15 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
       return json({ error: 'not_found' }, 404);
     const documentWriteMethod = /^\/api\/engine\/files\/[a-f0-9]{64}$/.test(pathname) ? 'PUT'
       : /^\/api\/engine\/deals\/[^/]+\/documents$/.test(pathname) ? 'POST' : null;
-    const allowed = documentWriteMethod ? [documentWriteMethod] : ['GET', 'HEAD', 'POST'];
+    const selection = /^\/api\/engine\/(leads|vendors)\/selection$/.exec(pathname);
+    const writeMethod = selection ? 'POST' : documentWriteMethod;
+    const allowed = writeMethod ? [writeMethod] : ['GET', 'HEAD', 'POST'];
     if (!allowed.includes(request.method)) {
       const response = json({ error: 'method_not_allowed' }, 405);
       response.headers.set('allow', allowed.join(', '));
       return response;
     }
+    if (selection && !await directorySelectionOn(env, selection[1])) return json({ error: 'not_found' }, 404);
     const meetingAnswer = request.method === 'POST' &&
       (/^\/api\/engine\/calendar\/reviews\/[a-f0-9]{16}\/dismissal$/.test(pathname)
       || (pathname === '/api/engine/activities' && (await request.clone().json().catch(() => null))?.calendar_review_key !== undefined));

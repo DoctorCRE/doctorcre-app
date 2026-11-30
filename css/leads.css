@@ -328,3 +328,14 @@ dialog::backdrop { background: var(--scrim); }
 
 .skip:not(:focus) { clip-path: inset(50%); }
 .skip:focus { min-width: var(--touch); min-height: var(--touch); align-content: center; }
+
+.directory-selection { margin-block: var(--space-2); overflow-wrap: anywhere; }
+.directory-selection form:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.directory-selection-review { width: min(32rem, calc(100vw - 2 * var(--space-4))); max-height: 80dvh; padding: var(--space-4); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-3); background: var(--surface-1); color: var(--fg); }
+.directory-selection-review::backdrop { background: rgb(0 0 0 / .55); }
+.directory-selection-review button + button { margin-inline-start: var(--space-2); }
+.lead-card .directory-select { position: relative; z-index: 1; display: inline-grid; place-items: center; width: var(--touch); height: var(--touch); cursor: pointer; }
+.lead-card .directory-select input { min-height: 0; margin: 0; width: 1rem; height: 1rem; cursor: inherit; }
+@media (hover: hover) and (pointer: fine) {
+  .lead-card:not(:hover, :focus-within) .directory-select:not(:has(:checked)) { opacity: 0; }
+}

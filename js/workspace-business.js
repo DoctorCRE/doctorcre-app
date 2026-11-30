@@ -1,5 +1,6 @@
+import { mountEngineDirectorySelection } from "./ui-directory-selection.generated.js";
 import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
-import { privateSession } from "./private-session.js";
+import { privateSession, sessionFetch } from "./private-session.js";
 import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
 import { directoryTilePlaceholderHtml } from "./ui-page-placeholders.generated.js";
 import { BUSINESS_TIME_ZONE } from './business-date.js';
@@ -322,6 +323,7 @@ const partySavesOn = () => initialBootMode.mode === "live" && document.documentE
 // A deal's vendors are deal saves too, so they also need the deal-saves switch.
 const dealPartySavesOn = () => partySavesOn() && document.documentElement.hasAttribute("data-deals-saves-from-engine");
 let partyEditor = null;
+let vendorSelection = null;
 
 /**
  * The one dealroom client this page builds, for the MCP reads it makes (the
@@ -684,7 +686,9 @@ function rowHtml(dataset, row, selectedId) {
     : `<span class="row-name">${escapeHtml(row.name)}</span>`;
   const facts = rowFacts(dataset, row).filter((fact) => fact.known).map((fact) =>
     `<span class="row-fact${fact.unresolved ? " unresolved" : ""}${fact.history ? " history" : ""}" data-fact="${escapeHtml(fact.label)}"><span class="fact-label">${escapeHtml(fact.label)}</span><span class="fact-value">${breakAfterSlashes(fact.value)}</span></span>`).join("");
-  return `<li class="record-item"><a class="record-row${selected ? " selected" : ""}" id="row-${escapeHtml(row.id)}" data-record-id="${escapeHtml(row.id)}" href="${escapeHtml(viewHref(view.query, row.id))}"${selected ? ' aria-current="true"' : ""}><span class="row-head">${name}</span><span class="row-facts">${facts}</span>${vendor ? vendorContactDate(row) : ''}<span class="row-foot">${owner.known ? `<span class="row-owner"><span class="fact-label">Owner: </span>${escapeHtml(owner.text)}</span>` : ""}<span class="row-updated"><span class="fact-label">Updated </span>${escapeHtml(formatMoment(row.updated_at))}</span></span></a>${dataset === "clients" ? dealLinks(row) : ""}<button type="button" id="quick-${escapeHtml(row.id)}" data-quick-menu aria-label="Quick actions"><span aria-hidden="true">⋯</span></button></li>`;
+  const checkbox = vendorSelection && row.revision
+    ? `<label class="directory-select"><input type="checkbox" id="select-${escapeHtml(row.id)}" aria-label="Select ${escapeHtml(withoutRecordCodes(row.name))}"></label>` : "";
+  return `<li class="record-item"><a class="record-row${selected ? " selected" : ""}" id="row-${escapeHtml(row.id)}" data-record-id="${escapeHtml(row.id)}" href="${escapeHtml(viewHref(view.query, row.id))}"${selected ? ' aria-current="true"' : ""}><span class="row-head">${name}</span><span class="row-facts">${facts}</span>${vendor ? vendorContactDate(row) : ''}<span class="row-foot">${owner.known ? `<span class="row-owner"><span class="fact-label">Owner: </span>${escapeHtml(owner.text)}</span>` : ""}<span class="row-updated"><span class="fact-label">Updated </span>${escapeHtml(formatMoment(row.updated_at))}</span></span></a>${checkbox}${dataset === "clients" ? dealLinks(row) : ""}<button type="button" id="quick-${escapeHtml(row.id)}" data-quick-menu aria-label="Quick actions"><span aria-hidden="true">⋯</span></button></li>`;
 }
 
 // The columns a heading click can sort, by the engine sort each one asks for.
@@ -815,10 +819,14 @@ async function loadPlaceCounts(key) {
   else if (payload && view.list.payload && !showsTiles(view.query)) renderTableFilters(view.list.payload);
 }
 
-function paintList(html, { busy = false } = {}) {
+function paintList(html, { busy = false, rows = [] } = {}) {
   dismissCardQuickMenu(dom.list);
   const activeId = dom.list?.contains(document.activeElement) ? document.activeElement?.id : null;
   if (dom.list) dom.list.innerHTML = html;
+  vendorSelection?.bind(rows.flatMap(row => {
+    const control = document.getElementById(`select-${row.id}`);
+    return control ? [{ control, record: { id: row.id, revision: row.revision, label: withoutRecordCodes(row.name) } }] : [];
+  }));
   if (dom.listRegion) dom.listRegion.setAttribute("aria-busy", busy ? "true" : "false");
   if (!activeId) return;
   // A repaint must not drop the reader's keyboard place. The same row is
@@ -876,7 +884,7 @@ function renderList() {
   dom.tiles.hidden = !tiles;
   dom.listRegion.hidden = tiles;
   renderVendorTerritories();
-  if (tiles) { renderTableFilters(null); return renderTiles(); }
+  if (tiles) { vendorSelection?.bind([]); renderTableFilters(null); return renderTiles(); }
   const phase = listPhase({ status: list.status, payload: list.payload, query, dataset, signedOut: view.signedOut });
   view.freshnessKey = list.payload ? freshnessSignature(list.payload, dataset) : null;
 
@@ -925,7 +933,7 @@ function renderList() {
   if (rows.length === 0) {
     renderEmpty(payload.out_of_range ? "out-of-range" : hasActiveFilters(query) ? "empty-no-matches" : "empty-no-records");
   } else {
-    paintList(headHtml(dataset) + rows.map((row) => rowHtml(dataset, row, view.recordId)).join(""));
+    paintList(headHtml(dataset) + rows.map((row) => rowHtml(dataset, row, view.recordId)).join(""), { rows });
   }
   renderPager(payload);
 }
@@ -1454,6 +1462,8 @@ async function loadActivity(id, record) {
  * generations — and repaints as signed out.
  */
 function expireNow() {
+  vendorSelection?.dispose();
+  vendorSelection = null;
   clearVendorMeetings();
   clearCardSection();
   pageDocContext?.clear();
@@ -1786,7 +1796,7 @@ function wireControls() {
     dom.list.before(status);
     bindCardQuickMenu(dom.list, {
       card: ".record-item",
-      exclude: ".row-name, .client-deals",
+      exclude: ".row-name, .client-deals, .directory-select",
       rowLink: ".record-row",
       name: row => row.querySelector(".row-name").textContent.trim(),
       focusTarget: row => row.querySelector("[data-quick-menu]"),
@@ -1967,6 +1977,18 @@ function start() {
     partyEditor.setDataset(view.dataset);
     if (view.recordId) { renderRecordPanel(); void loadRole(view.recordId); }
   });
+  if (window.location.pathname === "/vendors" && initialBootMode.mode === "live"
+      && document.documentElement.hasAttribute("data-directory-selection")) {
+    const host = document.createElement("section");
+    dom.listRegion.before(host);
+    vendorSelection = mountEngineDirectorySelection(host, {
+      dataset: "vendors", request: sessionFetch, relationships: RELATIONSHIP_WORDS,
+      refresh: () => {
+        void loadList("background");
+        if (view.recordId) void loadRecord(view.recordId);
+      },
+    });
+  }
   wireControls();
   const searchDock = document.querySelector('.search-dock');
   savedViewsTrigger = mountSavedListViews(document.getElementById("appTabsSlot") || searchDock, {

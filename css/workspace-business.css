@@ -784,3 +784,17 @@ html[data-vendor-territory-tiles] .business-shell:has(.vendor-territories:not([h
 .record-item:has(> [data-quick-menu]) { position: relative; min-height: var(--touch); }
 .record-item > [data-quick-menu] { position: absolute; inset-block-start: 0; inset-inline-end: calc(0px - var(--touch) - var(--space-1)); width: var(--touch); height: var(--touch); padding: 0; border: 0; border-radius: var(--radius-2); background: transparent; color: var(--fg-muted); cursor: pointer; }
 .record-item > [data-quick-menu]:is(:hover, :focus-visible) { background: var(--surface-2); color: var(--fg); }
+
+.directory-selection { margin-block: var(--space-2); overflow-wrap: anywhere; }
+.directory-selection form:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+:is(.directory-selection, .directory-selection-review) :is(button, select, textarea) { max-width: 100%; min-height: var(--touch); padding: var(--space-1) var(--space-2); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; }
+:is(.directory-selection, .directory-selection-review) :focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
+.directory-selection-review { width: min(32rem, calc(100vw - 2 * var(--space-4))); max-height: 80dvh; padding: var(--space-4); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-3); background: var(--surface-1); color: var(--fg); }
+.directory-selection-review::backdrop { background: rgb(0 0 0 / .55); }
+.directory-selection-review button + button { margin-inline-start: var(--space-2); }
+.record-list:has(.directory-select) { padding-inline-end: calc(2 * (var(--touch) + var(--space-1))); }
+.record-item > .directory-select { position: absolute; inset-block-start: 0; inset-inline-end: calc(-2 * var(--touch) - var(--space-1)); display: grid; place-items: center; width: var(--touch); height: var(--touch); cursor: pointer; }
+.directory-select input { width: 1rem; height: 1rem; margin: 0; cursor: inherit; }
+@media (hover: hover) and (pointer: fine) {
+  .record-item:not(:hover, :focus-within) > .directory-select:not(:has(:checked)) { opacity: 0; }
+}
