@@ -1,4 +1,4 @@
-import { activeDialog, createQuickAddButton, mountQuickAdd, quickAddDeals, quickAddParty, routeQuickAdd, stepUnavailable, takeQuickAdd } from './ui-quick-add.generated.js';
+import { createQuickAddButton, mountQuickAdd, openQuickAddDealForm, quickAddDeals, quickAddParty, stepUnavailable, takeQuickAdd } from './ui-quick-add.generated.js';
 import { isTextEntry } from './ui-keyboard-input.generated.js';
 import { mountKeyboardShortcuts } from './ui-keyboard-shortcuts.generated.js';
 import { createMcpRequests } from './mcp-requests.mjs';
@@ -14,8 +14,8 @@ import { mountNewVersionNotice } from "./ui-new-version.generated.js";
 function mountShellQuickAdd(root, pathname) {
   const plus = createQuickAddButton(root);
   plus.setAttribute('aria-keyshortcuts', 'N');
-  const detailClose = root.getElementById(pathname === '/vendors' ? 'recordClose' : 'closeDetail');
-  if (detailClose) detailClose.before(createQuickAddButton(root));
+  const detailControl = root.getElementById(pathname === '/vendors' ? 'recordClose' : 'copyLeadLink');
+  if (detailControl) detailControl.before(createQuickAddButton(root));
   let partyClient;
   const activeParty = () => quickAddParty.forms?.activeRecord();
   function openPartyEditor(kind, target, opener) {
@@ -84,10 +84,7 @@ function mountShellQuickAdd(root, pathname) {
       if ('target' in request && request.target.kind !== 'deal') {
         return openPartyEditor(request.kind, request.target, opener);
       }
-      const action = 'target' in request ? { kind: request.kind, deal: request.target.id } : request;
-      const forms = quickAddDeals.forms;
-      if (forms && 'target' in request) return forms.openForm(action);
-      return forms?.openForm(action) || routeQuickAdd(action);
+      return openQuickAddDealForm('target' in request ? { kind: request.kind, deal: request.target.id } : request);
     },
   });
   const win = root.defaultView;
@@ -145,14 +142,14 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
   const { picker, plus } = mountShellQuickAdd(root, pathname);
   let opening = false, retired = false;
   const open = async () => {
-    if (opening || retired || activeDialog(root)) return;
+    if (opening || retired) return;
     opening = true;
     const opener = root.activeElement instanceof HTMLElement && root.activeElement !== root.body ? root.activeElement : toggle;
     try {
       const [{ openQuickSwitcher, readQuickSwitcherSources, switcherInboxReader }, { navigationItems, switcherUtilityPages, toursDestination }, { createClient }] = await Promise.all([
         import('./ui-quick-switcher.generated.js'), import('./routes.js'), import('./client.js'),
       ]);
-      if (retired || activeDialog(root)) return;
+      if (retired) return;
       const boot = resolveDealroomBoot(location);
       const pages = [...navigationItems, ...switcherUtilityPages].filter(page =>
         !engineSignIn || (!page.carrOnly && page !== toursDestination));
@@ -166,7 +163,7 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
   };
   toggle.addEventListener('click', open);
   root.defaultView.addEventListener('keydown', event => {
-    if (isTextEntry(event) || activeDialog(root)) return;
+    if (isTextEntry(event)) return;
     if ((mac ? event.metaKey : event.ctrlKey) && event.code === 'KeyK' && !event.altKey && !event.shiftKey) {
       event.preventDefault(); event.stopImmediatePropagation();
       if (!event.repeat) void open();
@@ -192,6 +189,8 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
   topbar.insertBefore(host.querySelector(".app-shell-search"), topbarEnd);
   topbar.insertBefore(host.querySelector("#askDocLink"), topbarEnd);
   const phone = root.defaultView.matchMedia(TOUCH_LAYOUT);
+  // The open deal's title needs the phone top bar at its full width.
+  const mobileDealTabs = pathname === '/deals' ? root.querySelector('.app-layout-tabbar') : null;
   const arrangeControls = () => {
     for (const control of displayControls) {
       if (phone.matches) workspace.append(control);
@@ -199,10 +198,10 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
     }
     if (phone.matches) {
       workspace.append(callButton);
-      controls.prepend(plus);
+      if (mobileDealTabs) mobileDealTabs.append(plus);
+      else topbar.insertBefore(plus, topbarEnd);
     } else {
-      controls.prepend(callButton);
-      topbar.insertBefore(plus, topbarEnd);
+      controls.prepend(plus, callButton);
     }
   };
   phone.addEventListener("change", arrangeControls);

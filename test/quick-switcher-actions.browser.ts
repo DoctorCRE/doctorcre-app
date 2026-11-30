@@ -185,6 +185,28 @@ test("New deal on /deals opens Add deal at once", async () => {
   }
 });
 
+test("a directly opened switcher still opens the existing Add deal form", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await seenPreferences(page);
+  await page.goto(`${server.url}/deals`);
+  await page.locator("#addDealOpen").waitFor();
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+  await page.locator(".quick-switcher-toggle").evaluate(async (opener) => {
+    const { openQuickSwitcher } = await import(String("/js/ui-quick-switcher.generated.js"));
+    openQuickSwitcher({
+      opener,
+      pages: [],
+      read: async () => ({ board: { deals: [] }, network: { nodes: [] } }),
+    });
+  });
+  const switcher = page.getByRole("dialog", { name: "Quick switcher" });
+  await switcher.getByRole("option", { name: "New deal", exact: true }).click({ timeout: 4000 });
+  await page.locator("#addDealDialog[open]").waitFor();
+  assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin);
+});
+
 test("New deal from Home opens Add deal once, and reload or Back does not reopen it", async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage();

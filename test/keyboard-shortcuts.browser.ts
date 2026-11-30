@@ -794,14 +794,21 @@ for (const action of ["+", "N", "Cmd+K"]) {
   });
 }
 
-test("Calendar at 390×844 keeps the modal day in control until Close day", async (t) => {
+test("Calendar at 390×844 blocks bare N and restores modal day focus after Cmd+K", async (t) => {
   const { page, panel, plus, chord, close } = await openCalendarDay(t, 390);
   assert.equal(await panel.evaluate((node) => node.matches(":modal")), true);
   const picker = page.getByRole("dialog", { name: "Add a record" });
+  await close.focus();
   await page.keyboard.press("n");
-  await page.keyboard.press(chord);
   assert.equal(await picker.count(), 0);
-  assert.equal(await switcher(page).count(), 0);
+  assert.equal(await isFocused(close), true);
+  await page.keyboard.press(chord);
+  const search = switcher(page);
+  await search.getByRole("combobox", { name: "Jump to" }).waitFor();
+  await page.keyboard.press("Escape");
+  await search.waitFor({ state: "detached" });
+  assert.equal(await panel.isVisible(), true);
+  assert.equal(await isFocused(close), true);
   await close.click();
   await panel.waitFor({ state: "hidden" });
 

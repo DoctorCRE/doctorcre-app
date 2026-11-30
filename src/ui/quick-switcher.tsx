@@ -4,6 +4,7 @@ import { fixtureInboxRpc } from "./home/fixture";
 import { createInboxClient, parseSnapshot } from "./home/inbox";
 import { recordRoutes } from "./home/routes";
 import { isTextEntry } from "./keyboard-input";
+import { openQuickAddDealForm } from "./quick-add";
 import { clearRecents, recentIds, rememberDestination as remember } from "./switcher-history";
 
 type RecordKind = "Deal" | "Contact" | "Task" | "Page";
@@ -290,13 +291,12 @@ function flipTheme() {
   document.querySelector<HTMLButtonElement>('[data-pref="theme"]')?.click();
 }
 
-function switcherActions(newDeal?: () => void): ActionDestination[] {
-  const actions: ActionDestination[] = [
+function switcherActions(newDeal: () => void): ActionDestination[] {
+  return [
+    { id: "action:new-deal", label: "New deal", kind: "Action", run: newDeal },
     { id: "action:ask-doc", label: "Ask Doc", kind: "Action", run: () => location.assign("/doc-chats") },
     { id: "action:theme", label: themeActionLabel(), kind: "Action", run: flipTheme },
   ];
-  if (newDeal) actions.unshift({ id: "action:new-deal", label: "New deal", kind: "Action", run: newDeal });
-  return actions;
 }
 
 const isAction = (item: Destination): item is ActionDestination => item.kind === "Action";
@@ -344,7 +344,12 @@ export function openQuickSwitcher({ opener, pages, read, newDeal }: Options) {
   dialog.showModal();
 }
 
-function Switcher({ pages, read, close, newDeal }: Omit<Options, "opener"> & { close: () => void }) {
+function Switcher({
+  pages,
+  read,
+  close,
+  newDeal = () => openQuickAddDealForm({ kind: "deal" }),
+}: Omit<Options, "opener"> & { close: () => void }) {
   const [state, setState] = useState<ReadState>({ kind: "loading" });
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<RecordKind | "All">("All");

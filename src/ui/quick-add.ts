@@ -39,7 +39,7 @@ export const stepUnavailable = "This Deals view requires an update to save a ste
 
 const pendingKey = "doctorcre.quick-switcher.open-add-deal";
 
-export function routeQuickAdd(action: DealAction) {
+function routeQuickAdd(action: DealAction) {
   const url = new URL("/deals", location.href);
   for (const key of ["mode", "actor"]) {
     const value = new URLSearchParams(location.search).get(key);
@@ -53,6 +53,12 @@ export function routeQuickAdd(action: DealAction) {
   }
   location.assign(url);
   return true;
+}
+
+export function openQuickAddDealForm(action: DealAction) {
+  const forms = quickAddDeals.forms;
+  if (forms && "deal" in action) return forms.openForm(action);
+  return forms?.openForm(action) || routeQuickAdd(action);
 }
 
 export function takeQuickAdd(deal: string | null): DealAction | null {
@@ -97,7 +103,7 @@ const choices = [
   { kind: "critical-date", label: "Critical date" },
 ] as const satisfies readonly { kind: AddKind; label: string }[];
 
-export function activeDialog(root: Document) {
+function activeDialog(root: Document) {
   return root.querySelector(
     'dialog:modal, [role="dialog"]:popover-open, :is([role="dialog"][aria-modal="true"], [role="alertdialog"]):not([hidden], dialog:not([open]))',
   );

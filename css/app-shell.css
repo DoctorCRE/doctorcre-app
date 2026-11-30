@@ -159,7 +159,7 @@ body.has-app-layout, html[data-first-paint] body { margin: 0; padding: 0 0 var(-
 .app-first-loading { display: none; }
 html[data-first-paint] body > .app-first-loading { display: block; margin: 0; padding: var(--pad); color: var(--fg-muted); }
 html[data-first-paint] body > :not(#appShell, .app-first-loading),
-html[data-first-paint] #appShell :is(.app-shell-search, [data-pref="theme"], #colorAssistButton, #callModeButton) { display: none; }
+html[data-first-paint] #appShell :is(.app-shell-search, [data-pref="theme"], #colorAssistButton, #callModeButton, .quick-add-trigger) { display: none; }
 
 .app-layout { --layout-left: var(--sidebar-width); --layout-right: var(--today-width); display: grid; grid-template-columns: var(--layout-left) minmax(0, 1fr) var(--layout-right); min-height: calc(100dvh - var(--layout-bottom)); isolation: isolate; }
 .app-layout[data-sidebar=closed] { --layout-left: 0px; }
@@ -584,8 +584,8 @@ body.has-app-layout:has(> .app-walkthrough[data-position=bottom]) { padding-bott
 .quick-add-trigger {
   flex: none;
   box-sizing: border-box;
-  width: 44px;
-  height: 44px;
+  width: var(--touch);
+  height: var(--touch);
   padding: 0;
   border: var(--hairline-width) solid var(--hairline-strong);
   border-radius: var(--radius-2);
@@ -593,6 +593,9 @@ body.has-app-layout:has(> .app-walkthrough[data-position=bottom]) { padding-bott
   color: var(--fg);
   font-size: var(--font-size-5);
   cursor: pointer;
+}
+@media (max-width: 760px) {
+  .quick-add-trigger { width: 44px; height: 44px; }
 }
 .quick-add-trigger:focus-visible, .quick-add button:focus-visible {
   outline: var(--focus-width) solid var(--focus-ring);
