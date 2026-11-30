@@ -15,6 +15,14 @@ async function setup(overrides={},mapFactory=async()=>({update(){},dispose(){}})
  const app=mountLeadsWorkspace(d,client,{mapFactory});await tick();
  return{dom,w,d,app,client,board,writes,setActor:a=>{actor=a},close:()=>{app.dispose();w.close()}};
 }
+test('Reach out uses the board lead ID on the card and in its drawer',async t=>{
+ const s=await setup({},undefined,w=>{w.document.documentElement.dataset.partnerSignIn='engine'});
+ t.after(s.close);
+ const card=s.d.querySelector(`[data-lead-id="${id(1)}"]`);
+ assert.equal(card.querySelector('[data-reach-out]')?.dataset.reachOut,id(1));
+ await s.app.readDetail(id(1));
+ assert.equal(s.d.querySelector('#leadDetail [data-reach-out]')?.dataset.reachOut,id(1));
+});
 test('specialty filters board, territory membership and counts together without a duplicate ranking',async()=>{
  const b=workspace();b.leads=b.leads.filter(l=>[id(1),id(2),id(3),id(8)].includes(l.id));
  b.leads[0].specialty='Dental';b.leads[1].specialty='Veterinary';b.leads[2].specialty='Dental';b.leads[2].owner='other-partner';b.leads[3].specialty='Dental';

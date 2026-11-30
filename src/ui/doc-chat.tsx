@@ -65,9 +65,16 @@ const filedDocument = z.object({
   name: z.string(),
 });
 const skillContext = recordRef.extend({ skill: z.string(), documents: z.array(filedDocument).optional() });
+const leadOutreach = z.object({ kind: z.literal("lead"), id: z.guid(), skill: z.literal("lead_outreach") });
+const leadOutreachSession = z.object({
+  skill: leadOutreach.shape.skill,
+  title: z.string(),
+  record: z.object({ ref: leadOutreach.omit({ skill: true }), label: z.string() }),
+  conversation_id: z.guid().nullable(),
+});
 const emailSkill = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("deal"), id: z.guid(), skill: z.literal("requirement_email") }),
-  z.object({ kind: z.literal("lead"), id: z.guid(), skill: z.literal("lead_outreach") }),
+  leadOutreach,
   z.object({ kind: z.literal("vendor"), id: z.guid(), skill: z.literal("vendor_outreach") }),
 ]);
 const emailField = z.enum(["recipients", "subject", "body"]);
@@ -2940,6 +2947,7 @@ function DocChat() {
   const [sharing, setSharing] = useState(false);
   const [chatsOpen, setChatsOpen] = useState(false);
   const [title, setTitle] = useState("");
+  const [outreachSession, setOutreachSession] = useState<z.infer<typeof leadOutreachSession>>();
   const otherWorkingChats = recent
     .filter((chat) => chat.id !== id && chat.state === "working")
     .map(({ id }) => id)
@@ -2985,6 +2993,12 @@ function DocChat() {
   const chatsToggle = useRef<HTMLButtonElement>(null);
   const questionBox = useRef<HTMLTextAreaElement>(null);
   const restoreCaret = useRef(false);
+  const outreachLeadId = leadOutreach.safeParse(turns[0]?.context).data?.id;
+  const outreachOrigin =
+    outreachSession?.conversation_id === id && outreachSession.record.ref.id === outreachLeadId
+      ? outreachSession
+      : undefined;
+  const chatTitle = outreachOrigin?.title ?? title;
   const latest = turns.at(-1);
   const latestQuestion = latest?.second_opinion_of ? turns.filter((turn) => !turn.second_opinion_of).at(-1) : latest;
   const comparedTurns = new Set(
@@ -3169,6 +3183,7 @@ function DocChat() {
       setOpinionSource(null);
       opinionRequests.current.clear();
       setTitle("");
+      setOutreachSession(undefined);
       setEmailRevision(undefined);
       setQuestion("");
       setPendingAsk(null);
@@ -3201,6 +3216,18 @@ function DocChat() {
       .catch(() => {});
     return () => controller.abort();
   }, [partner]);
+
+  useEffect(() => {
+    if (!ready || !id || !outreachLeadId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void docFetch(`/skill-sessions/lead/${outreachLeadId}/lead_outreach`, leadOutreachSession, { signal })
+      .then((session) => {
+        if (!signal.aborted && !retired.current) setOutreachSession(session);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [ready, id, outreachLeadId]);
 
   useEffect(() => {
     for (const turn of turns) {
@@ -3633,6 +3660,13 @@ function DocChat() {
             <a className="doc-chat__action doc-chat__previous" href={chatHref(forkedFrom.conversation_id)}>
               Open previous version
             </a>
+          )}
+          {ready && outreachLeadId && (
+            <p>
+              <a className="doc-chat__action" href={emailDestination.lead + outreachLeadId}>
+                Started from {outreachOrigin?.record.label ?? "this lead"}
+              </a>
+            </p>
           )}
           <div className="doc-chat__scroll" ref={conversationPane}>
             {newEmptyChat && <p className="doc-chat__empty">What do you need?</p>}
@@ -4132,13 +4166,13 @@ function DocChat() {
         )}
       {topbar && createPortal(newChat("doc-chat__topbar-new"), topbar)}
       {topbarTitle &&
-        title &&
+        chatTitle &&
         createPortal(
           <span className="doc-chat__title">
             <span className="doc-chat__separator" aria-hidden="true">
               {" / "}
             </span>
-            {title}
+            {chatTitle}
           </span>,
           topbarTitle,
         )}

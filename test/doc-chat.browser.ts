@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
 import { expect, type Locator } from "@playwright/test";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
 import { chromium, pausedClock } from "./browser-harness.mjs";
 import { FixtureHtmlRewriter } from "./fixtures/worker-html.ts";
+import { detail, emptyQuietFollowUps, lead, workspace } from "./leads-workspace-fixture.mjs";
 
 Object.defineProperty(globalThis, "HTMLRewriter", { configurable: true, value: FixtureHtmlRewriter });
 
@@ -4766,6 +4768,15 @@ for (const width of [390, 1440]) {
           if (path === "/api/engine/doc/conversations")
             return Response.json({ conversations: [conversation], next_before: null });
           if (path === detailPath) return Response.json({ conversation, turns });
+          if (path === `/api/engine/doc/skill-sessions/lead/${recordId}/lead_outreach`)
+            return Response.json({
+              skill: "lead_outreach",
+              title: "Reach out for Example Lead",
+              record: { ref: { kind: "lead", id: recordId }, label: "Example Lead", href: `/leads?lead=${recordId}` },
+              conversation_id: id,
+              state: "working",
+              completed_at: null,
+            });
           if (path === "/api/engine/doc/turns" && request.method === "POST") {
             const ask = await request.json();
             assert.equal(ask.conversation_id, id);
@@ -5218,6 +5229,220 @@ function emailTurn(card: ReturnType<typeof newEmailCard>) {
       },
     },
   };
+}
+
+for (const width of [1440, 1280, 390]) {
+  for (const theme of ["light", "dark"]) {
+    test(`Reach out edits and files on the exact lead at ${width}px in ${theme}`, async (t) => {
+      const name = "Dr. Example Outreach";
+      const first = lead(1, { doctor_name: name, owner: "joe" });
+      const second = lead(2, { doctor_name: name, owner: "joe" });
+      const leads = [first, second];
+      const chat = { ...conversation, title: "Reach out for this lead" };
+      const skillTitle = `Reach out for ${name}`;
+      const skill = { kind: "lead", id: first.id, skill: "lead_outreach" };
+      const source = { ref: { kind: "lead", id: first.id }, label: name, href: `/leads?lead=${first.id}` };
+      let draft = { ...newEmailCard(), target_kind: "lead", target_id: first.id };
+      let filing: { leadId: string; subject: string; body: string } | undefined;
+      const launchKeys: string[] = [];
+      const checkRetry = width === 390 && theme === "dark";
+      const successfulLaunches = () => launchKeys.length - (checkRetry ? 1 : 0);
+      const edited = {
+        recipients: [...approvedRecipients],
+        subject: "Edited outreach subject",
+        body: "Edited outreach body.",
+      };
+      const { page, origin } = await docChatFixture(
+        t,
+        async (request) => {
+          const { pathname, searchParams } = new URL(request.url);
+          if (pathname === "/api/engine/leads") {
+            const result = { ...workspace(), leads };
+            const exact = leads.find((row) => row.id === searchParams.get("lead_id"));
+            if (!exact) return Response.json(result);
+            const filed =
+              filing?.leadId === exact.id
+                ? [
+                    {
+                      id: emailAttemptIds[0],
+                      kind: "email_out",
+                      occurred_at: created_at,
+                      summary: filing.subject,
+                      detail: "Another message with the same subject.",
+                    },
+                    {
+                      id: filedEmailId,
+                      kind: "email_out",
+                      occurred_at: created_at,
+                      summary: filing.subject,
+                      detail: filing.body,
+                    },
+                  ]
+                : [];
+            return Response.json({ ...result, detail: { ...detail(exact), correspondence: filed } });
+          }
+          if (pathname === "/api/engine/quiet-follow-ups") return Response.json(emptyQuietFollowUps());
+          if (pathname.includes("/skill-sessions/")) {
+            assert.equal(pathname, `/api/engine/doc/skill-sessions/lead/${first.id}/lead_outreach`);
+            if (request.method === "POST") {
+              assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+              const { idempotency_key, ...rest } = await request.json();
+              assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+              assert.deepEqual(rest, {});
+              launchKeys.push(idempotency_key);
+              if (checkRetry && launchKeys.length === 1) {
+                return Response.json({
+                  skill: skill.skill,
+                  title: skillTitle,
+                  record: { ...source, ref: { kind: "lead", id: second.id } },
+                  conversation_id: chat.id,
+                  state: "working",
+                  completed_at: null,
+                });
+              }
+            } else {
+              assert.equal(request.method, "GET");
+              assert.equal(successfulLaunches(), 1);
+            }
+            return Response.json({
+              skill: skill.skill,
+              title: skillTitle,
+              record: source,
+              conversation_id: chat.id,
+              state: "working",
+              completed_at: null,
+            });
+          }
+          if (pathname === "/api/engine/doc/conversations")
+            return Response.json({ conversations: successfulLaunches() > 0 ? [chat] : [], next_before: null });
+          if (pathname === detailPath) {
+            assert.equal(successfulLaunches(), 1);
+            const turn = emailTurn(draft);
+            return Response.json({
+              conversation: chat,
+              turns: [
+                {
+                  ...turn,
+                  context: skill,
+                  question: chat.title,
+                  answer: { ...turn.answer, sources: [source], proposal: { ...turn.answer.proposal, target: source } },
+                },
+              ],
+            });
+          }
+          if (pathname === emailDraftPath) return Response.json(draft);
+          if (pathname === `${emailDraftPath}/approval`) {
+            assert.equal(request.method, "POST");
+            assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
+            assert.equal(filing, undefined);
+            const { idempotency_key, version, ...values } = await request.json();
+            assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+            assert.equal(version, draft.version);
+            assert.deepEqual(values, edited);
+            filing = { leadId: draft.target_id, subject: edited.subject, body: edited.body };
+            draft = { ...draft, ...edited, approved: true, version: 2, copies: emailCopies(2) };
+            return Response.json(draft);
+          }
+          if (pathname === "/api/engine/doc/link") return Response.json({ status: "ready", backend: "codex" });
+          if (pathname === "/api/engine/doc/shares") return Response.json({ shares: [] });
+          if (pathname === "/api/engine/home/today")
+            return Response.json({
+              ok: true,
+              schema_version: "home-today.v1",
+              today: "2026-01-01",
+              viewer: "joe",
+              meetings: { state: "empty", items: [] },
+            });
+          return new Response(null, { status: 404 });
+        },
+        undefined,
+        { viewport: { width, height: 900 }, hasTouch: width === 390 },
+      );
+      await page.route("https://fonts.googleapis.com/**", (route) =>
+        route.fulfill({ contentType: "text/css", body: "" }),
+      );
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("console", (message) => {
+        if (message.type() === "error") errors.push(`${message.location().url}: ${message.text()}`);
+      });
+      page.on("response", (response) => {
+        if (response.status() === 404) errors.push(response.url());
+      });
+      await page.addInitScript((value) => {
+        localStorage.setItem(
+          "doctorcre.visual-preferences",
+          JSON.stringify({ theme: value, walkthroughSeen: { joe: true } }),
+        );
+      }, theme);
+      const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      await page.goto(`${origin}/leads?mode=live`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(page.getByRole("button", { name, exact: true })).toHaveCount(2);
+      const firstCard = page.locator(`[data-lead-id="${first.id}"]`);
+      if (width === 390) await firstCard.getByRole("button", { name, exact: true }).click();
+      const reach = (width === 390 ? page.locator("#leadDetail") : firstCard).getByRole("button", {
+        name: "Reach out",
+      });
+      await expect(reach).toBeVisible({ timeout: 2500 });
+      assert.ok(await fits());
+      if (width === 390) {
+        const box = await reach.boundingBox();
+        assert.ok(box && box.height >= 44 && box.width >= 44);
+      }
+      await reach.click();
+      if (checkRetry) {
+        await expect(
+          page.locator("#leadDetail").getByRole("status").filter({ hasText: "Couldn’t open Ask Doc" }),
+        ).toBeVisible();
+        assert.equal(new URL(page.url()).pathname, "/leads");
+        await reach.click();
+      }
+      await expect(page).toHaveURL(new RegExp(`/doc-chats\\?chat=${chat.id}`));
+      await expect(page.locator("#docTitle")).toContainText(skillTitle);
+      await expect(page.getByRole("link", { name: `Started from ${name}` })).toHaveAttribute("href", source.href);
+      if (checkRetry) assert.deepEqual(launchKeys, [launchKeys[0], launchKeys[0]]);
+      const card = page.getByRole("region", { name: "Email draft" });
+      const to = card.getByLabel("To", { exact: true });
+      const subject = card.getByLabel("Subject", { exact: true });
+      const body = card.getByLabel("Body", { exact: true });
+      const approve = card.getByRole("button", { name: "Approve and send" });
+      await to.fill(edited.recipients.join(", "));
+      await subject.fill(edited.subject);
+      await body.fill(edited.body);
+      if (width === 390) {
+        for (const control of [to, subject, body, approve]) {
+          const box = await control.boundingBox();
+          assert.ok(box && box.height >= 44 && box.width >= 44);
+        }
+      }
+      await approve.click();
+      const sent = card.getByRole("link", { name: "Confirmed sent" });
+      await expect(sent).toHaveAttribute("href", `${source.href}&email=${filedEmailId}`);
+      await expect(card.getByText("Pending", { exact: true })).toBeVisible();
+      await expect(card.getByText("Failed", { exact: true })).toBeVisible();
+      if (width === 390) {
+        const box = await sent.boundingBox();
+        assert.ok(box && box.height >= 44 && box.width >= 44);
+      }
+      assert.ok(await fits());
+      await mkdir("out/test-artifacts/lead-outreach", { recursive: true });
+      await page.screenshot({ path: `out/test-artifacts/lead-outreach/doc-${width}-${theme}.png` });
+
+      await sent.click();
+      const filedEntry = page.locator(`#leadDetail details[data-entry-key="${filedEmailId}"]`);
+      await expect(filedEntry.getByText(edited.body)).toBeVisible();
+      await expect(filedEntry.getByText("Details", { exact: true })).toBeFocused();
+      await expect(page.getByText("Another message with the same subject.")).toBeHidden();
+      assert.ok(await fits());
+      await page.screenshot({ path: `out/test-artifacts/lead-outreach/filed-${width}-${theme}.png` });
+      await page.getByRole("button", { name: "Close lead details" }).click();
+      await page.locator(`[data-lead-id="${second.id}"]`).getByRole("button", { name, exact: true }).click();
+      await expect(page.getByText("No captured correspondence", { exact: true })).toBeVisible();
+      await expect(filedEntry).toHaveCount(0);
+      assert.deepEqual(errors, []);
+    });
+  }
 }
 
 async function planEmailFixture(

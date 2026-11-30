@@ -6,13 +6,12 @@ import { parseReachability } from './ui-lead-reachability.generated.js';
 import { mountLeadResearch } from './ui-lead-research.generated.js';
 import { mountLeadGuidance } from './ui-lead.generated.js';
 import { createPageBudget } from './read-budget.mjs';
-import { mountContactReasons } from './contact-reasons.mjs';
 import { workCard } from './work-card.js';
 import { linkRecordNames } from './ui-record-links.generated.js';
 import { businessDay, BUSINESS_TIME_ZONE } from './business-date.js';
 import { shortDay, toDay } from './calendar-model.js';
 import { engagementWriterFor, engagementStorage } from './prospect-engagement.mjs';
-import { clearPrivateTextDrafts, privateTextDraft } from "./private-session.js";
+import { clearPrivateTextDrafts, privateSession, privateTextDraft } from "./private-session.js";
 import {onDialogClosed} from './dialog-lifecycle.js';
 import { observeDocRead, pageDocContext, publishDocRead, selectDocRecord, setDocFilters } from './doc-context.js';
 import { createLeadBoardClient, hasLeadVersion, validateLeadWorkspace as validateWorkspace, validateLeadDetail as validateDetail } from "./leads-client.js";
@@ -46,13 +45,6 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   const $ = id => doc.getElementById(id), win = doc.defaultView || globalThis.window;
   const quietFilter = $("quietFilter");
   quietFilter.hidden = typeof client.getQuietFollowUps !== "function";
-  // The closed strip shows how many reasons the panel shows.
-  $("contactReasons")?.addEventListener("contact-reasons-shown", ({ detail }) => {
-    $("reasonsCount").textContent = detail ? `(${detail.count}${detail.more ? "+" : ""})` : "";
-  });
-  const reasons = $("contactReasons") && client.listPracticeOrigination ? mountContactReasons({host:$("contactReasons"),window:win,client}) : null;
-  // Home's "All reasons" link lands here, so it opens the strip it points into.
-  if (win.location.hash === "#contactReasons" && $("reasonsStrip")) $("reasonsStrip").open = true;
   const engagement = engagementWriterFor(client, engagementStorage(win));
   let researchView = null, researchSubject = null, researchKind = '', researchAttention = '';
   function clearResearch() { researchView?.dispose(); researchView = null; researchSubject = null; researchKind = ''; researchAttention = ''; }
@@ -88,6 +80,59 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     const basis = lastContact ? `Last contact ${shortDate(lastContact, true)}.` : `No contact recorded. Added ${shortDate(row.anchor_on, true)}.`;
     target.textContent = `${basis} Follow-up due ${shortDate(row.due_on, true)}.`;
   }
+  const outreachKeys = new Map();
+  let outreach = null;
+  const outreachMessage = id => outreach?.id === id
+    ? outreach.pending ? "Opening Ask Doc…" : "Couldn’t open Ask Doc. Try again."
+    : "";
+
+  function reachOutButton(lead) {
+    if (doc.documentElement.dataset.partnerSignIn !== "engine" || !UUID.test(lead.id)) return "";
+    return `<button type="button" data-reach-out="${esc(lead.id)}" aria-disabled="${Boolean(outreach?.pending)}">Reach out</button><span class="outreach-status" role="status">${outreachMessage(lead.id)}</span>`;
+  }
+
+  function paintOutreach() {
+    for (const button of doc.querySelectorAll("[data-reach-out]")) {
+      button.setAttribute("aria-disabled", String(Boolean(outreach?.pending)));
+      button.nextElementSibling.textContent = outreachMessage(button.dataset.reachOut);
+    }
+  }
+
+  async function openOutreach(id) {
+    if (!state.identityReady || outreach?.pending || !UUID.test(id)) return;
+    const actor = state.actor;
+    const session = privateSession();
+    if (!session) return;
+    const attempt = { id, pending: true };
+    outreach = attempt;
+    paintOutreach();
+    const idempotency_key = outreachKeys.get(id) ?? win.crypto.randomUUID();
+    outreachKeys.set(id, idempotency_key);
+    const signal = AbortSignal.timeout(12_000);
+    try {
+      const verified = await session.verify({ fresh: true, waitForBudget: true });
+      if (verified.actor.slug !== actor || outreach !== attempt) throw new Error("Lead session changed");
+      const response = await session.fetch(`/api/engine/doc/skill-sessions/lead/${id}/lead_outreach`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ idempotency_key }), signal,
+      }, { waitForBudget: true });
+      if (!response.ok) throw new Error("Lead outreach unavailable");
+      const result = await response.json();
+      if (result?.skill !== "lead_outreach" || result.record?.ref?.kind !== "lead" ||
+          result.record.ref.id !== id || typeof result.conversation_id !== "string" || !UUID.test(result.conversation_id))
+        throw new Error("Outreach response does not match this lead");
+      const current = await session.verify({ fresh: true, waitForBudget: true });
+      if (outreach !== attempt || current.actor.slug !== actor || state.actor !== actor || !state.identityReady)
+        throw new Error("Lead session changed");
+      const query = new URLSearchParams({ chat: result.conversation_id });
+      if (new URLSearchParams(win.location.search).get("mode") === "live") query.set("mode", "live");
+      win.location.assign(`/doc-chats?${query}`);
+    } catch {
+      if (outreach === attempt) {
+        attempt.pending = false;
+        paintOutreach();
+      }
+    }
+  }
   function card(lead) {
     const editable = hasLeadVersion(lead);
     const dragHandle = editable ? '<span class="drag-handle" data-drag-handle aria-hidden="true"></span>' : "";
@@ -98,12 +143,12 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       meta: esc(ownerName(lead.owner)),
       status: followUp(lead)?.days_overdue > 0 ? "Follow-up late" : "",
       body: badge + (editable ? "" : `<p>${readOnlyMessage}</p>`),
-      actions: claimButton(lead) });
+      actions: reachOutButton(lead) + claimButton(lead) });
   }
   function focusIdentity(node) {
     const container = node?.closest?.("#leadBoard, #detailBody, #marketCounts, #territoryMapFrame");
     if (container) {
-      for (const attr of ["data-claim", "data-undo", "data-link", "data-open", "data-lead-id", "data-market", "data-expand-stage", "data-map-lead", "data-map-marker"]) {
+      for (const attr of ["data-reach-out", "data-claim", "data-undo", "data-link", "data-open", "data-lead-id", "data-market", "data-expand-stage", "data-map-lead", "data-map-marker"]) {
         if (node.hasAttribute(attr)) return { container: container.id, attr, value: node.getAttribute(attr), client: node.dataset.clientId };
       }
     }
@@ -285,6 +330,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   function clearPrivateView() {
     clearPrivateTextDrafts(win, state.actor);
     emailAcknowledgements.clear();
+    outreachKeys.clear(); outreach = null;
     clearGuidance();
     clearQuiet();
     expandedStages.clear();
@@ -491,7 +537,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     $("detailBody").innerHTML = `<section class="detail-summary">${detail.score == null ? "" : `<div><h3>Lead score</h3><div class="detail-score">${esc(Math.round(Number(detail.score)))}<span>/ 100</span></div></div>`}<label>Stage<select id="detailStage">${FILTER_STAGES.filter(([key]) => key !== "do_not_contact").map(([key,text]) => `<option value="${key}"${normalizedStage(detail) === key ? " selected" : ""}>${text}</option>`).join("")}</select></label></section>
       ${becameDeal ? '<p class="detail-archive-reason">Became a deal.</p>' : ""}
       <p id="leadReadOnly" hidden>${readOnlyMessage}</p>
-      <div class="detail-actions">${claimButton(detail)}
+      <div class="detail-actions">${reachOutButton(detail)}${claimButton(detail)}
         ${move ? `<div class="auto-move">Moved automatically: ${esc(move.reason || "stage updated")} ${shortDate(move.evidence_date || move.occurred_at, !!move.evidence_date)}${undo ? `<button data-undo="${esc(detail.id)}">Undo</button>` : ""}</div>` : ""}
         ${detail.possible_clients.map(match => `<button class="client-hint" data-link="${esc(detail.id)}" data-client-id="${esc(match.client_id)}">Link to client ${esc(match.name)}</button>`).join("")}
       </div>
@@ -910,6 +956,8 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     if (event.target.closest("[data-toggle-empty-stages]")) { state.showEmptyStages = !state.showEmptyStages; render(); return; }
     const expand = event.target.closest("[data-expand-stage]");
     if (expand) { const key = expand.dataset.expandStage; if (expandedStages.has(key)) expandedStages.delete(key); else expandedStages.add(key); render(); return; }
+    const reachOut = event.target.closest("[data-reach-out]");
+    if (reachOut) { void openOutreach(reachOut.dataset.reachOut); return; }
     const undo = event.target.closest("[data-undo]"); if (undo) { const lead = state.detail, review = lead && undoReview(lead); if (review) openReview(lead.id, review.stage, { undoEventId: review.stage_review.undo_event_id }); return; }
     const link = event.target.closest("[data-link]"); if (link) { const lead = state.detail; if (lead) command({ kind: "link", lead, clientId: link.dataset.clientId }); return; }
     const claim = event.target.closest("[data-claim]"); if (claim) { const lead = $("leadDetail").contains(claim) ? state.detail : leadById(claim.dataset.claim); if (lead) command({ kind: "claim", lead }); return; }
@@ -1000,6 +1048,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   }, { once: true });
   function suspendPrivateView() {
     emailAcknowledgements.clear();
+    outreachKeys.clear(); outreach = null;
     clearQuiet();
     pageDocContext?.clear();
     if (state.reviewTarget && $("stageDialog").open) state.resumeReview = captureReviewDraft();
@@ -1022,6 +1071,6 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   // eslint-disable-next-line no-restricted-syntax -- Hidden-state events only clear lead identity, document context, and drag state; they perform no HTTP reads.
   doc.addEventListener("visibilitychange", resume);
   auto.refresh();
-  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; suspendPrivateView(); reasons?.dispose(); boardResize?.disconnect(); auto.dispose(); win.removeEventListener("doctorcre-session-invalidated", suspendPrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
+  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; suspendPrivateView(); boardResize?.disconnect(); auto.dispose(); win.removeEventListener("doctorcre-session-invalidated", suspendPrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
 }
 if (typeof document !== "undefined" && document.getElementById("leadBoard")) mountLeadsWorkspace();

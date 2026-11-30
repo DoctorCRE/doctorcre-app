@@ -44,7 +44,7 @@
 .research-facts p { margin: var(--space-1) 0 0; }
 .research-source, .research-expiry { color: var(--fg-muted); font-size: var(--font-size-1); }
 .leads-workspace:has(#refreshEmptyBoard) :is(.territory, .territory-entry),
-.leads-workspace:has(#leadBoard[data-unavailable]) :is(.controls, .stage-nav, .reasons-strip, .territory, .territory-entry) { display: none; }
+.leads-workspace:has(#leadBoard[data-unavailable]) :is(.controls, .stage-nav, .territory, .territory-entry) { display: none; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2) var(--space-3); margin-bottom: var(--space-3); }
 .section-heading h2 { font-size: var(--font-size-2); }
 .section-heading time { color: var(--fg-muted); font-size: var(--font-size-1); font-variant-numeric: tabular-nums; }
@@ -102,6 +102,11 @@
 .lead-card .work-card-body { grid-column: 1; }
 .lead-email-badge { justify-self: start; padding: var(--space-1) var(--space-2); border-radius: var(--radius-round); background: color-mix(in srgb, var(--status-info-ink) 12%, var(--surface-2)); color: var(--status-info-ink); font-size: var(--font-size-1); }
 .lead-card .work-card-actions { grid-column: 2; grid-row: 2; align-self: center; }
+.lead-card .work-card-actions:has([data-reach-out]) { grid-column: 1 / -1; grid-row: auto; margin-top: var(--space-1); }
+[data-reach-out] { min-width: var(--touch); }
+[data-reach-out][aria-disabled="true"] { opacity: .5; cursor: wait; }
+.outreach-status:empty { position: absolute; }
+.outreach-status:not(:empty) { color: var(--fg-muted); font-size: var(--font-size-1); }
 .lead-card [data-claim] { padding-inline: var(--space-2); border-color: var(--hairline); background: transparent; }
 /* A mouse finds the handle on hover; touch keeps it shown, since a long press needs a visible target. */
 @media (min-width: 761px) and (hover: hover) and (pointer: fine) {
@@ -173,16 +178,6 @@ dialog::backdrop { background: var(--scrim); }
 .maplibregl-ctrl-attrib { display: none; }
 .maplibregl-canvas:focus-visible { outline-offset: -4px; }
 
-/* --- reasons to reach out ------------------------------------------------------- */
-.reasons-strip { margin-top: var(--space-3); border-top: var(--hairline-width) solid var(--hairline); }
-.reasons-strip summary { display: flex; align-items: center; min-height: var(--touch); cursor: pointer; font-weight: var(--font-weight-strong); }
-.reasons-strip summary::before { content: "▸"; margin-right: var(--space-2); color: var(--fg-muted); }
-.reasons-strip[open] summary::before { content: "▾"; }
-#reasonsCount { margin-left: var(--space-1); color: var(--fg-muted); font-weight: var(--font-weight-regular); font-variant-numeric: tabular-nums; }
-.reasons-strip summary:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
-/* The summary names the strip, so the panel's own heading would repeat it. */
-.reasons-strip #contactReasons > .section-heading { display: none; }
-
 /* --- responsive ---------------------------------------------------------------- */
 .stages-hidden { display: none; }
 .lane-cue { display: none; }
@@ -229,7 +224,6 @@ dialog::backdrop { background: var(--scrim); }
   .stage-column[data-expanded="true"] .lead-stack { max-height: none; }
   .stage-column[data-expanded="true"] .stage-head { position: static; }
   #leadBoard :is(.filtered-list, .filtered-empty) { min-height: 0; overflow-y: auto; }
-  .reasons-strip[open] #contactReasons { max-height: 40dvh; overflow-y: auto; }
   .territory { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); margin-top: 0; padding-top: var(--space-2); }
   .territory .section-heading { flex-wrap: nowrap; margin: 0; }
   /* One line of markets; the rest fold into the +N chip. The padding keeps a chip's focus ring inside the clip. */
