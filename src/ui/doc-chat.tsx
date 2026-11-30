@@ -274,7 +274,12 @@ const conversationList = z.object({ conversations: z.array(conversation), next_b
 const forkOrigin = z.object({ conversation_id: z.guid(), turn_id: z.guid(), revised_turn_id: z.guid() });
 const conversationDetail = z.object({ conversation, turns: z.array(chatTurn), forked_from: forkOrigin.nullish() });
 const savedModelChoice = z.object({ choice: docChoices });
-const pendingOpinion = z.object({ choice: docChoices.shape.first, key: z.guid() });
+const storedOpinionKeys = z.union([
+  z.record(z.string(), z.guid()),
+  z
+    .object({ choice: docChoices.shape.first, key: z.guid() })
+    .transform(({ choice, key }) => ({ [opinionChoiceKey(choice)]: key })),
+]);
 const turnResponse = z.object({ turn: chatTurn });
 const sendResponse = turnResponse.extend({ conversation_id: z.guid() });
 const editReview = z.object({
@@ -309,13 +314,17 @@ type Session = {
 
 type TextDraft = { read(): string; write(text: string): void };
 
-function readPendingOpinion(storage: TextDraft | undefined) {
+function opinionChoiceKey({ provider, model, effort }: DocChoice): string {
+  return JSON.stringify([provider, model, effort]);
+}
+
+function readOpinionKeys(storage: TextDraft | undefined): Record<string, string> {
   const text = storage?.read();
-  if (!text) return;
+  if (!text) return {};
   try {
-    return pendingOpinion.safeParse(JSON.parse(text)).data;
+    return storedOpinionKeys.safeParse(JSON.parse(text)).data ?? {};
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -1979,7 +1988,7 @@ function DocChat() {
   const [forkedFrom, setForkedFrom] = useState<z.infer<typeof forkOrigin> | null>(null);
   const [edit, setEdit] = useState<Turn | null>(null);
   const [opinionSource, setOpinionSource] = useState<Turn | null>(null);
-  const opinionRequests = useRef(new Map<string, z.infer<typeof pendingOpinion>>());
+  const opinionRequests = useRef(new Map<string, Record<string, string>>());
   const [question, setQuestion] = useState("");
   const [documents, setDocuments] = useState<FiledDocument[]>([]);
   const [filing, setFiling] = useState<FilingState>({ kind: "idle" });
@@ -2207,9 +2216,14 @@ function DocChat() {
     for (const turn of turns) {
       const sourceId = turn.second_opinion_of;
       if (!sourceId || isPendingTurn(turn)) continue;
-      if (opinionRequests.current.get(sourceId)?.key === turn.idempotency_key) opinionRequests.current.delete(sourceId);
       const storage = privateDraft.current?.("doc-second-opinion", sourceId);
-      if (readPendingOpinion(storage)?.key === turn.idempotency_key) storage?.write("");
+      const keys = opinionRequests.current.get(sourceId) ?? readOpinionKeys(storage);
+      const settled = Object.keys(keys).find((choice) => keys[choice] === turn.idempotency_key);
+      if (!settled) continue;
+      delete keys[settled];
+      const hasPending = Object.keys(keys).length > 0;
+      if (!hasPending) opinionRequests.current.delete(sourceId);
+      storage?.write(hasPending ? JSON.stringify(keys) : "");
     }
   }, [turns]);
 
@@ -2370,16 +2384,12 @@ function DocChat() {
     try {
       await run(null, async () => {
         const storage = privateDraft.current?.("doc-second-opinion", sourceId);
-        const previous = opinionRequests.current.get(sourceId) ?? readPendingOpinion(storage);
-        const key =
-          previous?.choice.provider === choice.provider &&
-          previous.choice.model === choice.model &&
-          previous.choice.effort === choice.effort
-            ? previous.key
-            : crypto.randomUUID();
-        const pending = { choice, key };
-        opinionRequests.current.set(sourceId, pending);
-        storage?.write(JSON.stringify(pending));
+        const keys = opinionRequests.current.get(sourceId) ?? readOpinionKeys(storage);
+        const choiceKey = opinionChoiceKey(choice);
+        const key = keys[choiceKey] ?? crypto.randomUUID();
+        keys[choiceKey] = key;
+        opinionRequests.current.set(sourceId, keys);
+        storage?.write(JSON.stringify(keys));
         const { conversation_id, turn } = await docFetch(
           `/turns/${encodeURIComponent(sourceId)}/second-opinion`,
           sendResponse,

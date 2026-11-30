@@ -3672,6 +3672,7 @@ for (const [width, height, hasTouch] of [
 const opinionId = "00000000-0000-4000-8000-000000000071";
 const firstModel = { provider: "claude", model: "example-first", effort: "medium" };
 const secondModel = { provider: "codex", model: "example-second", effort: "high" };
+const otherModel = { provider: "claude", model: "other-claude", effort: null };
 const firstEvidence = {
   ref: { kind: "deal", id: "00000000-0000-4000-8000-000000000072" },
   label: "First example deal",
@@ -3701,6 +3702,7 @@ async function secondOpinionFixture(
 ) {
   let alternativeReady = fails || scenario === "fork" || scenario === "reload";
   let key: string | undefined;
+  let showSavedOpinion = scenario !== "reload";
   let outcome: "queued" | "failed" | "answered" = "queued";
   const requests: { idempotency_key: string; model: object }[] = [];
   const first = {
@@ -3757,7 +3759,7 @@ async function secondOpinionFixture(
         case detailPath:
           return Response.json({
             conversation,
-            turns: key && (scenario !== "reload" || requests.length > 1) ? [first, opinion()] : [first],
+            turns: key && showSavedOpinion ? [first, opinion()] : [first],
           });
         case `/api/engine/doc/conversations/${editedChatId}`:
           return Response.json({
@@ -3775,7 +3777,7 @@ async function secondOpinionFixture(
                 readiness: "ready",
                 models: [
                   { id: firstModel.model, label: "First example model", efforts: ["medium"] },
-                  ...(alternativeReady ? [{ id: "other-claude", label: "Other Claude model", efforts: [] }] : []),
+                  ...(alternativeReady ? [{ id: otherModel.model, label: "Other Claude model", efforts: [] }] : []),
                 ],
               },
               {
@@ -3797,17 +3799,18 @@ async function secondOpinionFixture(
             outcome = "queued";
           }
           key ??= body.idempotency_key;
-          if (scenario === "refusal")
+          if (scenario === "refusal" || (scenario === "reload" && body.model.model === otherModel.model))
             return Response.json(
               {
                 error: "invalid_field_value",
-                fields: requests.length === 1 ? ["proposal"] : ["model"],
+                fields: scenario === "refusal" && requests.length === 1 ? ["proposal"] : ["model"],
                 hint: "Check the named fields against the tool's documented input.",
               },
               { status: 422 },
             );
           if (!scenario && !fails && requests.length === 1)
             return Response.json({ error: "unavailable" }, { status: 503 });
+          showSavedOpinion ||= requests.length > 1;
           return Response.json({ conversation_id: id, turn: opinion() }, { status: 202 });
         }
         default:
@@ -3843,12 +3846,12 @@ async function secondOpinionFixture(
   };
 }
 
-async function chooseSecondOpinion(action: Locator) {
+async function chooseSecondOpinion(action: Locator, choice: typeof secondModel | typeof otherModel = secondModel) {
   await action.click();
   const picker = action.page().getByRole("dialog", { name: "Get a second opinion" });
-  await picker.getByLabel("Provider", { exact: true }).selectOption(secondModel.provider);
-  await picker.getByLabel("Model", { exact: true }).selectOption(secondModel.model);
-  await picker.getByLabel("Effort", { exact: true }).selectOption(secondModel.effort);
+  await picker.getByLabel("Provider", { exact: true }).selectOption(choice.provider);
+  await picker.getByLabel("Model", { exact: true }).selectOption(choice.model);
+  if (choice.effort) await picker.getByLabel("Effort", { exact: true }).selectOption(choice.effort);
   await picker.getByRole("button", { name: "Ask for a second opinion" }).click();
   return picker;
 }
@@ -3884,6 +3887,29 @@ test("Doc second opinion reuses the exact key after a lost response and reload",
   await expect(picker).toHaveCount(0);
   assert.equal(requests.length, 3);
   assert.notEqual(requests[2]?.idempotency_key, requests[0]?.idempotency_key);
+});
+
+test("Doc second opinion reuses the exact key after another model is refused across reloads", async (t) => {
+  const { page, requests } = await secondOpinionFixture(t, { scenario: "reload" });
+  const action = page.getByRole("button", { name: "Get a second opinion", exact: true });
+  const picker = await chooseSecondOpinion(action);
+  await expect(picker.getByRole("alert")).toContainText("Try again");
+  const [original] = requests;
+  assert.ok(original);
+  assert.deepEqual(original.model, secondModel);
+
+  await page.reload();
+  await chooseSecondOpinion(action, otherModel);
+  await expect(picker.getByRole("alert")).toHaveText(
+    "That model is no longer available for a second opinion. Choose another model.",
+  );
+  assert.deepEqual(requests[1]?.model, otherModel);
+
+  await page.reload();
+  await chooseSecondOpinion(action);
+  await expect(picker).toHaveCount(0);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2]?.idempotency_key, original.idempotency_key);
 });
 
 test("Doc second opinion explains disabled choices and distinguishes 422 refusals", async (t) => {
