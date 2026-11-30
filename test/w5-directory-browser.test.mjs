@@ -175,11 +175,18 @@ test('W5 Back restores cached query rows while its read is pending',async t=>{
  for(const r of held)await r.fulfill({json:directoryFixture(r.request().url())});
 });
 test('W5 failed continuous page is visible and polling retries without scroll',async t=>{
- const {page}=await open(t);let fail=true;
- await page.route('**/api/v1/business/vendors?**',r=>new URL(r.request().url()).searchParams.get('page')==='2'&&fail?r.fulfill({status:503,json:{error:'DEPENDENCY_UNAVAILABLE'}}):r.fallback());
- await page.goto(origin+'/vendors?all=true&mode=live', {waitUntil:'domcontentloaded'});await page.waitForSelector('.record-row');await page.evaluate(()=>{document.getElementById('appMainSlot').scrollTo(0,1e6);scrollTo(0,1e6);});await page.waitForTimeout(150);
+ const {page}=await open(t);let fail=true,failedPage;
+ await page.route('**/api/v1/business/vendors?**',r=>{
+  if(new URL(r.request().url()).searchParams.get('page')!=='2'||!fail)return r.fallback();
+  failedPage=r;
+ });
+ await page.goto(origin+'/vendors?all=true&mode=live', {waitUntil:'domcontentloaded'});await page.waitForSelector('.record-row');await page.evaluate(()=>{document.getElementById('appMainSlot').scrollTo(0,1e6);scrollTo(0,1e6);});await settles(()=>assert.ok(failedPage));
+ assert.match(await page.locator('#noticeRegion').innerText(),/Loading more/);
+ await failedPage.fulfill({status:503,json:{error:'DEPENDENCY_UNAVAILABLE'}});
+ await page.getByText('Could not load more',{exact:true}).waitFor();
+ await page.clock.pauseAt(await page.evaluate(()=>Date.now()+1000));
  assert.match(await page.locator('#noticeRegion').innerText(),/Could not load more/);assert.equal(await page.locator('.record-row').count(),25);
- fail=false;await page.clock.fastForward(31000);await page.waitForFunction(()=>document.querySelectorAll('.record-row').length>=50);
+ fail=false;await page.clock.runFor(60000);await page.waitForFunction(()=>document.querySelectorAll('.record-row').length>=50);
 });
 test('W5 missing original details never displays summary as original',async t=>{
  const {page}=await open(t);await page.route('**/api/v1/business/vendors/*',r=>{const p=directoryFixture(r.request().url());p.record.relationship.recent_entries[0].detail=null;return r.fulfill({json:p});});
@@ -234,7 +241,7 @@ for(const kind of ['introduced','can_introduce']) test(`vendor ${kind} notes sho
  assert.deepEqual(h.errors,[]);
 });
 for(const dataset of ['clients','vendors']) test(`${dataset} record panel shows no deal evidence block`,async t=>{
- const {page,errors}=await open(t);await page.goto(`${origin}/${dataset}?all=true`);await page.locator('.record-row').first().click();
+ const {page,errors}=await open(t);await page.goto(`${origin}/${dataset}?all=true`);await page.locator('.record-row .row-name').first().click();
  await page.waitForFunction(()=>{const text=document.querySelector('#recordBody')?.textContent.trim();return text&&!/loading/i.test(text);});
  assert.equal(await page.locator('#recordBody .correspondence-evidence').count(),0);
  assert.doesNotMatch(await page.locator('#recordBody').innerText(),/Email threads|Meetings unavailable|Refresh deal|Retry evidence/);
@@ -242,7 +249,7 @@ for(const dataset of ['clients','vendors']) test(`${dataset} record panel shows 
 });
 
 for(const dataset of ['clients','vendors']) test(`${dataset} record panel labels the owner`,async t=>{
- const {page,errors}=await open(t);await page.goto(`${origin}/${dataset}?all=true`);await page.locator('.record-row').first().click();
+ const {page,errors}=await open(t);await page.goto(`${origin}/${dataset}?all=true`);await page.locator('.record-row .row-name').first().click();
  const tone=page.locator('#recordPanel .record-tone').filter({hasText:'Owner'});await tone.waitFor();
  assert.match(await tone.innerText(),/Owner\s+Joe/);
  const [owner,fact]=await page.evaluate(()=>['#recordPanel .record-tone .fact-label','#recordBody .record-field dt'].map(selector=>getComputedStyle(document.querySelector(selector)).color));
@@ -385,24 +392,30 @@ for (const width of [390, 1440]) for (const tall of [false, true]) test(`vendor 
     const dock = document.querySelector('.search-dock');
     return parseFloat(document.documentElement.style.getPropertyValue('--search-dock-height')) === dock.getBoundingClientRect().height;
   });
+  const targets = '.record-row, .record-item > [data-quick-menu]';
+  const expected = await page.locator(targets).evaluateAll(els => els.map(el => el.id));
+  assert.equal(expected.length, 124, 'each of the 62 vendors has a link and Quick actions');
   await page.locator('#searchInput').focus();
-  const seen = new Set();
-  for (let i = 0; i < 180; i++) {
-    await page.keyboard.press(i < 90 ? 'Tab' : 'Shift+Tab');
-    const state = await page.evaluate(() => {
-      const el = document.activeElement;
-      if (!el.matches('.record-row')) return null;
-      const rect = el.getBoundingClientRect(), dock = document.querySelector('.search-dock').getBoundingClientRect();
-      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-      return { id: el.id || el.outerHTML, top: rect.top, bottom: rect.bottom, dockBottom: dock.bottom, height: innerHeight, hit: el === hit || el.contains(hit) };
-    });
-    if (!state) continue;
-    seen.add(state.id);
-    assert.ok(state.top >= state.dockBottom && state.bottom <= state.height && state.hit, JSON.stringify(state));
+  for (const key of ['Tab', 'Shift+Tab']) {
+    const forward = key === 'Tab';
+    const seen = [];
+    for (let i = 0; i < expected.length + 30; i++) {
+      const state = await page.evaluate(selector => {
+        const el = document.activeElement;
+        if (!el.matches(selector)) return { id: el.id };
+        const rect = el.getBoundingClientRect(), dock = document.querySelector('.search-dock').getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return { id: el.id, top: rect.top, bottom: rect.bottom, dockBottom: dock.bottom, height: innerHeight, hit: el.contains(hit) };
+      }, targets);
+      if ('hit' in state) {
+        seen.push(state.id);
+        assert.ok(state.top >= state.dockBottom && state.bottom <= state.height && state.hit, JSON.stringify(state));
+      }
+      if (state.id === (forward ? expected.at(-1) : 'searchInput') && seen.length > 0) break;
+      await page.keyboard.press(key);
+    }
+    assert.deepEqual(seen, forward ? expected : expected.toReversed());
   }
-  const expected = await page.locator('.record-row').evaluateAll(els => els.map(el => el.id || el.outerHTML));
-  assert.equal(expected.length, 62);
-  for (const id of expected) assert.ok(seen.has(id), `keyboard did not reach ${id}`);
   await page.locator('#searchInput').fill('Demo Partner 02');
   await page.clock.fastForward(400);
   await page.waitForFunction(() => document.querySelectorAll('.record-row').length === 1);
@@ -490,7 +503,7 @@ test('A late activity retry cannot paint another client', async t => {
     }) }] } } });
   });
   await page.goto(origin + '/clients?all=true&mode=live');
-  await page.locator('.record-row').first().click();
+  await page.locator('.record-row .row-name').first().click();
   const activity = page.getByRole('complementary', { name: /Demo Practice 01/ }).getByRole('region', { name: 'Recent activity' });
   await activity.locator('[data-state="unavailable"]').waitFor();
   assert.equal(await activity.locator('[data-state="unavailable"]').isVisible(), true, 'Activity is unavailable');
@@ -499,7 +512,7 @@ test('A late activity retry cannot paint another client', async t => {
   await retry.click();
   await started.promise;
   await page.keyboard.press('Escape');
-  await page.locator('.record-row').nth(1).click();
+  await page.locator('.record-row .row-name').nth(1).click();
   const second = page.getByRole('complementary', { name: /Demo Practice 02/ });
   await second.getByText('Current client history').waitFor();
   pending.resolve();

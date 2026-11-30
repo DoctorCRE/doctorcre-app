@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { bindNoteBullets } from "./note-bullets";
 
 const place = z.object({ address: z.string(), name: z.string().nullable() });
 const plans = z.object({
@@ -212,7 +213,11 @@ function planForm(
   const attempts = new Map<string, string>();
   const submit = control<HTMLButtonElement>(form, "[type=submit]");
   control<HTMLInputElement>(form, "[name=date]").value = saved?.planned_on ?? "";
-  if (!complete) control<HTMLTextAreaElement>(form, "[name=notes]").value = saved?.notes ?? "";
+  if (!complete) {
+    const note = control<HTMLTextAreaElement>(form, "[name=notes]");
+    note.value = saved?.notes ?? "";
+    bindNoteBullets(note);
+  }
   function isSelected(id: string) {
     return Array.from(stops.values()).some(({ stop }) => "property_id" in stop && stop.property_id === id);
   }

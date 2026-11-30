@@ -68,7 +68,7 @@ export function createSessionBoundary({ fetchImpl, invalidate, epoch = () => '',
       const signIn = response.headers.get(PARTNER_SIGN_IN_HEADER);
       engineSessionSeen ||= signIn === 'engine';
       if ([401,403].includes(response.status)) { if (!(anonymousDiagnostics && !binding)) revoke(); throw failure(); }
-      if (!response.ok) throw new Error('Session verification unavailable');
+      if (response.status !== 200) throw new Error('Session verification unavailable');
       const session = await response.json();
       current(ticket, startedEpoch);
       if (typeof session?.actor?.slug !== 'string' || !session.actor.slug || typeof session.csrf_token !== 'string' || !session.csrf_token) throw new Error('Session verification unavailable');
@@ -88,7 +88,7 @@ export function createSessionBoundary({ fetchImpl, invalidate, epoch = () => '',
     async verify(options) { return (await verify(options)).session; },
     get revoked() { return revoked; },
     get engineSignIn() { return !revoked && trusted?.signIn === 'engine'; },
-    async fetch(path, init = {}, { boundRead = false, waitForBudget = false } = {}) {
+    async fetch(path, init = {}, { boundRead = false, waitForBudget = false, recheckForbidden = false } = {}) {
       // Writes read the session to scope themselves; that read is a fresh, bound check.
       if (path === '/auth/session') {
         const { session, signIn } = await verify({ fresh: true, waitForBudget });
@@ -111,6 +111,14 @@ export function createSessionBoundary({ fetchImpl, invalidate, epoch = () => '',
           headers.set('x-carr-csrf', session.csrf_token);
         }
         const response = await fetchImpl(path, { ...init, headers, cache: 'no-store', redirect: 'error', signal: controller.signal }, { waitForBudget });
+        if (response.status === 403 && recheckForbidden) {
+          // A refused write can leave the current session valid.
+          void response.body?.cancel().catch(() => {});
+          try { await verify({ fresh: true, waitForBudget }); }
+          catch { revoke(); throw failure(); }
+          current(ticket, startedEpoch);
+          return new Response(null, { status: 403 });
+        }
         // Even an older read's denial revokes the entire view.
         if ([401,403].includes(response.status)) { revoke(); throw failure(); }
         const bytes = await response.arrayBuffer();

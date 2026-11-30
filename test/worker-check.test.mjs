@@ -313,3 +313,134 @@ test("Home forwards the exact retry key and preserves a newer-reply refusal", as
   assert.equal(result.isError, true);
   assert.deepEqual(JSON.parse(result.content[0].text), refusal);
 });
+
+test("Deals List date command follows both Deals switches and forwards the exact step version", async () => {
+  const path = '/api/engine/next-steps/00000000-0000-4000-8000-000000000091/changes';
+  const payload = {
+    due_on: '2026-12-04', seen_change_id: 0, strict_version: true, require_open: true,
+    idempotency_key: '00000000-0000-4000-8000-000000000092',
+  };
+  const dealRead = 'deals-from-engine';
+  const dealSave = 'deals-saves-from-engine';
+
+  for (const switches of [[dealRead], [dealSave], [dealRead, dealSave]]) {
+    const forwarded = [];
+    const env = {
+      ...environment(),
+      ENGINE_ROUTING: { get: async (key) => switches.includes(key) ? 'on' : null },
+      ENGINE: { fetch: async (req) => {
+        assert.equal(new URL(req.url).pathname, path);
+        const command = await req.json();
+        forwarded.push(command);
+        return command.seen_change_id === 7
+          ? Response.json({ error: 'step_ended' }, { status: 409 })
+          : Response.json({ seen_change_id: 1 });
+      } },
+    };
+    const post = (command) => handleDoctorcreRequest(request(path, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(command),
+    }), env);
+    const response = await post(payload);
+    if (switches.length === 1) {
+      assert.equal(response.status, 409);
+      assert.deepEqual(await response.json(), { error: 'reload_deals' });
+      assert.deepEqual(forwarded, []);
+      const { require_open, ...ordinary } = payload;
+      assert.equal((await post(ordinary)).status, 200);
+      assert.deepEqual(forwarded, [ordinary]);
+    } else {
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { seen_change_id: 1 });
+      const ended = { ...payload, seen_change_id: 7 };
+      const refusal = await post(ended);
+      assert.equal(refusal.status, 409);
+      assert.deepEqual(await refusal.json(), { error: 'step_ended' });
+      assert.deepEqual(forwarded, [payload, ended]);
+    }
+  }
+});
+
+test("document text proxy preserves the exact extraction request and engine refusal", async () => {
+  const deal = "00000000-0000-4000-8000-000000000091";
+  const document = "00000000-0000-4000-8000-000000000092";
+  const extraction = "00000000-0000-4000-8000-000000000093";
+  const unknown = "00000000-0000-4000-8000-000000000094";
+  const path = `/api/engine/deals/${deal}/documents/${document}/text`;
+  const pages = ["Example lease text."];
+  const latest = { document_id: document, content_hash: "a".repeat(64), extraction_id: extraction, pages };
+
+  for (const [query, expectedStatus, expectedBody] of [
+    ["", 200, { pages }],
+    ["?include_extraction=true", 200, latest],
+    [`?extraction_id=${extraction}`, 200, latest],
+    [`?extraction_id=${unknown}`, 404, { error: "not_found" }],
+  ]) {
+    const target = path + query;
+    let forwarded = 0;
+    const response = await handleDoctorcreRequest(request(target), {
+      ...environment(),
+      PARTNER_SIGN_IN: "engine",
+      PARTNER_APP: { fetch: async (req) => {
+        forwarded++;
+        const url = new URL(req.url);
+        assert.equal(url.pathname + url.search, target);
+        return Response.json(expectedBody, { status: expectedStatus });
+      } },
+    });
+    assert.equal(forwarded, 1);
+    assert.equal(response.status, expectedStatus);
+    assert.deepEqual(await response.json(), expectedBody);
+  }
+});
+
+test("engine signed-in device calls preserve the request and return API responses", async () => {
+  const cookie = "__Host-doctorcre_session=demo-session";
+  const csrf = "synthetic-write-proof";
+  const origin = `https://${HOST}`;
+  const sessions = "/auth/sessions";
+  for (const [method, path, status] of [
+    ["GET", sessions, 200],
+    ["GET", sessions, 401],
+    ["GET", sessions, 503],
+    ["GET", sessions, 502],
+    ["POST", `${sessions}/example%2Fdevice/revoke`, 204],
+    ["POST", `${sessions}/revoke-others`, 204],
+  ]) {
+    const body = status === 200 ? { sessions: [] } : { error: "fixture_refusal" };
+    const forwarded = [];
+    const response = await handleDoctorcreRequest(request(path, {
+      method,
+      headers: {
+        accept: "application/json",
+        cookie: `${cookie}; __Host-dealroom_session=old-session`,
+        ...(method === "POST" ? { origin, "x-carr-csrf": csrf, "sec-fetch-site": "same-origin" } : {}),
+      },
+    }), {
+      ...environment(),
+      PARTNER_SIGN_IN: "engine",
+      PARTNER_APP: { fetch: async (req) => {
+        forwarded.push(req);
+        return status === 204 ? new Response(null, { status }) : Response.json(body, { status });
+      } },
+    });
+
+    assert.equal(forwarded.length, 1);
+    const [sent] = forwarded;
+    assert.equal(sent.url, origin + path);
+    assert.equal(sent.method, method);
+    assert.equal(sent.headers.get("cookie"), cookie);
+    assert.equal(sent.headers.get("accept"), "application/json");
+    if (method === "POST") {
+      assert.equal(sent.headers.get("origin"), origin);
+      assert.equal(sent.headers.get("x-carr-csrf"), csrf);
+      assert.equal(sent.headers.get("sec-fetch-site"), "same-origin");
+    }
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.status, status === 502 ? 503 : status);
+    if (status === 204) assert.equal(await response.text(), "");
+    else {
+      assert.match(response.headers.get("content-type"), /^application\/json/);
+      assert.deepEqual(await response.json(), status === 502 ? { error: "sign_in_unavailable" } : body);
+    }
+  }
+});

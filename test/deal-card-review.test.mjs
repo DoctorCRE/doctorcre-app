@@ -397,7 +397,7 @@ for (const width of [390,1280]) test(`board cards show the full practice name wi
  assert.equal(visible,true,'every line of the full name is visible');
 });
 
-for (const width of [390,1280]) for (const theme of ['light','dark']) test(`100-card stage keeps its heading and collapse preview at ${width}px in ${theme}`,async t=>{
+for (const width of [390,1280]) for (const theme of ['light','dark']) test(`100-card stage keeps its heading when folded at ${width}px in ${theme}`,async t=>{
  const {page,errors}=await open(t,width,{theme,showDetail:false,denseBoard:true});
  await mkdir(new URL('out/test-artifacts/d02-stages/',root),{recursive:true});
  const capture=state=>page.screenshot({path:new URL(`out/test-artifacts/d02-stages/${width}-${theme}-${state}.png`,root).pathname,animations:'disabled'});
@@ -419,12 +419,7 @@ for (const width of [390,1280]) for (const theme of ['light','dark']) test(`100-
  await collapse.focus();await page.keyboard.press('Enter');
  assert.equal(await lane.locator('.kanban-card:visible').count(),0);
  assert.equal(await lane.getByRole('button',{name:'Expand Research',exact:true}).getAttribute('aria-expanded'),'false');
- assert.match(await lane.locator('.stage-preview').textContent(),/Demo multidisciplinary healthcare practice/);
- assert.match(await lane.locator('.stage-preview').textContent(),/98 more/);
- assert.equal(await lane.locator('.stage-preview').evaluate(preview=>{
-  const names=[...preview.querySelectorAll('span')].slice(0,2);
-  return names.length===2&&names[0].getBoundingClientRect().bottom<names[1].getBoundingClientRect().top;
- }),true,'wrapped practice names occupy separate rows with a visible gap');
+ assert.match((await lane.textContent()).trim(),/^Research\s*100$/);
  assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')),'Expand Research');
  assert.equal(await heading.evaluate(h=>{
   const r=h.getBoundingClientRect(),board=document.querySelector('#kanban').getBoundingClientRect();

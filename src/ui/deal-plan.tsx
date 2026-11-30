@@ -8,6 +8,7 @@ import {
   type DealTimeline,
   dateAfter,
   dayText,
+  forecastGapNotice,
   PHASES,
   type Plan,
   partner,
@@ -17,6 +18,7 @@ import {
   rowDay,
   type SourceStep,
 } from "./deal-plan-model.ts";
+import { FormDate } from "./form-date.tsx";
 import { Timeline, type TimelineGroup, type TimelineLink, type TimelineRow, useTimelineFolds } from "./timeline.tsx";
 import { dayOf, shortDate, yearOf } from "./timeline-scale.ts";
 
@@ -745,19 +747,19 @@ function PlanScreen(props: Inputs) {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            void changeDate(selected.id, String(new FormData(event.currentTarget).get("day")));
+            const day = new FormData(event.currentTarget).get("day");
+            if (typeof day === "string" && day) void changeDate(selected.id, day);
           }}
         >
-          <label>
-            New date
-            <input
-              required
-              type="date"
-              name="day"
-              min={"start" in selected && selected.start > today ? selected.start : today}
-              defaultValue={rowDay(selected) ?? undefined}
-            />
-          </label>
+          <FormDate
+            key={selected.id}
+            name="day"
+            label="New date"
+            required
+            disabled={busy}
+            min={"start" in selected && selected.start > today ? selected.start : today}
+            value={rowDay(selected)}
+          />
           <button className="btn" type="submit" disabled={busy}>
             Save date
           </button>
@@ -780,12 +782,15 @@ function PlanScreen(props: Inputs) {
       )}
     </>
   );
+  const notice = props.mode === "plan" ? forecastGapNotice(props.plan) : "";
+  const gap = notice && <p className="deal-plan-gap">{notice}</p>;
   if (list)
     return (
       <div className="deal-plan-mobile">
         {planStatus}
         {controls}
         {auxiliary}
+        {gap}
         <PlanDateList groups={groups} today={today} opened={selected?.id} open={openItem} detail={detail} />
       </div>
     );
@@ -859,6 +864,7 @@ function PlanScreen(props: Inputs) {
               : undefined
           }
         />
+        {gap}
         <footer className="deal-plan-footer">
           {board && status ? (
             feedback

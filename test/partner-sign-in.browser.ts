@@ -1877,6 +1877,19 @@ function tourFixture(t: TestContext, planned = false, cancellationGates?: Readon
   };
 }
 
+for (const width of [390, 1440])
+  test(`Tour notes continue dash bullets at ${width}px`, async (t) => {
+    const fixture = tourFixture(t);
+    const page = await fixture.open("joe", { width });
+    await page.getByRole("tab", { name: "Tours", exact: true }).click();
+    await page.getByRole("button", { name: "Plan tour", exact: true }).click();
+    const note = page.getByLabel("Tour notes (optional)");
+    await note.fill("- Bring a floor plan");
+    await note.press("End");
+    await note.press("Enter");
+    assert.equal(await note.inputValue(), "- Bring a floor plan\n- ");
+  });
+
 test("partners plan, open, and copy a tour using a linked property at phone width", async (t) => {
   const fixture = tourFixture(t);
   const joe = await fixture.open("joe", { linked: [clinic], oldBookmark: true });

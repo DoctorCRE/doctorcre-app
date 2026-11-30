@@ -43,8 +43,12 @@ test("on a phone each vendor is two lines: name and relationship, then territory
   }
   const clipped = await page
     .locator(".record-row .row-name")
-    .evaluateAll((names) => names.filter((name) => name.scrollWidth > name.clientWidth).length);
-  assert.equal(clipped, 0, "short names show whole beside a Want to meet tag");
+    .evaluateAll((names) =>
+      names
+        .filter((name) => name.scrollWidth > name.clientWidth)
+        .map((name) => ({ name: name.textContent, needed: name.scrollWidth, available: name.clientWidth })),
+    );
+  assert.deepEqual(clipped, [], "short names show whole beside a Want to meet tag");
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await expectVendorScreen(page, expected);
 });

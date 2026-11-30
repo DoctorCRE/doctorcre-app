@@ -27,3 +27,5 @@ The shared walkthrough runs in `test/w1-shell-browser.test.mjs`. Open the accoun
 ## Review workflows
 
 At desktop width and 390px, open an old `/review-workflows` bookmark with a query and fragment. The guidance should link to Home, Deals and Calendar. Follow Home and check that the dashboard loads. The browser cases in `test/partner-sign-in.browser.ts` also exercise the old bookmark under synthetic CARR sign-in.
+
+Home’s Deals heading reads the open local count from `review.open_deals.count`. In `test/home-columns.browser.ts`, verify that an unplaced deal still contributes to Monday review progress but not to the published revision 2 open count. If the engine cannot supply the count, the heading says it is unavailable and review progress still shows.

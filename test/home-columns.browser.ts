@@ -189,6 +189,7 @@ async function openHome(
     theme?: "light" | "dark";
     actor?: "joe" | "dell";
     reviewReads?: ReadonlyMap<string, unknown>;
+    openDealCount?: number | null;
     failedRead?: "weekly review" | "critical dates";
   } = {},
 ) {
@@ -248,7 +249,17 @@ async function openHome(
     );
   await page.route("**/api/engine/weekly-reviews?week_of=2026-11-23", (route) =>
     route.fulfill(
-      right.failedRead === "weekly review" ? { status: 503 } : { json: { items: right.weeklyReview ?? reviewItems } },
+      right.failedRead === "weekly review"
+        ? { status: 503 }
+        : {
+            json: {
+              items: right.weeklyReview ?? reviewItems,
+              open_deals:
+                right.openDealCount === null
+                  ? { status: "unavailable" }
+                  : { count: right.openDealCount ?? 3, parked_count: 1, unit: "deals", revision: 2 },
+            },
+          },
     ),
   );
   await page.route("**/api/engine/calendar/critical-dates", (route) =>
@@ -433,7 +444,33 @@ for (const [width, height] of [
     assert.equal(drawn.titleCut, false, "the title is not cut off");
   });
 
-test("Deals counts the Monday review's items and the board's phases, and Coming up lists the next 14 days, each opening what it counts", async (t) => {
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+] as const)
+  test(`Home uses the engine open-deal count without dropping Monday review items at ${width}px`, async (t) => {
+    const placed = deals.map((row) => (row.id === id(103) ? { ...row, phase: "" } : row));
+    const page = await openHome(t, width, height, [], comingUpDates, dashboard, undefined, {
+      deals: placed,
+      openDealCount: 2,
+    });
+    const tile = page.getByRole("region", { name: "Deals", exact: true });
+    assert.equal(
+      (await tile.locator(".home-deals-counts").textContent())?.replaceAll("\u00a0", " "),
+      "2 open · 1 parked · 1 national · 2 prospects",
+    );
+    await tile.getByRole("link", { name: "Legal 1", exact: true }).waitFor();
+    await tile.getByRole("link", { name: /^Monday review 1 of 8/ }).waitFor();
+  });
+
+test("An unavailable open-deal count does not hide Monday review progress", async (t) => {
+  const page = await openHome(t, 390, 844, [], comingUpDates, dashboard, undefined, { openDealCount: null });
+  const deals = page.getByRole("region", { name: "Deals", exact: true });
+  await deals.getByText("Open count unavailable", { exact: false }).waitFor();
+  await deals.getByRole("link", { name: /^Monday review 1 of 8/ }).waitFor();
+});
+
+test("Deals shows the engine count and the board's phases, and Coming up lists the next 14 days, each opening what it counts", async (t) => {
   const page = await openHome(t, 1440, 900);
   const tile = page.getByRole("region", { name: "Deals", exact: true });
   const link = (name: string) => tile.getByRole("link", { name, exact: true }).getAttribute("href");
@@ -522,6 +559,7 @@ for (const [width, height] of [
     const page = await openHome(t, width, height, [], comingUpDates, dashboard, undefined, {
       theme: "light",
       weeklyReview: busyReview,
+      openDealCount: 37,
     });
     const tile = page.getByRole("region", { name: "Deals", exact: true });
     const counts = tile.locator(".home-deals-counts");
@@ -694,7 +732,14 @@ for (const [width, height, touch, classicScrollbars, startWidth = width, datesFi
         ),
       },
       undefined,
-      { deals: attention, meetings: busyMeetings, touch, classicScrollbars, weeklyReview: busyReview },
+      {
+        deals: attention,
+        meetings: busyMeetings,
+        touch,
+        classicScrollbars,
+        weeklyReview: busyReview,
+        openDealCount: 37,
+      },
     );
     await page.getByRole("region", { name: "Leads", exact: true }).waitFor();
     if (classicScrollbars) {
@@ -2095,7 +2140,7 @@ for (const [width, height] of [
       stale = true;
       resolution = { ...completed, change_id: 62 };
       open = [];
-      await page.reload();
+      await page.goto(`${server.origin}/?mode=live`);
       await review.click();
       await page.getByRole("button", { name: "Undo", exact: true }).click();
       await page.getByText("This completion changed. Check the latest steps.", { exact: true }).waitFor();

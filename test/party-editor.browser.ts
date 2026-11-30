@@ -776,6 +776,29 @@ async function openLink(t: import("node:test").TestContext, save: Answer) {
   return { page, sent, dialog: page.getByRole("dialog", { name: "Link Demo Partner 01 to someone" }) };
 }
 
+for (const width of [390, 1440]) {
+  test(`Directory links save a typed Central date, not the entered words at ${width}px`, async (t) => {
+    const { page, sent } = await setup(
+      t,
+      `/vendors?all=true&record=${vendor}`,
+      (call) => search(call) ?? { status: 201, json: { link_id: added } },
+      { width, record: { party_id: self } },
+    );
+    const panel = page.locator("#recordPanel");
+    if (width === 390) await panel.getByRole("button", { name: "Record actions" }).click();
+    await panel.getByRole("button", { name: "Link to someone" }).click();
+    const dialog = page.getByRole("dialog", { name: "Link Demo Partner 01 to someone" });
+    await dialog.getByLabel("Find a person or company").fill("Avery");
+    await dialog.getByLabel("Avery Example · Demo City").check();
+    const date = dialog.getByLabel("Since", { exact: true });
+    assert.equal(await date.getAttribute("type"), "text", "the directory mounts the shared typed date");
+    await date.fill("Dec 4, 2026");
+    await dialog.getByRole("button", { name: "Save link" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(posts(sent)[0]?.body?.started_on, "2026-12-04");
+  });
+}
+
 test("Link never offers the record itself and asks who to link when nobody is picked", async (t) => {
   const { sent, dialog } = await openLink(t, { status: 201, json: {} });
   await dialog.getByLabel("Find a person or company").fill("Avery");
@@ -957,6 +980,61 @@ test("The relationship button on a vendor card changes the level, parks with a r
   assert.equal(saves().length, 3);
 });
 
+test("an eligible Vendor row opens the existing Park confirmation and saves its exact relationship", async (t) => {
+  const fake = engine(vendorParty, "vendor", {
+    ...vendorProfile,
+    relationship_level: 1,
+    disposition: null,
+    disposition_reason: null,
+  });
+  const roleRead = Promise.withResolvers<void>();
+  const allowRole = Promise.withResolvers<void>();
+  t.after(() => allowRole.resolve());
+  const { page, sent } = await setup(
+    t,
+    "/vendors?all=true",
+    async (call) => {
+      if (call.method === "GET" && call.path === `/api/engine/parties/${vendor}`) {
+        roleRead.resolve();
+        await allowRole.promise;
+      }
+      return fake.answer(call);
+    },
+    {
+      record: () => ({
+        relationship_level: 1,
+        recorded_disposition: fake.state.profile.disposition ?? "active",
+      }),
+    },
+  );
+  const menu = page.getByRole("menu");
+  const row = page.locator(`.record-item:has([data-record-id="${vendor}"])`);
+  const trigger = row.getByRole("button", { name: "Quick actions" });
+  await trigger.click();
+  await menu.getByRole("menuitem", { name: "Park" }).click({ timeout: 5000 });
+  await roleRead.promise;
+  const why = page.getByLabel("Why park Demo Partner 01?");
+  assert.equal(await why.isVisible(), false);
+  assert.deepEqual(posts(sent), []);
+  allowRole.resolve();
+  await why.fill("Follow up next quarter");
+  await page.locator("#recordPanel").getByRole("button", { name: "Park", exact: true }).click();
+  await page.locator("#recordPanel .rel-reason", { hasText: "Follow up next quarter" }).waitFor();
+  const [save] = posts(sent);
+  assert.equal(save?.path, `/api/engine/vendors/${vendor}`);
+  assert.deepEqual(withoutKey(save?.body ?? {}), {
+    disposition: { from: null, to: "parked" },
+    disposition_reason: { from: null, to: "Follow up next quarter" },
+  });
+  await page.locator("#recordClose").click();
+  assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
+
+  await page.goto(new URL("/vendors?category=banker&relationship=parked&mode=live", page.url()).href);
+  const parked = page.locator('.record-item:has(.row-name[data-relationship="parked"])').first();
+  await parked.getByRole("button", { name: "Quick actions" }).click();
+  assert.deepEqual(await menu.getByRole("menuitem").allInnerTexts(), ["Copy link"]);
+});
+
 test("A vendor card can retry a failed relationship refresh after a save", async (t) => {
   const fake = engine(vendorParty, "vendor", { ...vendorProfile, relationship_level: 1 });
   let refreshes = 0;
@@ -1051,3 +1129,83 @@ for (const [name, refusal, message] of [
     await page.locator("#recordStatus", { hasText: message }).waitFor();
   });
 }
+
+test("Link notes continue dash bullets with native undo and save pasted text as plain text", async (t) => {
+  const { page, sent, dialog } = await openLink(t, {
+    status: 201,
+    json: { link_id: "00000000-0000-4000-8000-000000000999" },
+  });
+  await dialog.getByLabel("Find a person or company").fill("Avery");
+  await dialog.getByLabel("Avery Example · Demo City").check();
+  const note = dialog.getByRole("textbox", { name: "Note" });
+  const first = "- Call about lease";
+  await note.fill(first);
+  await note.evaluate((input) => {
+    if (input instanceof HTMLTextAreaElement) input.setSelectionRange(12, 12);
+  });
+  await note.press("Enter");
+  assert.equal(await note.inputValue(), "- Call about\n-  lease");
+  await note.press("ControlOrMeta+Z");
+  assert.equal(await note.inputValue(), first);
+  await note.press("End");
+  await note.press("Enter");
+  assert.equal(await note.inputValue(), first + "\n- ");
+  await note.press("Enter");
+  assert.equal(await note.inputValue(), first + "\n");
+  assert.equal(
+    await note.evaluate((input) =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          isComposing: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    ),
+    true,
+  );
+
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(page.url()).origin });
+  await page.evaluate(() => navigator.clipboard.writeText("- Review the lease\n  - Keep <draft> text"));
+  await note.press("ControlOrMeta+V");
+  const expected = first + "\n- Review the lease\n  - Keep <draft> text";
+  assert.equal(await note.inputValue(), expected);
+  await dialog.getByRole("button", { name: "Save link" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  const [link] = posts(sent);
+  assert.equal(link?.path, "/api/engine/party-links");
+  assert.equal(link?.body?.note, expected);
+});
+
+for (const width of [390, 1440])
+  test(`Vendor directory notes keep bullets after saving and reopening at ${width}px`, async (t) => {
+    const fake = engine(vendorParty, "vendor", vendorProfile);
+    const { page } = await setup(t, `/vendors?all=true&record=${vendor}`, fake.answer, {
+      width,
+      record: () => ({ offers: fake.state.profile.offers }),
+    });
+    const panel = page.locator("#recordPanel");
+    const openEdit = async () => {
+      if (width === 390) await panel.getByRole("button", { name: "Record actions" }).click();
+      await panel.getByRole("button", { name: "Edit", exact: true }).click();
+    };
+    const dialog = page.getByRole("dialog", { name: "Edit Demo Partner 01" });
+    const note = dialog.getByLabel("What they offer");
+    await openEdit();
+    await note.fill("- Share rates");
+    await note.press("End");
+    await note.press("Enter");
+    assert.equal(await note.inputValue(), "- Share rates\n- ");
+    await page.keyboard.insertText("Keep <draft> private");
+    const saved = "- Share rates\n- Keep <draft> private";
+    await dialog.getByRole("button", { name: "Save changes" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.goto(new URL(`/vendors?all=true&record=${vendor}&mode=live`, page.url()).href);
+    const details = panel.locator('[data-details-key="offers"]');
+    await details.getByText("Details", { exact: true }).click();
+    assert.equal(await details.locator(".entry-detail").textContent(), saved);
+    assert.equal(await details.locator("draft").count(), 0);
+    await openEdit();
+    assert.equal(await note.inputValue(), saved);
+  });

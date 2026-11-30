@@ -279,6 +279,7 @@ dialog::backdrop { background: var(--scrim); }
 
 .leads-workspace .lead-open { min-width: var(--touch); min-height: var(--touch); padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; font-weight: inherit; text-align: left; }
 .lead-open::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-2); }
+.lead-open [data-lead-name] { position: relative; z-index: 1; }
 .lead-card button:not(.lead-open), .drag-handle { position: relative; z-index: 1; }
 .lead-card .drag-handle { position: absolute; }
 .lead-open:focus-visible::after { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }

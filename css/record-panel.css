@@ -1,0 +1,42 @@
+.shared-record-panel {
+  box-sizing: border-box;
+  position: relative;
+  inset: auto;
+  inline-size: clamp(340px, 30vw, 420px);
+  max-block-size: 100dvh;
+  margin: 0;
+  padding: 0;
+  color: inherit;
+}
+
+.shared-record-panel[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.shared-record-panel > header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 1rem;
+}
+
+.shared-record-panel-body {
+  overflow: auto;
+  padding: 1rem;
+}
+
+.shared-record-panel[data-mode="page"] {
+  inline-size: 100%;
+  max-inline-size: none;
+}
+
+.shared-record-panel:modal {
+  position: fixed;
+  inset: 0;
+  inline-size: 100dvw;
+  block-size: 100dvh;
+  max-inline-size: none;
+  max-block-size: none;
+}

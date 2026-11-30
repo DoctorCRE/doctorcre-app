@@ -1275,6 +1275,11 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
       if (!isUuid(command?.idempotency_key) || !Number.isSafeInteger(command?.base_version) || command.base_version < 0)
         return json({ error: 'invalid_arguments' }, 400);
     }
+    if (request.method === 'POST' && /^\/api\/engine\/next-steps\/[^/]+\/changes$/.test(pathname)) {
+      const command = await request.clone().json().catch(() => null);
+      if (command?.require_open === true && (!await routeToEngine(env, DEALS) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
+        return json({ error: 'reload_deals' }, 409);
+    }
     if (documentWriteMethod && (!await routeToEngine(env, DEALS) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
       return json({ error: 'not_found' }, 404);
     const website = /^\/api\/engine\/deals\/[^/]+\/client-website(\/open)?$/.exec(pathname);
@@ -1337,11 +1342,12 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
 
   if (engineSignIn(env) && pathname.startsWith('/auth/')) {
     const session = pathname === '/auth/session';
+    const documentRequest = request.method === 'GET' && !session && pathname !== '/auth/sessions';
     const referer = session && URL.parse(request.headers.get('referer') ?? '');
     // Older cached day pages must stop before seeing a new identity or issuing a CARR read.
     const retiredDay = referer?.origin === url.origin && referer.pathname === '/tours/day.html';
     const response = retiredDay ? json({ error: 'tour_day_moved' }, 503)
-      : await authResponse(request, env, request.method === 'GET' && !session);
+      : await authResponse(request, env, documentRequest);
     if (session) response.headers.set('x-doctorcre-partner-sign-in', 'engine');
     return response;
   }

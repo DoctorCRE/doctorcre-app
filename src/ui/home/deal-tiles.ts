@@ -46,8 +46,8 @@ export function reviewWeek(today: string) {
   return addDays(today, -((new Date(Date.parse(today)).getUTCDay() + 6) % 7));
 }
 
-type ReviewGroup = "open" | "parked" | "national" | "prospects" | "closed" | "dropped";
-const reviewGroup = (item: Record<string, unknown>): ReviewGroup =>
+type ReviewGroup = "parked" | "national" | "prospects" | "closed" | "dropped";
+const reviewGroup = (item: Record<string, unknown>): ReviewGroup | null =>
   "party_id" in item
     ? item.state === "open"
       ? "prospects"
@@ -58,16 +58,21 @@ const reviewGroup = (item: Record<string, unknown>): ReviewGroup =>
         ? "national"
         : item.operating_state === "parked"
           ? "parked"
-          : "open";
+          : null;
 
 /** The Monday review's items by what the Deals heading calls them, and how many carry this week's mark. */
 export function reviewCounts(answer: unknown) {
   if (!record(answer) || !Array.isArray(answer.items) || !answer.items.every(record))
     throw Error("Monday review unavailable");
-  const counts: Record<ReviewGroup, number> = { open: 0, parked: 0, national: 0, prospects: 0, closed: 0, dropped: 0 };
-  for (const item of answer.items) counts[reviewGroup(item)]++;
+  const counts: Record<ReviewGroup, number> = { parked: 0, national: 0, prospects: 0, closed: 0, dropped: 0 };
+  for (const item of answer.items) {
+    const group = reviewGroup(item);
+    if (group) counts[group]++;
+  }
+  const count = record(answer.open_deals) ? answer.open_deals.count : null;
   return {
     ...counts,
+    open: typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null,
     reviewed: answer.items.filter((item) => record(item.reviewed)).length,
     total: answer.items.length,
   };

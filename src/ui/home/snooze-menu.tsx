@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { centralToday } from "../central-time.ts";
+import { mountDateInput } from "../date-input.ts";
 import {
   canSnoozeTo,
   monthDays,
@@ -32,6 +33,17 @@ export function SnoozeMenu({
   const today = centralToday(now);
   const thisMonth = monthStart(today);
   const [month, setMonth] = useState(thisMonth);
+  const dateInput = useRef<HTMLDivElement>(null);
+  const [typedDay, setTypedDay] = useState<string | null>();
+  useEffect(() => {
+    if (!dateInput.current) return;
+    mountDateInput(dateInput.current, {
+      label: "Type a date",
+      allows: canSnoozeTo,
+      picker: false,
+      onChange: setTypedDay,
+    });
+  }, []);
   const quick = [
     ["Tomorrow", snoozeTomorrow(now)],
     ["Next week", snoozeNextWeek(now)],
@@ -99,6 +111,20 @@ export function SnoozeMenu({
           ))}
         </div>
       </section>
+      <details>
+        <summary>Pick a time</summary>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (typedDay) choose(typedDay);
+          }}
+        >
+          <div ref={dateInput} />
+          <button className="btn btn-primary" type="submit" disabled={!typedDay}>
+            Snooze until this day
+          </button>
+        </form>
+      </details>
       <button type="button" onClick={cancel}>
         Cancel
       </button>

@@ -156,7 +156,7 @@ test('blocked localStorage, automatic Today refresh, and wide item details stay 
  await page.waitForFunction(()=>!document.querySelector('#recordPanel')?.hidden);assert.equal(await page.locator('#recordPanel').evaluate(n=>{const parent=getComputedStyle(n.parentElement);return n.offsetWidth===n.parentElement.clientWidth-parseFloat(parent.paddingLeft)-parseFloat(parent.paddingRight);}),true);
  const before=await page.locator('#appSyncTime').getAttribute('datetime');await page.clock.fastForward(61_000);await page.waitForFunction(before=>document.querySelector('#appSyncTime').getAttribute('datetime')!==before,before);
  assert.equal(await page.locator('#recordPanel').evaluate(n => !n.hidden),true);await page.getByRole('button', { name: 'Back to deals', exact: true }).click();
- await goto('/leads');await page.locator('.lead-card').first().click();await page.locator('#detailStage').waitFor();assert.equal(await page.locator('#leadDetail').evaluate(n=>n.open),true);assert.ok((await page.locator('#leadDetail').boundingBox()).width>=900);
+ await goto('/leads');await page.locator('.lead-open').first().click();await page.locator('#detailStage').waitFor();assert.equal(await page.locator('#leadDetail').evaluate(n=>n.open),true);assert.ok((await page.locator('#leadDetail').boundingBox()).width>=900);
  await page.locator('#detailBody summary').first().click();assert.equal(await page.locator('#detailBody details').first().evaluate(n=>n.open),true);await page.locator('#detailBody summary').first().focus();await page.clock.fastForward(61_000);assert.equal(await page.locator('#detailBody summary').first().evaluate(n=>n===document.activeElement),true);assert.equal(await page.locator('#detailBody details').first().evaluate(n=>n.open),true);
  await page.keyboard.press('Escape');assert.equal(await page.locator('#leadDetail').evaluate(n=>n.open),false);assert.deepEqual(errors,[]);
 });
@@ -173,14 +173,15 @@ test('Home, Leads and Local Deals fit desktop and phone; capture the six review 
 for (const status of [401,403]) test(`R1 Lead detail is invalidated on ${status} and repaints after recovery`,async t=>{
  const {page,goto}=await open(t,{clock:true});let denied=false;
  await page.route('**/mcp',route=>denied && route.request().postDataJSON().params.name==='lead-board' ? route.fulfill({status,body:'Denied'}) : route.fallback());
- await goto('/leads?mode=live');await page.locator('.lead-card').first().click();await page.locator('#detailStage').waitFor();
+ await goto('/leads?mode=live');await page.locator('.lead-open').first().click();await page.locator('#detailStage').waitFor();
  denied=true;await page.clock.fastForward(61_000);await page.waitForURL('**/public-shell/session-ended.html');
  assert.equal(await page.locator('#leadDetail').count(),0);
  assert.doesNotMatch(await page.locator('body').textContent(),/Original synthetic entry/);
- denied=false;await goto('/leads?mode=live');await page.locator('.lead-card').first().click();await page.locator('#detailStage').waitFor();assert.match(await page.locator('#detailBody').textContent(),/Original synthetic entry/);
+ denied=false;await goto('/leads?mode=live');await page.locator('.lead-open').first().click();await page.locator('#detailStage').waitFor();assert.match(await page.locator('#detailBody').textContent(),/Original synthetic entry/);
 });
 test('R1 Lead detail clears immediately while resume revalidation is delayed',async t=>{
- const {page,goto}=await open(t);await goto('/leads');await page.locator('.lead-card').first().click();
+ const {page,goto}=await open(t);await goto('/leads');await page.locator('.lead-open').first().click();
+ await page.locator('#detailStage').waitFor();
  let release;const pending=new Promise(resolve=>release=resolve);t.after(()=>release());
  const requested=page.waitForRequest(r=>r.url().endsWith('/api/system-work/session'));
  await page.route('**/api/system-work/session',async route=>{await pending;await route.fulfill({json:{actor:{slug:'dell'}}});});
