@@ -153,11 +153,7 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
       const boot = resolveDealroomBoot(location);
       const pages = [...navigationItems, ...switcherUtilityPages].filter(page =>
         !engineSignIn || (!page.carrOnly && page !== toursDestination));
-      const newDeal = () => {
-        root.querySelector('dialog#dayPanel:modal #dayPanelClose')?.click();
-        picker.newDeal(opener);
-      };
-      openQuickSwitcher({ opener, pages, newDeal, read: async (publish) => {
+      openQuickSwitcher({ opener, pages, newDeal: () => picker.newDeal(opener), read: async (publish) => {
         const client = await createClient(boot.mode, boot.options);
         return readQuickSwitcherSources(() => client.getBoard(), () => client.getRelationshipNetwork(), switcherInboxReader(createMcpRequests(), boot.mode === "fixture"), publish);
       } });

@@ -103,10 +103,11 @@ const choices = [
   { kind: "critical-date", label: "Critical date" },
 ] as const satisfies readonly { kind: AddKind; label: string }[];
 
+const blockingDialog =
+  'dialog:modal, [role="dialog"]:popover-open, :is([role="dialog"][aria-modal="true"], [role="alertdialog"]):not([hidden], dialog:not([open]))';
+
 function activeDialog(root: Document) {
-  return root.querySelector(
-    'dialog:modal, [role="dialog"]:popover-open, :is([role="dialog"][aria-modal="true"], [role="alertdialog"]):not([hidden], dialog:not([open]))',
-  );
+  return root.querySelector(blockingDialog);
 }
 
 export function mountQuickAdd(trigger: HTMLButtonElement, host: Host) {
@@ -326,8 +327,14 @@ export function mountQuickAdd(trigger: HTMLButtonElement, host: Host) {
       if (show(opener)) event.preventDefault();
     },
     newDeal(opener: HTMLElement) {
+      for (const dialog of Array.from(root.querySelectorAll(blockingDialog)).reverse()) {
+        if (dialog instanceof HTMLElement && dialog.matches(":popover-open")) dialog.hidePopover();
+        else if (dialog instanceof HTMLDialogElement) dialog.requestClose();
+        else dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      }
+      if (activeDialog(root)) return;
       if (host.disabledReason("deal")) show(opener);
-      else if (!activeDialog(root)) openForm({ kind: "deal" }, opener);
+      else openForm({ kind: "deal" }, opener);
     },
     editParty,
     dismiss,

@@ -56,6 +56,7 @@ for (const width of [390, 1440]) {
         <main><button id="plus" aria-label="Add a record">+</button>
         <input aria-label="Existing editor"><button id="new-deal">New deal</button>
         <button id="navigate">Navigate</button>
+        <div popover="manual" role="dialog" aria-label="Example popover">Example popover</div>
         <dialog id="form" aria-label="Existing form"><h2 id="action"></h2><p id="target"></p>
         <form method="dialog"><button>Close form</button></form></dialog></main>`,
     });
@@ -107,7 +108,11 @@ for (const width of [390, 1440]) {
     await plus.click();
     await picker.getByRole("button", { name: "Deal", exact: true }).click();
     await checkForm("deal", "");
+    await page.locator("[popover]").evaluate((node: HTMLElement) => node.showPopover());
+    const popover = page.getByRole("dialog", { name: "Example popover" });
+    assert.equal(await popover.isVisible(), true);
     await page.getByRole("button", { name: "New deal" }).click();
+    assert.equal(await popover.isVisible(), false);
     await checkForm("deal", "");
 
     const editor = page.getByRole("textbox", { name: "Existing editor" });

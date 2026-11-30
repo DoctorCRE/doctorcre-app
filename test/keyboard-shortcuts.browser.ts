@@ -185,6 +185,73 @@ test("closing the shortcut list returns focus to the element that had it", async
   assert.equal(await home.evaluate((node) => node === document.activeElement), true);
 });
 
+for (const width of [390, 1440]) {
+  test(`Cmd+K Escape leaves Keyboard shortcuts focused at ${width}px`, async (t) => {
+    const page = await open(t, "/", { width, before: useMacShortcuts });
+    await page.keyboard.press("?");
+    const close = helpDialog(page).getByRole("button", { name: "Close keyboard shortcuts" });
+    await close.waitFor();
+    await close.focus();
+
+    await page.keyboard.press("Meta+k");
+    const search = switcher(page);
+    await search.getByRole("combobox", { name: "Jump to" }).waitFor();
+    await page.keyboard.press("Escape");
+    await search.waitFor({ state: "detached" });
+    assert.equal(await helpDialog(page).isVisible(), true);
+    assert.equal(await isFocused(close), true);
+  });
+
+  test(`Cmd+K New deal replaces Keyboard shortcuts at ${width}px`, async (t) => {
+    const page = await open(t, "/", { width, before: useMacShortcuts });
+    await page.keyboard.press("?");
+    const help = helpDialog(page);
+    await help.waitFor();
+
+    await page.keyboard.press("Meta+k");
+    const search = switcher(page);
+    await search.getByRole("option", { name: "New deal", exact: true }).click();
+    await search.waitFor({ state: "detached" });
+    assert.equal(await help.isVisible(), false);
+    const name = page.getByRole("dialog", { name: "Add deal" }).getByRole("textbox", { name: "Deal name" });
+    await name.waitFor();
+    assert.equal(await isFocused(name), true);
+  });
+}
+
+test("Cmd+K New deal closes the modal Vendor card at 390px", async (t) => {
+  const page = await open(t, "/vendors?mode=live&all=true", {
+    width: 390,
+    before: async (page) => {
+      await useMacShortcuts(page);
+      await page.route("**/vendors?mode=live**", async (route) => {
+        const response = await route.fetch();
+        const html = await response.text();
+        await route.fulfill({ response, body: html.replace("<html", "<html data-clients-vendors-from-engine") });
+      });
+    },
+  });
+  await page.locator(".record-row[data-record-id]").first().click();
+  const close = page.getByRole("button", { name: "Close record" });
+  await close.waitFor();
+  await close.focus();
+
+  await page.keyboard.press("Meta+k");
+  const search = switcher(page);
+  await search.getByRole("option", { name: "New deal", exact: true }).click();
+  await search.waitFor({ state: "detached" });
+  assert.equal(await close.isVisible(), false);
+  await page.getByRole("dialog", { name: "Add deal" }).getByRole("textbox", { name: "Deal name" }).waitFor();
+
+  await page.goBack();
+  await page.waitForURL((url) => url.pathname === "/vendors" && !url.searchParams.has("record"));
+  assert.equal(await close.isVisible(), false);
+});
+
+async function useMacShortcuts(page: Page) {
+  await page.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => "MacIntel" }));
+}
+
 test("? lists Go to Calendar", async (t) => {
   const page = await open(t, "/");
   await page.keyboard.press("?");
