@@ -316,6 +316,48 @@ for (const width of [390, 1440]) {
     await expect(title(page)).toBeFocused();
   });
 
+  for (const historyMode of ["entry keys", "legacy history"]) {
+    test(`${width}px keeps editing after Forward to an unmanaged entry with the original Board URL (${historyMode})`, async (t) => {
+      const page = await open(t, width);
+      if (historyMode === "legacy history") {
+        await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
+        await page.reload();
+      }
+      await fixture(page, "unmanageHost");
+      await click(page, "deal");
+      const beside = `${origin + board}&beside=deal%3Adeal-one&beside-source=next_step%3Astep-one`;
+      await expect(page).toHaveURL(beside);
+      await page.getByRole("button", { name: "Open as page" }).click();
+      const expanded = `${origin}/deals?deal=deal-one`;
+      await expect(page).toHaveURL(expanded);
+      await fixture(page, "leaveForBoard");
+      await expect(page).toHaveURL(origin + board);
+      await fixture(page, "unmanageHost");
+      await page.goBack();
+      await expect(title(page)).toHaveText("Example deal");
+      await expect(page).toHaveURL(expanded);
+      const historyLength = await page.evaluate(() => history.length);
+
+      const recordDraft = page.getByRole("textbox", { name: "Record draft" });
+      await recordDraft.fill("Keep this edit");
+      await title(page).focus();
+      await page.goForward();
+      await expect(recordDraft).toBeFocused();
+      await expect(page).toHaveURL(expanded);
+      await expect(recordDraft).toHaveValue("Keep this edit");
+      if (historyMode === "entry keys") assert.equal(await page.evaluate(() => history.length), historyLength);
+
+      await fixture(page, "discard");
+      await page.getByRole("button", { name: "Return beside" }).click();
+      await expect(page).toHaveURL(beside);
+      await expect(title(page)).toBeFocused();
+      await close(page);
+      await expect(page).toHaveURL(origin + board);
+      await expect(page.locator("#deal")).toBeFocused();
+      assert.equal(await page.evaluate(() => history.state?.host), true);
+    });
+  }
+
   test(`${width}px offers only the latest eligible close on its host and rereads it under current access`, async (t) => {
     const page = await open(t, width);
     await click(page, "deal");

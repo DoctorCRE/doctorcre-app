@@ -47,6 +47,7 @@ type Position = z.infer<typeof positionSchema>;
 type Origin = z.infer<typeof originSchema>;
 type Point = z.infer<typeof pointSchema>;
 type Entry = z.infer<typeof entrySchema>;
+type Traversal = { point: Point; kind: "approved" | "restore" } | { key: string; kind: "restore" };
 
 type Editor =
   | { kind: "clean" }
@@ -160,7 +161,7 @@ export function mountRecordPanel(options: Options) {
   const ownerWindow = document.defaultView;
   if (!ownerWindow) throw new Error("A record panel needs a window");
   const win = ownerWindow;
-  const { history, location } = win;
+  const { history, location, navigation } = win;
   const subscribe = new AbortController();
   const subscription = { signal: subscribe.signal };
   let lastClosed: { hostKey: string; selection: PanelSelection; returnKey: string | null } | null = null;
@@ -189,7 +190,8 @@ export function mountRecordPanel(options: Options) {
   let leaving = false;
   let guarding = false;
   let confirmation: Promise<boolean> | null = null;
-  let traversal: { point: Point; kind: "approved" | "restore" } | null = null;
+  let traversal: Traversal | null = null;
+  let entryKey: string | undefined;
   let popVersion = 0;
 
   const header = document.createElement("header");
@@ -300,6 +302,7 @@ export function mountRecordPanel(options: Options) {
 
   function show(next: Entry, restore: Origin | null = null) {
     entry = next;
+    entryKey = navigation?.currentEntry?.key;
     selection = partner ? route(entry.path) : { mode: "host" };
     const besideOrigin = selection.mode === "beside" ? currentOrigin() : null;
     if (selection.mode !== "page") options.renderHost(besideOrigin ? url(besideOrigin.path) : fallback(entry.path));
@@ -370,6 +373,9 @@ export function mountRecordPanel(options: Options) {
         index: entry.index + 1,
       }),
     };
+    if (method === "pushState" && !panelState(history.state) && pathOf(new URL(location.href)) === entry.path) {
+      store(entry, "replaceState");
+    }
     store(next, method);
     show(next, restore);
   }
@@ -402,6 +408,36 @@ export function mountRecordPanel(options: Options) {
     history.go(offset);
   }
 
+  function restoreEditorAsNewEntry() {
+    const { origin, beside } = entry;
+    // A new entry can still show the same record, but its old neighbors are unrelated.
+    entry = { ...fresh(partner, entry.path), origin: origin && { ...origin, index: undefined }, beside };
+    store(entry, "pushState");
+    entryKey = navigation?.currentEntry?.key;
+  }
+
+  function restoreEditorEntry(target: Entry | null) {
+    const key = entryKey;
+    if (key && navigation) {
+      const href = url(entry.path).href;
+      if (navigation.currentEntry?.key === key && location.href === href) return;
+      if (navigation.entries().some((item) => item.key === key && item.sameDocument && item.url === href)) {
+        const restoring: Traversal = { key, kind: "restore" };
+        traversal = restoring;
+        void navigation.traverseTo(key).committed?.catch(() => {
+          if (traversal !== restoring) return;
+          traversal = null;
+          restoreEditorAsNewEntry();
+        });
+        return;
+      }
+    } else if (target && target.index !== entry.index) {
+      go(entry, "restore", entry.index - target.index);
+      return;
+    }
+    restoreEditorAsNewEntry();
+  }
+
   async function onPop(event: PopStateEvent) {
     const revision = ++popVersion;
     const path = pathOf(new URL(location.href));
@@ -409,40 +445,32 @@ export function mountRecordPanel(options: Options) {
     const matching = incoming?.path === path && incoming.partner === partner && incoming.scope === entry.scope;
     const target = matching ? incoming : null;
     const approved =
-      traversal && target && traversal.point.path === path && traversal.point.index === target.index
+      traversal &&
+      ("key" in traversal
+        ? traversal.key === navigation?.currentEntry?.key
+        : target?.index === traversal.point.index && path === traversal.point.path)
         ? traversal.kind
         : null;
     traversal = null;
     if (approved === "restore") return;
 
     const from = entry;
-    const origin = currentOrigin();
-    const restore = origin?.path === path ? origin : null;
-    const previous = entry.previous;
-    const hostIndex =
-      !incoming && restore ? (restore.index ?? (previous?.path === path ? previous.index : undefined)) : undefined;
     if (!approved && !(await allowDeparture())) {
-      if (revision !== popVersion || entry !== from || leaving) return;
-      const offset = entry.index - (target?.index ?? hostIndex ?? entry.index);
-      if (offset) go(entry, "restore", offset);
-      else store(entry, "pushState");
+      if (revision === popVersion && entry === from && !leaving) restoreEditorEntry(target);
       return;
     }
     if (revision !== popVersion || entry !== from || leaving) return;
 
     if (target) {
+      const origin = currentOrigin();
+      const restore = origin?.index === target.index && origin.path === path ? origin : null;
       if (target.index < entry.index) rememberClose(path);
       show(target, restore);
       return;
     }
-    const restoreHost = hostIndex !== undefined;
-    // Keep the known host in this history scope so Forward can reopen the record.
-    const next = restoreHost
-      ? { ...entry, path, index: hostIndex, previous: null, origin: null, beside: null }
-      : fresh(partner, incoming ? pathOf(fallback(path)) : path);
-    if (restoreHost) rememberClose(path);
+    const next = fresh(partner, incoming ? pathOf(fallback(path)) : path);
     store(next, "replaceState");
-    show(next, restoreHost ? restore : null);
+    show(next);
   }
 
   function openBeside(exact: PanelSelection, returnKey: string | null) {
