@@ -1274,6 +1274,11 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
       if (!isUuid(command?.idempotency_key) || !Number.isSafeInteger(command?.base_version) || command.base_version < 0)
         return json({ error: 'invalid_arguments' }, 400);
     }
+    if (request.method === 'POST' && /^\/api\/engine\/next-steps\/[^/]+\/changes$/.test(pathname)) {
+      const command = await request.clone().json().catch(() => null);
+      if (command?.require_open === true && (!await routeToEngine(env, DEALS) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
+        return json({ error: 'reload_deals' }, 409);
+    }
     if (documentWriteMethod && (!await routeToEngine(env, DEALS) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
       return json({ error: 'not_found' }, 404);
     const website = /^\/api\/engine\/deals\/[^/]+\/client-website(\/open)?$/.exec(pathname);

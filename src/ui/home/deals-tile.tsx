@@ -33,7 +33,6 @@ async function readDeals(signal: AbortSignal) {
 const line = (parts: [number, string][]) =>
   parts.filter(([count]) => count).map(([count, words]) => `${count}\u00a0${words}`);
 
-/** The heading counts this week's Monday review items, so its parts add up to the review total; the phases and attention list are the Deals board's. */
 export function DealsTile() {
   const fold = useHomeFold();
   const { data, isPending } = useQuery({
@@ -50,13 +49,14 @@ export function DealsTile() {
       </p>
     );
   const { review } = data;
-  if (!review.total) return null;
+  if (!review.total && !review.open) return null;
   const heading = line([
-    [review.open, "open"],
+    [review.open ?? 0, "open"],
     [review.parked, "parked"],
     [review.national, "national"],
     [review.prospects, review.prospects === 1 ? "prospect" : "prospects"],
   ]);
+  if (review.open === null) heading.unshift("Open count unavailable");
   const thisWeek = line([
     [review.closed, "closed or lost"],
     [review.dropped, "dropped"],
@@ -74,9 +74,11 @@ export function DealsTile() {
           Board
         </a>
       </header>
-      <p className="home-deals-counts">
-        <a href="/deals">{heading.join(" · ")}</a>
-      </p>
+      {heading.length > 0 && (
+        <p className="home-deals-counts">
+          <a href="/deals">{heading.join(" · ")}</a>
+        </p>
+      )}
       <ul className="home-phases">
         {data.phases.map((phase) => (
           <li key={phase.slug}>
