@@ -11,6 +11,7 @@ import { workCard } from './work-card.js';
 import { linkRecordNames } from './ui-record-links.generated.js';
 import { businessDay, BUSINESS_TIME_ZONE } from './business-date.js';
 import { shortDay, toDay } from './calendar-model.js';
+import { stepOriginLabel } from './email-source-line.js';
 import { engagementWriterFor, engagementStorage } from './prospect-engagement.mjs';
 import { clearPrivateTextDrafts, privateSession, privateTextDraft, sessionFetch } from "./private-session.js";
 import {onDialogClosed} from './dialog-lifecycle.js';
@@ -165,6 +166,11 @@ export function createSharedNote(target, actor, onSaved) {
 
 export function mountLeadsWorkspace(doc = document, client = createLeadBoardClient(), { mapFactory = mountTerritoryMap } = {}) {
   const $ = id => doc.getElementById(id), win = doc.defaultView || globalThis.window;
+  const params = new URL(win.location.href).searchParams;
+  const leadRef = params.get("lead"), activity = params.get("activity"), step = params.get("step");
+  const stepId = step && UUID.test(step) ? step.toLowerCase() : null;
+  const activityId = !stepId && activity && UUID.test(activity) ? activity.toLowerCase() : null;
+  let linkedLeadId = null;
   const quietFilter = $("quietFilter");
   quietFilter.hidden = typeof client.getQuietFollowUps !== "function";
   // The closed strip shows how many reasons the panel shows.
@@ -452,14 +458,17 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       paint();
     });
   }
+  function openLinkedLead(lead, resolvedDetail) {
+    linkedLeadId = lead.id;
+    return readDetail(lead.id, { resolvedDetail });
+  }
   async function openRequestedLead() {
-    if (state.openedRequestedLead || !state.board) return;
-    const ref = new URL(win.location.href).searchParams.get("lead");
-    if (!ref) return;
+    if (state.openedRequestedLead || !state.board || !leadRef) return;
+    const ref = leadRef;
     state.openedRequestedLead = true;
     const lead = state.board.leads.find(row => row.registry_ref === ref || row.id === ref);
     if (lead) {
-      if (eligibleLead(lead)) return readDetail(lead.id);
+      if (eligibleLead(lead)) return openLinkedLead(lead);
       return;
     }
     if (!UUID.test(ref)) return;
@@ -469,7 +478,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       if (detailEpoch !== state.detailEpoch || actor !== state.actor || !state.identityReady || !detail?.party_id) return;
       // The engine echoes the requested UUID; party_id identifies the board record.
       const row = state.board?.leads.find(lead => lead.party_id === detail.party_id && eligibleLead(lead));
-      if (row && eligibleLead(detail)) return readDetail(row.id, { resolvedDetail: { ...detail, id: row.id } });
+      if (row && eligibleLead(detail)) return openLinkedLead(row, { ...detail, id: row.id });
     } catch (error) {
       if (detailEpoch === state.detailEpoch && actor === state.actor) authorizationFailure(error);
     }
@@ -599,7 +608,20 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     ];
     const plans = (detail.plans ?? detail.notes ?? "").split(/\n\s*\n/)
       .map(text => withoutRecordCodes(text.replace(/\bT\d+\s+(?:open|closed)\b[.]?/gi, ""))).filter(Boolean);
-    const [plan, ...planDetails] = plans;
+    const notes = Array.isArray(detail.note_entries) ? detail.note_entries : [];
+    // The engine's Plans text is a cleaned copy of the newest note with a summary.
+    const latestNote = notes.find(({ summary }) => typeof summary === "string");
+    const [plan, ...planDetails] = latestNote ? [] : plans;
+    const addNote = sharedNotesOn(doc) && UUID.test(detail.party_id ?? "");
+    const noteHistory = notes.length ? `<ol class="correspondence lead-notes">${notes.map(note => {
+      const linked = detail.id === linkedLeadId && note.id === activityId;
+      const text = note === latestNote && plans.length ? plans.join("\n\n") : note.summary;
+      return `<li${linked ? ` id="lead-note-${esc(note.id)}" data-linked-entry tabindex="-1"` : ""}>
+        <time datetime="${esc(note.occurred_at)}">${stamp(note.occurred_at)}</time>${note.author_name ? `<small> · ${esc(note.author_name)}</small>` : ""}
+        <div class="original-entry">${linkRecordNames(text, detail.record_links)}</div></li>`;
+    }).join("")}</ol>` : "";
+    const linkedStep = detail.focused_step;
+    const stepOrigin = stepOriginLabel(linkedStep);
     const leaseDate = toDay(detail.est_lease_event);
     const lastArchive = detail.stage_history.find(entry => entry.stage === "archived");
     const becameDeal = normalizedStage(detail) === "archived" && lastArchive?.reason === "became a deal in the old system";
@@ -612,6 +634,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     $("detailBody").innerHTML = `<section class="detail-summary">${detail.score == null ? "" : `<div><h3>Lead score</h3><div class="detail-score">${esc(Math.round(Number(detail.score)))}<span>/ 100</span></div></div>`}<label>Stage<select id="detailStage">${FILTER_STAGES.filter(([key]) => key !== "do_not_contact").map(([key,text]) => `<option value="${key}"${normalizedStage(detail) === key ? " selected" : ""}>${text}</option>`).join("")}</select></label></section>
       ${becameDeal ? '<p class="detail-archive-reason">Became a deal.</p>' : ""}
       <p id="leadReadOnly" hidden>${readOnlyMessage}</p>
+      ${linkedStep ? `<section class="detail-panel"><h3>${linkedStep.status === "done" ? "Completed step" : "Next step"}</h3><p id="lead-linked-step" class="original-entry" data-linked-entry tabindex="-1">${esc(linkedStep.what)}${stepOrigin ? `<small> · ${esc(stepOrigin)}</small>` : ""}</p></section>` : ""}
       <div class="detail-actions">${claimButton(detail)}
         ${move ? `<div class="auto-move">Moved automatically: ${esc(move.reason || "stage updated")} ${shortDate(move.evidence_date || move.occurred_at, !!move.evidence_date)}${undo ? `<button data-undo="${esc(detail.id)}">Undo</button>` : ""}</div>` : ""}
         ${detail.possible_clients.map(match => `<button class="client-hint" data-link="${esc(detail.id)}" data-client-id="${esc(match.client_id)}">Link to client ${esc(match.name)}</button>`).join("")}
@@ -623,7 +646,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       ${timingMarkup(detail.opportunity_timing, true, !!leaseDate)}
       <div id="leadGuidance"></div>
       <div id="leadResearch"></div>
-      ${sharedNotesOn(doc) && UUID.test(detail.party_id ?? "") ? `<section class="detail-panel"><h3>Shared note</h3>${sharedNoteForm}</section>` : ""}
+      ${addNote || noteHistory ? `<section class="detail-panel"><h3>${notes.length ? "Shared notes" : "Shared note"}</h3>${addNote ? sharedNoteForm : ""}${noteHistory}</section>` : ""}
       ${!dealsSaveToEngine(doc) && detail.prospect_client_id && detail.prospect_engagement_status === "inactive" ? `<form id="activateProspect"><p>Mark active to return this prospect to the deal board.</p><label>Reason<input name="reason" maxlength="1000" required></label><button type="submit">Mark active</button></form>` : ""}
       <div class="detail-columns"><section class="detail-panel"><h3>Captured correspondence</h3><p>Other communication may not have been captured.</p>${historySummary(detail, "correspondence")}<ol class="correspondence">${(detail.correspondence || []).map(entry => `<li><time>${stamp(entry.occurred_at)}</time><p>${esc(summary(entry.summary))}</p><details data-entry-key="${esc(entry.id)}"><summary>Details</summary><div class="original-entry">${esc(entry.detail || entry.summary)}</div></details></li>`).join("") || '<li class="empty">No captured correspondence</li>'}</ol></section><section class="detail-panel"><h3>Stage history</h3>${historySummary(detail, "stage_history")}<ol class="history">${(detail.stage_history || []).map(entry => `<li><time>${stamp(entry.occurred_at)}</time>${esc(stageLabel(entry.prior_stage))} → ${esc(stageLabel(entry.stage))}${entry.reason ? `<br><small>${esc(summary(entry.reason))}</small>` : ""}</li>`).join("") || '<li class="empty">No stage changes</li>'}</ol></section></div>`;
     const noteForm = $("detailBody").querySelector("form.activity-note");
@@ -752,6 +775,11 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     if (open) { setCopyLinkStatus(""); clearGuidance(); state.resumeDetail = intent; state.selectedId = id; render(); selectDocRecord("lead", id); state.detailId = id; state.detail = null; paintDetailFollowUp(); state.trigger = focusIdentity(doc.activeElement); $("detailTitle").textContent = leadTitle(lead); $("detailBody").innerHTML = '<p class="empty">Updating…</p>'; $("leadDetail").showModal(); }
     const current = () => epoch === state.detailEpoch && actor === state.actor &&
       state.detailId === id && $("leadDetail").open;
+    const stepRead = id === linkedLeadId && stepId
+      ? import("./live-client.js")
+        .then(({ createLiveClient }) => createLiveClient().getRelationshipNetwork({ step: stepId }))
+        .catch(() => null)
+      : null;
     try {
       const response = resolvedDetail ? { detail: resolvedDetail } : await client.getLeadDetail(lead);
       if (!current()) return;
@@ -781,8 +809,18 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       }
       const failedKind = state.historyError?.kind;
       if (failedKind && !response.detail[`${failedKind}_page`]?.has_more) state.historyError = null;
-      const unchanged = JSON.stringify(state.detail) === JSON.stringify(response.detail);
-      state.detail = response.detail; if (!unchanged || !researchView) paintDetail(response.detail, intent);
+      let detail = response.detail;
+      if (stepRead) {
+        const focusedStep = (await stepRead)?.focused_step;
+        if (!current()) return;
+        if (focusedStep?.id === stepId && focusedStep.party_id === detail.party_id && typeof focusedStep.what === "string") {
+          detail = { ...detail, focused_step: focusedStep };
+        }
+      }
+      const unchanged = JSON.stringify(state.detail) === JSON.stringify(detail);
+      state.detail = detail;
+      if (!unchanged || !researchView) paintDetail(detail, intent);
+      if (open && !intent && id === linkedLeadId) $("detailBody").querySelector("[data-linked-entry]")?.focus();
       state.resumeDetail = null;
       if ($("leadDetail").open && state.identityReady) void acknowledgeDrawerEmail(state.detail, actor);
     } catch (error) { if (epoch !== state.detailEpoch || authorizationFailure(error)) return; clearGuidance(); state.detail = null; const unreachable = error?.code === "network_error" || error?.code === "read_timeout"; $("detailBody").innerHTML = `<p class="empty" role="alert">${unreachable ? "Connection interrupted · reconnecting…" : "Lead details were refused."}</p>`; }

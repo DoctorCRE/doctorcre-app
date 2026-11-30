@@ -153,6 +153,10 @@ dialog::backdrop { background: var(--scrim); }
 .correspondence, .history { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
 .correspondence li { padding-bottom: var(--space-3); border-bottom: var(--hairline-width) solid var(--hairline); }
 .correspondence time, .history time { display: block; margin-bottom: var(--space-1); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.lead-notes { margin-top: var(--space-4); }
+.lead-notes time { display: inline; }
+.lead-notes small { color: var(--fg-muted); }
+.detail-panel [data-linked-entry] { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
 .correspondence details { margin-top: var(--space-2); }
 .correspondence summary { color: var(--fg-muted); cursor: pointer; }
 .correspondence summary:hover { color: var(--fg); }

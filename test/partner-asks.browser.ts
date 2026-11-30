@@ -257,6 +257,111 @@ for (const width of [390, 1440]) {
       });
     }
 
+    for (const kind of ["lead", "vendor"] as const) {
+      for (const entry of ["activity", "step"] as const) {
+        test(`Home opens the exact ${kind} ${entry} at ${width}px in ${theme} mode`, async (t) => {
+          const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme: theme });
+          t.after(() => page.close());
+          await signIn(page, theme);
+          await pageFlags(page, "/", "data-home-today-from-engine");
+          const isStep = entry === "step";
+          const card = ask(5, "Check the floor plan", kind, isStep);
+          const entryId = id(105);
+          const partyId = card.partner_ask.target.id;
+          const summary = isStep ? "Call about the floor plan" : "The original floor plan is ready.";
+          const note = {
+            id: entryId,
+            summary: "The original floor plan is ready.",
+            occurred_at: date,
+            author_name: "Dell",
+          };
+          const latestNote = {
+            ...note,
+            id: id(106),
+            summary: "The revised plan arrived.",
+            occurred_at: "2026-11-26T16:00:00Z",
+          };
+          const step = { id: entryId, party_id: partyId, what: summary, status: "open" };
+          await page.route(`**${dashboardPath}`, (route) => route.fulfill({ json: dashboard([card]) }));
+          await page.route("**/api/engine/home/cards/*", (route) => route.fulfill({ json: card }));
+          await page.route("**/mcp", (route) => {
+            const request = route.request().postDataJSON();
+            const leadRef = request.params.arguments?.lead_id;
+            const board = { ...workspace(), leads: [leadRow] };
+            const value =
+              request.params.name === "lead-board"
+                ? {
+                    ...board,
+                    ...(leadRef && {
+                      detail: {
+                        ...detail(leadRow),
+                        id: leadRef,
+                        notes: latestNote.summary,
+                        plans: latestNote.summary,
+                        note_entries: [latestNote, note],
+                      },
+                    }),
+                  }
+                : emptyQuietFollowUps();
+            return route.fulfill({
+              json: {
+                jsonrpc: "2.0",
+                id: request.id,
+                result: { content: [{ type: "text", text: JSON.stringify(value) }] },
+              },
+            });
+          });
+          if (kind === "vendor") {
+            // The local server requires an explicit opt-in to use the live adapter with intercepted reads.
+            await page.route(
+              (url) => url.pathname === "/relationships" && !url.searchParams.has("mode"),
+              (route) => {
+                const url = new URL(route.request().url());
+                url.searchParams.set("mode", "live");
+                return route.fulfill({ status: 302, headers: { location: url.href } });
+              },
+            );
+          }
+          const reads: URLSearchParams[] = [];
+          await page.route("**/api/v1/business/relationships?**", (route) => {
+            const params = new URL(route.request().url()).searchParams;
+            reads.push(params);
+            return route.fulfill({
+              json: {
+                schema: "carr-relationship-network.v1",
+                observed_at: new Date().toISOString(),
+                valid_until: new Date(Date.now() + 60_000).toISOString(),
+                nodes: [{ id: `party:${vendorId}`, name: "Example Vendor", kind: "vendor", verticals: [] }],
+                edges: [],
+                referrals: [],
+                suggestions: [],
+                ...(params.has("activity") && {
+                  focused_activity:
+                    params.get("activity") === entryId ? { ...note, kind: "note", party_id: vendorId } : null,
+                }),
+                ...(params.has("step") && { focused_step: params.get("step") === entryId ? step : null }),
+              },
+            });
+          });
+
+          await page.goto(`${server.origin}/?mode=live`);
+          await page.getByRole("link", { name: card.title, exact: true }).click();
+          await page.getByRole("link", { name: isStep ? "Open assigned step" : "Open source note" }).click();
+
+          const dialog = page.getByRole("dialog", { name: kind === "lead" ? "Dr. Example 20" : "Example Vendor" });
+          const focusedEntry = dialog.locator(":focus");
+          await expect(focusedEntry).toContainText(summary, { timeout: 3500 });
+          await expect(focusedEntry).toBeInViewport();
+          await expect(focusedEntry).toHaveCSS("outline-style", "solid");
+          await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+          if (kind === "lead") await expect(dialog.getByText(latestNote.summary)).toBeVisible();
+          if (kind === "vendor" || isStep) assert.equal(reads[0]?.get(entry), entryId);
+          else assert.equal(reads.length, 0);
+          assert.equal(await dialog.evaluate((node) => node.scrollWidth > node.clientWidth), false);
+        });
+      }
+    }
+
     test(`Home reads and resolves exact asks at ${width}px in ${theme} mode`, async (t) => {
       const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme: theme });
       t.after(() => page.close());

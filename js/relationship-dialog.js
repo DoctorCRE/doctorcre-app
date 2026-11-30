@@ -105,8 +105,13 @@ export function mountRelationshipDialog({ document, onReviewIntroduction, onRefr
     const step = snapshot.focused_step;
     const showStep = step && node.id === `party:${step.party_id}` && typeof step.what === "string";
     const origin = showStep && stepOriginLabel(step);
-    const nextStep = showStep ? `<p class="relationship-summary" tabindex="-1" data-card-key="next-step"><strong>${step.status === "done" ? "Done" : "Next step"}:</strong> ${E(step.what)}${origin ? `<small> · ${E(origin)}</small>` : ""}</p>` : "";
-    dialog.innerHTML = `<header><div><span class="relationship-kicker">${E(NODE_LABELS[node.kind])}</span><h2 id="relationshipTitle" tabindex="-1" data-card-key="title">${E(node.name)}</h2></div><button data-card-key="close" data-close-card type="button" aria-label="Close relationship">×</button></header><div class="relationship-detail-grid"><section>${recordLink}${nextStep}${node.contact_state && node.contact_state !== "active" ? `<span class="relationship-hold">Contact hold</span>` : ""}${node.summary ? `<p class="relationship-summary">${E(shortSummary(node.summary))}</p>${node.summary.trim().replace(/\s+/g, " ") !== shortSummary(node.summary) ? `<details data-entry="summary"><summary data-card-key="summary">Details</summary><p>${E(node.summary)}</p></details>` : ""}` : ""}${refs ? `<div class="relationship-metrics"><div><strong>${refs.deals}</strong><span>Deals sent</span></div>${refs.win_rate === null ? "" : `<div><strong>${Math.round(refs.win_rate * 100)}%</strong><span>Win rate · ${refs.won} won / ${refs.won + refs.lost} resolved</span></div>`}</div>` : ""}</section><section><h3>Connections${headingCount}</h3>${readNotice}${empty}${
+    const nextStep = showStep ? `<p class="relationship-summary" tabindex="-1" data-linked-entry data-card-key="next-step"><strong>${step.status === "done" ? "Done" : "Next step"}:</strong> ${E(step.what)}${origin ? `<small> · ${E(origin)}</small>` : ""}</p>` : "";
+    const activity = snapshot.focused_activity;
+    const showNote = activity?.kind === "note" && node.id === `party:${activity.party_id}`;
+    const date = showNote && Date.parse(activity.occurred_at);
+    const noteTime = Number.isFinite(date) ? `<time datetime="${E(activity.occurred_at)}">${E(relationshipDate.format(date))}</time>` : "";
+    const note = showNote ? `<article class="relationship-entry" tabindex="-1" data-linked-entry data-card-key="note"><span>Note${activity.author_name ? ` · ${E(activity.author_name)}` : ""}</span>${noteTime}<p>${E(activity.summary)}</p></article>` : "";
+    dialog.innerHTML = `<header><div><span class="relationship-kicker">${E(NODE_LABELS[node.kind])}</span><h2 id="relationshipTitle" tabindex="-1" data-card-key="title">${E(node.name)}</h2></div><button data-card-key="close" data-close-card type="button" aria-label="Close relationship">×</button></header><div class="relationship-detail-grid"><section>${recordLink}${nextStep}${note}${node.contact_state && node.contact_state !== "active" ? `<span class="relationship-hold">Contact hold</span>` : ""}${node.summary ? `<p class="relationship-summary">${E(shortSummary(node.summary))}</p>${node.summary.trim().replace(/\s+/g, " ") !== shortSummary(node.summary) ? `<details data-entry="summary"><summary data-card-key="summary">Details</summary><p>${E(node.summary)}</p></details>` : ""}` : ""}${refs ? `<div class="relationship-metrics"><div><strong>${refs.deals}</strong><span>Deals sent</span></div>${refs.win_rate === null ? "" : `<div><strong>${Math.round(refs.win_rate * 100)}%</strong><span>Win rate · ${refs.won} won / ${refs.won + refs.lost} resolved</span></div>`}</div>` : ""}</section><section><h3>Connections${headingCount}</h3>${readNotice}${empty}${
       connections.slice(0, visibleConnections).map(renderConnection).join("")
     }${more}</section></div>`;
     if (onReviewIntroduction && snapshot.can_request_introductions !== false) for (const offer of snapshot.suggestions.filter(s => [s.from, s.to, s.via].includes(node.id))) {
@@ -154,7 +159,7 @@ export function mountRelationshipDialog({ document, onReviewIntroduction, onRefr
       paint();
       if (selected) {
         if (!dialog.open) dialog.showModal();
-        (dialog.querySelector('[data-card-key="next-step"]') ?? dialog.querySelector("h2")).focus();
+        (dialog.querySelector("[data-linked-entry]") ?? dialog.querySelector("h2")).focus();
       }
     },
     update(value) {

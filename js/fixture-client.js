@@ -1486,7 +1486,9 @@ export async function createFixtureClient(opts = {}) {
   const client = {
     ...knowledge,
     ...invoices,
-    async getRelationshipNetwork() { return relationshipNetworkFixture(); },
+    async getRelationshipNetwork({ step, activity } = {}) {
+      return { ...relationshipNetworkFixture(), ...(step ? { focused_step: null } : activity ? { focused_activity: null } : {}) };
+    },
     mode: /** @type {const} */ ('fixture'),
     selfActor,
 
