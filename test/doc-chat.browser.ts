@@ -3686,18 +3686,20 @@ const secondEvidence = {
 async function secondOpinionFixture(
   t: TestContext,
   {
-    width,
-    height,
-    theme,
-    fails,
+    width = 390,
+    height = 844,
+    theme = "light",
+    fails = false,
+    scenario,
   }: {
-    width: number;
-    height: number;
-    theme: string;
-    fails: boolean;
+    width?: number;
+    height?: number;
+    theme?: string;
+    fails?: boolean;
+    scenario?: "fork" | "reload" | "refusal";
   },
 ) {
-  let alternativeReady = fails;
+  let alternativeReady = fails || scenario === "fork" || scenario === "reload";
   let key: string | undefined;
   let outcome: "queued" | "failed" | "answered" = "queued";
   const requests: { idempotency_key: string; model: object }[] = [];
@@ -3708,6 +3710,15 @@ async function secondOpinionFixture(
     answered_model: firstModel,
     answer: { ...answeredTurn.answer, sources: [firstEvidence] },
   };
+  const revised = {
+    ...first,
+    id: editedTurnId,
+    idempotency_key: editedTurnId,
+    position: 2,
+    question: "Revised example question",
+  };
+  const fork = { ...conversation, id: editedChatId, title: revised.question };
+  const opinionPath = `/api/engine/doc/turns/${first.id}/second-opinion`;
   function opinion() {
     return {
       ...answeredTurn,
@@ -3744,7 +3755,16 @@ async function secondOpinionFixture(
         case "/api/engine/doc/conversations":
           return Response.json({ conversations: [conversation], next_before: null });
         case detailPath:
-          return Response.json({ conversation, turns: key ? [first, opinion()] : [first] });
+          return Response.json({
+            conversation,
+            turns: key && (scenario !== "reload" || requests.length > 1) ? [first, opinion()] : [first],
+          });
+        case `/api/engine/doc/conversations/${editedChatId}`:
+          return Response.json({
+            conversation: fork,
+            turns: [first, revised],
+            forked_from: { conversation_id: id, turn_id: opinionId, revised_turn_id: revised.id },
+          });
         case "/api/engine/doc/link":
           return Response.json({
             status: fails ? "signed_out" : "ready",
@@ -3767,13 +3787,27 @@ async function secondOpinionFixture(
               { provider: "gemini", readiness: fails ? "signed_out" : "plan_limited", models: [] },
             ],
           });
-        case `/api/engine/doc/turns/${first.id}/second-opinion`: {
+        case opinionPath: {
           assert.equal(request.method, "POST");
           assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
           const body = await request.json();
           requests.push(body);
+          if (scenario === "reload" && outcome === "failed" && body.idempotency_key !== key) {
+            key = body.idempotency_key;
+            outcome = "queued";
+          }
           key ??= body.idempotency_key;
-          if (!fails && requests.length === 1) return Response.json({ error: "unavailable" }, { status: 503 });
+          if (scenario === "refusal")
+            return Response.json(
+              {
+                error: "invalid_field_value",
+                fields: requests.length === 1 ? ["proposal"] : ["model"],
+                hint: "Check the named fields against the tool's documented input.",
+              },
+              { status: 422 },
+            );
+          if (!scenario && !fails && requests.length === 1)
+            return Response.json({ error: "unavailable" }, { status: 503 });
           return Response.json({ conversation_id: id, turn: opinion() }, { status: 202 });
         }
         default:
@@ -3786,20 +3820,88 @@ async function secondOpinionFixture(
   await page.addInitScript((theme) => {
     localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
   }, theme);
+  if (scenario === "reload") {
+    await page.route(`**${opinionPath}`, async (route) => {
+      if (requests.length > 0) return route.continue();
+      await route.fetch();
+      await route.abort();
+    });
+  }
   await pausedClock(page, new Date(created_at));
-  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${scenario === "fork" ? fork.id : id}`);
   return {
     page,
     requests,
     first,
+    revised,
     ready: () => {
       alternativeReady = true;
     },
     finish: () => {
-      outcome = fails ? "failed" : "answered";
+      outcome = fails || scenario === "reload" ? "failed" : "answered";
     },
   };
 }
+
+async function chooseSecondOpinion(action: Locator) {
+  await action.click();
+  const picker = action.page().getByRole("dialog", { name: "Get a second opinion" });
+  await picker.getByLabel("Provider", { exact: true }).selectOption(secondModel.provider);
+  await picker.getByLabel("Model", { exact: true }).selectOption(secondModel.model);
+  await picker.getByLabel("Effort", { exact: true }).selectOption(secondModel.effort);
+  await picker.getByRole("button", { name: "Ask for a second opinion" }).click();
+  return picker;
+}
+
+test("Doc second opinion stays within the active fork", async (t) => {
+  const { page, first, revised, requests } = await secondOpinionFixture(t, { scenario: "fork" });
+  const turn = (question: string) => page.locator(".doc-chat__turns > li").filter({ hasText: question });
+  const action = { name: "Get a second opinion", exact: true };
+  await expect(turn(revised.question).getByRole("button", action)).toBeEnabled();
+  await expect(turn(first.question)).toBeVisible();
+  await expect(turn(first.question).getByRole("button", action)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Open previous version" })).toHaveAttribute("href", /chat=.*0001$/);
+  assert.deepEqual(requests, []);
+});
+
+test("Doc second opinion reuses the exact key after a lost response and reload", async (t) => {
+  const { page, requests, finish } = await secondOpinionFixture(t, { scenario: "reload" });
+  const action = page.getByRole("button", { name: "Get a second opinion", exact: true });
+  const picker = await chooseSecondOpinion(action);
+  await expect(picker.getByRole("alert")).toContainText("Try again");
+  assert.equal(requests.length, 1);
+
+  await page.reload();
+  await chooseSecondOpinion(action);
+  await expect(picker).toHaveCount(0);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], requests[0]);
+
+  finish();
+  await page.reload();
+  await expect(page.getByText("The second model could not finish.")).toBeVisible();
+  await chooseSecondOpinion(action);
+  await expect(picker).toHaveCount(0);
+  assert.equal(requests.length, 3);
+  assert.notEqual(requests[2]?.idempotency_key, requests[0]?.idempotency_key);
+});
+
+test("Doc second opinion explains disabled choices and distinguishes 422 refusals", async (t) => {
+  const { page, ready } = await secondOpinionFixture(t, { scenario: "refusal" });
+  const action = page.getByRole("button", { name: "Get a second opinion", exact: true });
+  await expect(action).toBeDisabled();
+  await expect(page.getByText("No other model is ready for a second opinion.", { exact: true })).toBeVisible();
+  await expect(action).toHaveAccessibleDescription(/No other model is ready for a second opinion\./);
+
+  ready();
+  await page.reload();
+  const picker = await chooseSecondOpinion(action);
+  await expect(picker.getByRole("alert")).toHaveText("Second opinions can’t propose changes or take actions.");
+  await picker.getByRole("button", { name: "Ask for a second opinion" }).click();
+  await expect(picker.getByRole("alert")).toHaveText(
+    "That model is no longer available for a second opinion. Choose another model.",
+  );
+});
 
 for (const [width, height] of [
   [1440, 900],

@@ -274,6 +274,7 @@ const conversationList = z.object({ conversations: z.array(conversation), next_b
 const forkOrigin = z.object({ conversation_id: z.guid(), turn_id: z.guid(), revised_turn_id: z.guid() });
 const conversationDetail = z.object({ conversation, turns: z.array(chatTurn), forked_from: forkOrigin.nullish() });
 const savedModelChoice = z.object({ choice: docChoices });
+const pendingOpinion = z.object({ choice: docChoices.shape.first, key: z.guid() });
 const turnResponse = z.object({ turn: chatTurn });
 const sendResponse = turnResponse.extend({ conversation_id: z.guid() });
 const editReview = z.object({
@@ -296,7 +297,7 @@ type Turn = z.infer<typeof chatTurn>;
 type Proposal = z.infer<typeof proposal>;
 type Confirmation = z.infer<typeof confirmation>;
 type ProposalDraft = z.infer<typeof proposalDraft>;
-type DraftField = "doc-question" | "doc-proposal";
+type DraftField = "doc-question" | "doc-proposal" | "doc-second-opinion";
 type Ask = Pick<Turn, "question" | "idempotency_key"> & {
   conversation_id?: string;
   context?: z.infer<typeof recordContext> | z.infer<typeof draftRequest> | z.infer<typeof skillContext>;
@@ -307,6 +308,16 @@ type Session = {
 };
 
 type TextDraft = { read(): string; write(text: string): void };
+
+function readPendingOpinion(storage: TextDraft | undefined) {
+  const text = storage?.read();
+  if (!text) return;
+  try {
+    return pendingOpinion.safeParse(JSON.parse(text)).data;
+  } catch {
+    return undefined;
+  }
+}
 
 function sessionModule(): Promise<{
   privateSession(): Session | null;
@@ -1213,6 +1224,7 @@ function readProposalDraft(storage: TextDraft, suggestion: Proposal): ProposalDr
 
 const saveResponse = z.object({ result: confirmation });
 const docRefusal = z.object({ error: z.string() });
+const secondOpinionRefusal = docRefusal.extend({ fields: z.array(z.string()).optional(), hint: z.string().optional() });
 const saveRefusal = docRefusal.extend({
   href: z.string().optional(),
   fields: z.array(z.string()).optional(),
@@ -1967,7 +1979,7 @@ function DocChat() {
   const [forkedFrom, setForkedFrom] = useState<z.infer<typeof forkOrigin> | null>(null);
   const [edit, setEdit] = useState<Turn | null>(null);
   const [opinionSource, setOpinionSource] = useState<Turn | null>(null);
-  const opinionRequests = useRef(new Map<string, string>());
+  const opinionRequests = useRef(new Map<string, z.infer<typeof pendingOpinion>>());
   const [question, setQuestion] = useState("");
   const [documents, setDocuments] = useState<FiledDocument[]>([]);
   const [filing, setFiling] = useState<FilingState>({ kind: "idle" });
@@ -2028,6 +2040,8 @@ function DocChat() {
   const stopTurn = question === "" ? activeTurn : undefined;
   const now = useNow(!!activeTurn && !activeTurn.waiting_reason && !activeTurn.progress?.text);
   const revised = latest && forkedFrom?.revised_turn_id === latest.id ? forkedFrom : null;
+  // The fork's revised turn is its first owned turn. Earlier positions come from ancestor chats.
+  const firstOwnPosition = forkedFrom ? turns.find((turn) => turn.id === forkedFrom.revised_turn_id)?.position : 1;
   const getWaitingReason = useEffectEvent(() => activeTurn?.waiting_reason);
   const [macStatus, setMacStatus] = useState<DocLink | null>();
   const modelPicker = macStatus?.picker;
@@ -2190,6 +2204,16 @@ function DocChat() {
   }, [clearFiledDocuments, load]);
 
   useEffect(() => {
+    for (const turn of turns) {
+      const sourceId = turn.second_opinion_of;
+      if (!sourceId || isPendingTurn(turn)) continue;
+      if (opinionRequests.current.get(sourceId)?.key === turn.idempotency_key) opinionRequests.current.delete(sourceId);
+      const storage = privateDraft.current?.("doc-second-opinion", sourceId);
+      if (readPendingOpinion(storage)?.key === turn.idempotency_key) storage?.write("");
+    }
+  }, [turns]);
+
+  useEffect(() => {
     if (!id || !pendingTurnId || busy || retired.current) return;
     let waitingReason = getWaitingReason();
     const stop = refreshWhileVisible(
@@ -2345,9 +2369,17 @@ function DocChat() {
   async function requestOpinion(sourceId: string, choice: DocChoice) {
     try {
       await run(null, async () => {
-        const payload = JSON.stringify([sourceId, choice]);
-        const key = opinionRequests.current.get(payload) ?? crypto.randomUUID();
-        opinionRequests.current.set(payload, key);
+        const storage = privateDraft.current?.("doc-second-opinion", sourceId);
+        const previous = opinionRequests.current.get(sourceId) ?? readPendingOpinion(storage);
+        const key =
+          previous?.choice.provider === choice.provider &&
+          previous.choice.model === choice.model &&
+          previous.choice.effort === choice.effort
+            ? previous.key
+            : crypto.randomUUID();
+        const pending = { choice, key };
+        opinionRequests.current.set(sourceId, pending);
+        storage?.write(JSON.stringify(pending));
         const { conversation_id, turn } = await docFetch(
           `/turns/${encodeURIComponent(sourceId)}/second-opinion`,
           sendResponse,
@@ -2355,7 +2387,6 @@ function DocChat() {
         );
         if (retired.current) return;
         if (conversation_id !== id || turn.second_opinion_of !== sourceId) throw Error("Invalid second opinion");
-        opinionRequests.current.delete(payload);
         if (!latest || turn.position > latest.position) noteRecentTurn(conversation_id, title, turn);
         setTurns((rows) =>
           rows.some((row) => row.id === turn.id)
@@ -2366,7 +2397,14 @@ function DocChat() {
       });
     } catch (error) {
       if (error instanceof DocRequestFailed && error.status === 422) {
-        return "That model is no longer available for a second opinion. Choose another model.";
+        const refusal = secondOpinionRefusal.safeParse(error.payload).data;
+        if (refusal?.error === "invalid_field_value") {
+          if (refusal.fields?.some((field) => field === "proposal" || field === "action" || field === "actions"))
+            return "Second opinions can’t propose changes or take actions.";
+          if (refusal.fields?.includes("model"))
+            return "That model is no longer available for a second opinion. Choose another model.";
+        }
+        return refusal?.hint || "Doc couldn’t accept this second opinion request.";
       }
       if (conflictCode(error) === "turn_in_progress")
         return "Wait for Doc to finish before asking for a second opinion.";
@@ -2674,10 +2712,15 @@ function DocChat() {
                 const storage = suggestion && ready && privateDraft.current?.("doc-proposal", turn.id);
                 const credited = creditedModel(turn, !!opinionOf || comparedTurns.has(turn.id));
                 const offersOpinion =
-                  id &&
+                  !!id &&
+                  firstOwnPosition !== undefined &&
+                  turn.position >= firstOwnPosition &&
                   !opinionOf &&
                   turn.state === "answered" &&
                   (turn.answered_by === "backup" || docProvider.safeParse(turn.answered_by).success);
+                const noAlternative = offersOpinion && !opinionModels(turn).providers.length;
+                const opinionReason = macStatus !== undefined && noAlternative ? `doc-opinion-reason-${turn.id}` : null;
+                const questionId = `doc-question-${turn.id}`;
                 return (
                   <li key={turn.id}>
                     {opinionOf ? (
@@ -2687,7 +2730,7 @@ function DocChat() {
                         </a>
                       </div>
                     ) : (
-                      <p className="doc-chat__question" id={`doc-question-${turn.id}`}>
+                      <p className="doc-chat__question" id={questionId}>
                         {turn.question}
                       </p>
                     )}
@@ -2696,7 +2739,7 @@ function DocChat() {
                         type="button"
                         className="btn doc-chat__edit-turn"
                         aria-haspopup="dialog"
-                        aria-describedby={`doc-question-${turn.id}`}
+                        aria-describedby={questionId}
                         disabled={!ready || busy || !!pendingAsk}
                         onClick={() => setEdit(turn)}
                       >
@@ -2731,19 +2774,17 @@ function DocChat() {
                           type="button"
                           className="btn"
                           aria-haspopup="dialog"
-                          aria-describedby={`doc-question-${turn.id}`}
-                          disabled={
-                            !ready ||
-                            busy ||
-                            uploading ||
-                            !!pendingAsk ||
-                            !!pendingTurnId ||
-                            !opinionModels(turn).providers.length
-                          }
+                          aria-describedby={opinionReason ? `${questionId} ${opinionReason}` : questionId}
+                          disabled={!ready || busy || uploading || !!pendingAsk || !!pendingTurnId || noAlternative}
                           onClick={() => setOpinionSource(turn)}
                         >
                           Get a second opinion
                         </button>
+                        {opinionReason && (
+                          <p className="doc-chat__note" id={opinionReason}>
+                            No other model is ready for a second opinion.
+                          </p>
+                        )}
                       </div>
                     )}
                     {!opinionOf && turn.state === "working" && turn.approval && (
