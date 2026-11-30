@@ -317,6 +317,37 @@ for (const width of [390, 1440]) {
   });
 
   for (const historyMode of ["entry keys", "legacy history"]) {
+    test(`${width}px restores the expanded deal on Back after discarding a dirty Forward (${historyMode})`, async (t) => {
+      const page = await open(t, width);
+      if (historyMode === "legacy history") {
+        await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
+        await page.reload();
+      }
+      await click(page, "deal");
+      await page.getByRole("button", { name: "Open as page" }).click();
+      const expanded = `${origin}/deals?deal=deal-one`;
+      await expect(page).toHaveURL(expanded);
+      await fixture(page, "leaveForBoard");
+      await expect(page).toHaveURL(origin + board);
+      await fixture(page, "unmanageHost");
+      await page.goBack();
+      await expect(page).toHaveURL(expanded);
+      await expect(title(page)).toHaveText("Example deal");
+
+      const recordDraft = page.getByRole("textbox", { name: "Record draft" });
+      await recordDraft.fill("Discard this edit");
+      await fixture(page, "discard");
+      await page.goForward();
+      await expect(page).toHaveURL(origin + board);
+      await expect(title(page)).toBeHidden();
+      const hostState: unknown = await page.evaluate(() => history.state);
+      await page.goBack();
+      await expect(page).toHaveURL(expanded);
+      await expect(title(page)).toHaveText("Example deal");
+      await expect(recordDraft).toHaveValue("");
+      assert.deepEqual(hostState, { host: true });
+    });
+
     test(`${width}px keeps editing after Forward to an unmanaged entry with the original Board URL (${historyMode})`, async (t) => {
       const page = await open(t, width);
       if (historyMode === "legacy history") {
@@ -355,6 +386,13 @@ for (const width of [390, 1440]) {
       await expect(page).toHaveURL(origin + board);
       await expect(page.locator("#deal")).toBeFocused();
       assert.equal(await page.evaluate(() => history.state?.host), true);
+      if (historyMode === "legacy history") {
+        await page.goBack();
+        await expect(page).toHaveURL(origin + board);
+        await page.goBack();
+        await expect(page).toHaveURL(expanded);
+        await expect(title(page)).toHaveText("Example deal");
+      }
     });
   }
 
@@ -437,5 +475,43 @@ for (const width of [390, 1440]) {
     await fixture(page, "partner", null);
     await expect(title(page)).toBeHidden();
     await expect(reopen(page)).toBeHidden();
+  });
+
+  test(`${width}px isolates record history across partner changes and sign-in`, async (t) => {
+    const page = await open(t, width);
+    await click(page, "deal");
+    await page.getByRole("button", { name: "Open as page" }).click();
+    await fixture(page, "leaveForBoard");
+    await expect(page).toHaveURL(origin + board);
+
+    await fixture(page, "partner", "dell");
+    await page.goBack();
+    await expect(page).toHaveURL(`${origin}/deals`);
+    await expect(title(page)).toBeHidden();
+
+    await fixture(page, "partner", null);
+    await fixture(page, "partner", "joe");
+    await page.goBack();
+    await expect(page).toHaveURL(origin + board);
+    await expect(title(page)).toBeHidden();
+  });
+
+  test(`${width}px keeps shared panel styles separate from directory sheets`, async (t) => {
+    const page = await open(t, width);
+    await page.addStyleTag({ path: "css/workspace-business.css" });
+    await page.evaluate(() => {
+      const sheet = document.createElement("section");
+      sheet.className = "record-panel";
+      sheet.hidden = true;
+      const body = document.createElement("div");
+      body.className = "record-panel-body";
+      sheet.append(body);
+      document.body.append(sheet);
+    });
+    await click(page, "deal");
+    await expect(page.locator("#record")).toHaveCSS("position", width === 390 ? "fixed" : "relative");
+    await expect(page.getByRole("textbox", { name: "Record draft" }).locator("..")).toHaveCSS("display", "block");
+    await expect(page.locator("section.record-panel")).toHaveCSS("position", "fixed");
+    await expect(page.locator("section .record-panel-body")).toHaveCSS("display", "grid");
   });
 }

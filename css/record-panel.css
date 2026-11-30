@@ -1,4 +1,4 @@
-.record-panel {
+.shared-record-panel {
   box-sizing: border-box;
   position: relative;
   inset: auto;
@@ -9,12 +9,12 @@
   color: inherit;
 }
 
-.record-panel[open] {
+.shared-record-panel[open] {
   display: flex;
   flex-direction: column;
 }
 
-.record-panel > header {
+.shared-record-panel > header {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -22,17 +22,17 @@
   padding: 1rem;
 }
 
-.record-panel-body {
+.shared-record-panel-body {
   overflow: auto;
   padding: 1rem;
 }
 
-.record-panel[data-mode="page"] {
+.shared-record-panel[data-mode="page"] {
   inline-size: 100%;
   max-inline-size: none;
 }
 
-.record-panel:modal {
+.shared-record-panel:modal {
   position: fixed;
   inset: 0;
   inline-size: 100dvw;

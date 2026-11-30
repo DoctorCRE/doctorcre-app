@@ -168,23 +168,24 @@ export function mountRecordPanel(options: Options) {
   const url = (path: string) => new URL(path, location.origin);
   const route = (path: string) => routeOf(url(path), options.hostFor(url(path)));
   const fallback = (path: string) => hostUrl(url(path), options.hostFor(url(path)));
-  const fresh = (partner: string | null, path: string): Entry => ({
-    partner,
-    path,
-    index: 0,
-    scope: win.crypto.randomUUID(),
-    previous: null,
-    origin: null,
-    beside: null,
-  });
-
   let partner = options.partner;
   const restored = panelState(history.state);
   const initialPath = pathOf(new URL(location.href));
   const allowedPath =
     partner && (!restored || restored.partner === partner) ? initialPath : pathOf(fallback(initialPath));
-  let entry =
-    restored && restored.partner === partner && restored.path === allowedPath ? restored : fresh(partner, allowedPath);
+  const initialEntry = restored?.partner === partner && restored.path === allowedPath ? restored : null;
+  let sessionScope = initialEntry?.scope ?? win.crypto.randomUUID();
+  let latestIndex = initialEntry?.index ?? -1;
+  const newEntry = (path: string): Entry => ({
+    partner,
+    path,
+    index: ++latestIndex,
+    scope: sessionScope,
+    previous: null,
+    origin: null,
+    beside: null,
+  });
+  let entry = initialEntry ?? newEntry(allowedPath);
   let selection = route(entry.path);
   let read: AbortController | null = null;
   let leaving = false;
@@ -212,8 +213,8 @@ export function mountRecordPanel(options: Options) {
   title.tabIndex = -1;
   title.id = `${panel.id || "record-panel"}-title`;
   panel.setAttribute("aria-labelledby", title.id);
-  panel.classList.add("record-panel");
-  body.className = "record-panel-body";
+  panel.classList.add("shared-record-panel");
+  body.className = "shared-record-panel-body";
   header.append(title, expand, returnButton, close);
   panel.replaceChildren(header, body);
 
@@ -302,6 +303,7 @@ export function mountRecordPanel(options: Options) {
 
   function show(next: Entry, restore: Origin | null = null) {
     entry = next;
+    latestIndex = Math.max(latestIndex, next.index);
     entryKey = navigation?.currentEntry?.key;
     selection = partner ? route(entry.path) : { mode: "host" };
     const besideOrigin = selection.mode === "beside" ? currentOrigin() : null;
@@ -370,7 +372,7 @@ export function mountRecordPanel(options: Options) {
       path,
       ...(method === "pushState" && {
         previous: { index: entry.index, path: entry.path },
-        index: entry.index + 1,
+        index: ++latestIndex,
       }),
     };
     if (method === "pushState" && !panelState(history.state) && pathOf(new URL(location.href)) === entry.path) {
@@ -380,10 +382,8 @@ export function mountRecordPanel(options: Options) {
     show(next, restore);
   }
 
-  function wasPrevious(point: Point) {
-    return (
-      entry.previous?.path === point.path && entry.previous.index === point.index && point.index === entry.index - 1
-    );
+  function immediatelyPrecedes(point: Point, next: Entry) {
+    return next.previous?.path === point.path && next.previous.index === point.index;
   }
 
   function currentOrigin() {
@@ -411,7 +411,7 @@ export function mountRecordPanel(options: Options) {
   function restoreEditorAsNewEntry() {
     const { origin, beside } = entry;
     // A new entry can still show the same record, but its old neighbors are unrelated.
-    entry = { ...fresh(partner, entry.path), origin: origin && { ...origin, index: undefined }, beside };
+    entry = { ...newEntry(entry.path), origin: origin && { ...origin, index: undefined }, beside };
     store(entry, "pushState");
     entryKey = navigation?.currentEntry?.key;
   }
@@ -431,9 +431,16 @@ export function mountRecordPanel(options: Options) {
         });
         return;
       }
-    } else if (target && target.index !== entry.index) {
-      go(entry, "restore", entry.index - target.index);
-      return;
+    } else if (target) {
+      // Entry IDs can skip over unmanaged history, so only a recorded neighbor gives an offset.
+      if (immediatelyPrecedes(target, entry)) {
+        go(entry, "restore", 1);
+        return;
+      }
+      if (immediatelyPrecedes(entry, target)) {
+        go(entry, "restore", -1);
+        return;
+      }
     }
     restoreEditorAsNewEntry();
   }
@@ -442,7 +449,7 @@ export function mountRecordPanel(options: Options) {
     const revision = ++popVersion;
     const path = pathOf(new URL(location.href));
     const incoming = panelState(event.state);
-    const matching = incoming?.path === path && incoming.partner === partner && incoming.scope === entry.scope;
+    const matching = incoming?.path === path && incoming.partner === partner && incoming.scope === sessionScope;
     const target = matching ? incoming : null;
     const approved =
       traversal &&
@@ -468,8 +475,8 @@ export function mountRecordPanel(options: Options) {
       show(target, restore);
       return;
     }
-    const next = fresh(partner, incoming ? pathOf(fallback(path)) : path);
-    store(next, "replaceState");
+    const next = newEntry(incoming ? pathOf(fallback(path)) : path);
+    if (incoming) store(next, "replaceState");
     show(next);
   }
 
@@ -517,7 +524,7 @@ export function mountRecordPanel(options: Options) {
     return move(() => {
       const point = returnPoint();
       if (!point) return;
-      if (wasPrevious(point)) go(point, "approved", -1);
+      if (immediatelyPrecedes(point, entry)) go(point, "approved", -1);
       else write(point.path, "replaceState", { origin: entry.origin, beside: null });
     });
   }
@@ -527,7 +534,7 @@ export function mountRecordPanel(options: Options) {
       if (selection.mode === "host") return;
       const origin = currentOrigin();
       const path = origin?.path ?? pathOf(fallback(entry.path));
-      if (origin && entry.previous?.path === path && wasPrevious(entry.previous)) {
+      if (origin && entry.previous?.path === path) {
         go(entry.previous, "approved", -1);
       } else {
         rememberClose(path);
@@ -631,10 +638,11 @@ export function mountRecordPanel(options: Options) {
     setPartner(next: string | null) {
       if (next === partner) return;
       partner = next;
+      sessionScope = win.crypto.randomUUID();
       confirmation = null;
       lastClosed = null;
       traversal = null;
-      const clean = fresh(partner, pathOf(fallback(entry.path)));
+      const clean = newEntry(pathOf(fallback(entry.path)));
       store(clean, "replaceState");
       show(clean);
       refreshEditor();
