@@ -675,3 +675,24 @@ body.has-app-layout:has(> .app-walkthrough[data-position=bottom]) { padding-bott
   padding: var(--space-2);
 }
 .quick-add button[hidden] { display: none; }
+
+@media (min-width: 761px) {
+  .app-shell-controls { gap: var(--space-2) !important; }
+  .app-shell-controls .quick-add-trigger, .app-shell-controls .app-shell-avatar {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-2);
+    background: transparent;
+    color: var(--fg);
+  }
+  .app-shell-controls .quick-add-trigger { font: var(--font-weight-regular) 24px/1 var(--font-text); }
+  .app-shell-controls .app-shell-avatar { font: var(--font-weight-strong) var(--font-size-2)/1 var(--font-text); }
+  @media (hover: hover) {
+    .app-shell-controls :is(.quick-add-trigger, .app-shell-avatar):hover { background: var(--surface-2); }
+  }
+}

@@ -589,3 +589,24 @@ test('session revocation during the lazy walkthrough load does not expose or rem
   await page.getByRole('dialog', { name: 'How DoctorCRE works', exact: true }).waitFor();
   assert.deepEqual(errors, []);
 });
+
+test('rail footer controls stay separated and usable in both themes', async t => {
+  const { page } = await open(t, { live: true });
+  const plus = page.getByRole('button', { name: 'Quick add', exact: true });
+  const avatar = page.locator('#selfAvatar');
+  for (const theme of ['dark', 'light']) {
+    assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
+    const a = await plus.boundingBox(), b = await avatar.boundingBox();
+    assert.ok(a && b);
+    assert.ok(a.width >= 44 && a.height >= 44 && b.width >= 44 && b.height >= 44);
+    assert.ok(b.y - (a.y + a.height) >= 8, 'footer controls have breathing room');
+    assert.ok(Math.abs(a.x + a.width / 2 - b.x - b.width / 2) < 1, 'footer controls align');
+    await plus.click();
+    assert.equal(await page.locator('dialog.quick-add').isVisible(), true);
+    await page.keyboard.press('Escape');
+    await avatar.click();
+    assert.equal(await page.locator('#accountMenu').isVisible(), true);
+    await page.keyboard.press('Escape');
+    if (theme === 'dark') await page.getByLabel('Dark mode', { exact: true }).click();
+  }
+});
