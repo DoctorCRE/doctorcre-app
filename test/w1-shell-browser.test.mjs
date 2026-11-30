@@ -590,15 +590,15 @@ test('session revocation during the lazy walkthrough load does not expose or rem
   assert.deepEqual(errors, []);
 });
 
-test('rail footer controls stay separated and usable in both themes', async t => {
-  const { page } = await open(t, { live: true });
+for (const hasTouch of [false, true]) test(`rail footer controls stay separated and usable in both themes with ${hasTouch ? 'touch' : 'a mouse'}`, async t => {
+  const { page } = await open(t, { width: 1280, hasTouch, live: true });
   const plus = page.getByRole('button', { name: 'Quick add', exact: true });
   const avatar = page.locator('#selfAvatar');
   for (const theme of ['dark', 'light']) {
     assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
     const a = await plus.boundingBox(), b = await avatar.boundingBox();
     assert.ok(a && b);
-    assert.ok(a.width >= 44 && a.height >= 44 && b.width >= 44 && b.height >= 44);
+    assert.deepEqual([a.width, a.height, b.width, b.height], Array(4).fill(hasTouch ? 44 : 32));
     assert.ok(b.y - (a.y + a.height) >= 8, 'footer controls have breathing room');
     assert.ok(Math.abs(a.x + a.width / 2 - b.x - b.width / 2) < 1, 'footer controls align');
     await plus.click();
