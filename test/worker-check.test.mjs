@@ -444,3 +444,67 @@ test("engine signed-in device calls preserve the request and return API response
     }
   }
 });
+
+test("directory selection follows the existing save gates and preserves the exact signed-in intent", async () => {
+  const lead = 'leads-from-engine';
+  const save = 'deals-saves-from-engine';
+  const vendors = 'clients-vendors-from-engine';
+  const id = '00000000-0000-4000-8000-000000000091';
+  const key = '00000000-0000-4000-8000-000000000092';
+  const proof = 'synthetic-write-proof';
+  const cookie = '__Host-doctorcre_session=demo-session';
+  const origin = `https://${HOST}`;
+  for (const [directory, switches, action] of [
+    ['leads', [lead, save], { kind: 'claim' }],
+    ['vendors', [vendors], { kind: 'set-relationship', relationship: 'parked', reason: 'Example reason' }],
+  ]) {
+    const path = `/api/engine/${directory}/selection`;
+    const body = JSON.stringify({ kind: 'save', id, revision: '91', key, action });
+    const receipt = { status: 'saved', id, revision: '93', undoable: true, replayed: true };
+    const headers = { 'content-type': 'application/json', 'x-carr-csrf': proof, 'sec-fetch-site': 'same-origin', cookie, origin };
+    for (const enabled of [switches, ...switches.map(missing => switches.filter(name => name !== missing))]) {
+      const open = enabled.length === switches.length;
+      const env = {
+        ...environment({
+          carr: { fetch: async () => new Response('synthetic gate') },
+          assets: { fetch: async () => new Response('<html><body>Directory</body></html>') },
+        }),
+        ENGINE_ROUTING: { get: async name => enabled.includes(name) ? 'on' : null },
+        ENGINE: { fetch: async () => Response.json(receipt) },
+      };
+      const document = await handleDoctorcreRequest(request(`/${directory}`), env);
+      assert.equal((await document.text()).includes('data-directory-selection'), open);
+      const response = await handleDoctorcreRequest(request(path, { method: 'POST', headers, body }), env);
+      assert.equal(response.status, open ? 200 : 404, `${directory} needs ${switches.join(' and ')}`);
+    }
+
+    for (const signIn of ['carr', 'engine']) {
+      const forwarded = [];
+      const binding = { fetch: async req => {
+        forwarded.push(req);
+        return Response.json(receipt);
+      } };
+      const env = {
+        ...environment(),
+        PARTNER_SIGN_IN: signIn,
+        PARTNER_APP: binding,
+        ENGINE: binding,
+        ENGINE_ROUTING: { get: async name => signIn === 'carr' && switches.includes(name) ? 'on' : null },
+      };
+      const response = await handleDoctorcreRequest(request(path, { method: 'POST', headers, body }), env);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), receipt);
+      assert.equal(forwarded.length, 1);
+      const [sent] = forwarded;
+      assert.equal(new URL(sent.url).pathname, path);
+      assert.equal(sent.method, 'POST');
+      for (const [name, value] of Object.entries(headers)) assert.equal(sent.headers.get(name), value);
+      assert.equal(await sent.text(), body);
+
+      const read = await handleDoctorcreRequest(request(path), env);
+      assert.equal(read.status, 405);
+      assert.equal(read.headers.get('allow'), 'POST');
+      assert.equal(forwarded.length, 1);
+    }
+  }
+});
