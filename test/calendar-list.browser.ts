@@ -420,6 +420,55 @@ test("Calendar List and move Undo", async (t) => {
     await expectFilteredList("Sat, Oct 24, 2026");
   });
 
+  await t.test("remembers the List owner restored by browser history", async (t) => {
+    const { page } = await newPage(t);
+    const month = page.getByRole("button", { name: "Month", exact: true });
+    const dell = page.getByRole("button", { name: "Dell", exact: true });
+    const joe = page.getByRole("button", { name: "Joe", exact: true });
+
+    await list(page);
+    await dell.click();
+    await expect(dell).toHaveAttribute("aria-pressed", "true");
+    await month.click();
+    await list(page);
+    await joe.click();
+    await expect(joe).toHaveAttribute("aria-pressed", "true");
+    await month.click();
+
+    for (let step = 0; step < 4; step++) await page.goBack();
+    await expect(dell).toHaveAttribute("aria-pressed", "true");
+    await page.goForward();
+    await expect(month).toHaveAttribute("aria-pressed", "true");
+    await list(page);
+    assert.equal(new URL(page.url()).searchParams.get("owner"), "dell");
+    await expect(dell).toHaveAttribute("aria-pressed", "true");
+  });
+
+  await t.test("keeps cleared List filters after jumping back to Month", async (t) => {
+    const { page } = await newPage(t);
+    const month = page.getByRole("button", { name: "Month", exact: true });
+    const both = page.getByRole("button", { name: "Both", exact: true });
+    const byTime = page.getByRole("button", { name: "By time" });
+
+    await list(page);
+    await page.getByRole("button", { name: "Dell", exact: true }).click();
+    await page.getByRole("button", { name: "By deal" }).click();
+    await month.click();
+    await list(page);
+    await both.click();
+    await byTime.click();
+    await expect(both).toHaveAttribute("aria-pressed", "true");
+    await expect(byTime).toHaveAttribute("aria-pressed", "true");
+
+    await page.evaluate(() => history.go(-3));
+    await expect(month).toHaveAttribute("aria-pressed", "true");
+    await list(page);
+    const restored = new URL(page.url()).searchParams;
+    assert.deepEqual([restored.get("owner"), restored.get("group")], ["both", "time"]);
+    await expect(both).toHaveAttribute("aria-pressed", "true");
+    await expect(byTime).toHaveAttribute("aria-pressed", "true");
+  });
+
   await t.test("only Undo sends the flag with the version returned by the move", async (t) => {
     const { page, writes } = await newPage(t);
     await page.getByRole("button", { name: /Move the example step/ }).click();

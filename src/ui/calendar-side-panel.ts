@@ -45,6 +45,7 @@ type Options = {
   partner: string;
   request(path: string, init: RequestInit): Promise<Response>;
   updated(asOf: string): void;
+  onHistoryWrite(): void;
   formatDay(day: string | null): string | null;
 };
 
@@ -83,7 +84,7 @@ function calendarElement(id: string) {
   return node;
 }
 
-export function mountCalendarList({ partner, request, updated, formatDay }: Options) {
+export function mountCalendarList({ partner, request, updated, formatDay, onHistoryWrite }: Options) {
   const host = calendarElement("calListPane");
   const panel = calendarElement("calListRecord");
   const reopenButton = calendarElement("calReopenRecord");
@@ -200,6 +201,7 @@ export function mountCalendarList({ partner, request, updated, formatDay }: Opti
     reopenButton,
     partner,
     phone: matchMedia(TOUCH_LAYOUT),
+    onHistoryWrite,
     hostFor(url) {
       return { key: url.pathname + url.search, besideKinds: recordKinds.options };
     },

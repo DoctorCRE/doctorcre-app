@@ -68,6 +68,7 @@ type Options = {
   partner: string | null;
   hostFor(url: URL): Host;
   renderHost(url: URL): void;
+  onHistoryWrite?(): void;
   capturePosition(): Position;
   restorePosition(position: Position): void;
   focusTargets(returnKey: string | null): {
@@ -245,6 +246,7 @@ export function mountRecordPanel(options: Options) {
     if (keepPanelState) Object.assign(state, { recordPanel: next });
     else Reflect.deleteProperty(state, "recordPanel");
     history[method](state, "", next.path);
+    options.onHistoryWrite?.();
   }
 
   const hostKey = (path: string) => options.hostFor(url(path)).key;

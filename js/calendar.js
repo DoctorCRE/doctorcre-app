@@ -382,6 +382,7 @@ function showList() {
       partner: identity.actor.slug,
       formatDay: formatCalendarDate,
       request: fetchRead,
+      onHistoryWrite: rememberListSearch,
       updated: asOf => {
         view.today = asOf;
         $("calAsOf").textContent = updatedLabel(new Date().toISOString());
@@ -715,15 +716,20 @@ function wireStepActions(sheet) {
 
 /* -------------------------------------------------------------- navigation */
 
+function rememberListSearch() {
+  if (view.state?.view === "list") view.listSearch = location.search;
+}
+
 function go(target, { push = true } = {}) {
   const before = view.state;
   const next = settleOpenDay(target);
-  if (before?.view === "list") view.listSearch = location.search;
+  rememberListSearch();
   view.state = next;
   const href = calendarHref(next, view.listSearch);
   if (`${location.pathname}${location.search}` !== href) {
     if (push) history.pushState({ calendar: true }, "", href);
     else history.replaceState({ calendar: true }, "", href);
+    rememberListSearch();
   }
   const moved = !before || before.view !== next.view || before.anchor !== next.anchor;
   if (moved) {
@@ -874,6 +880,7 @@ function wire() {
 
   window.addEventListener("popstate", () => {
     view.state = parseCalendarState(location.search, view.today);
+    rememberListSearch();
     view.opener = null;
     showView();
   });
@@ -946,6 +953,7 @@ async function boot() {
   mountPrefs();
 
   view.state = parseCalendarState(location.search, view.today);
+  rememberListSearch();
   if (view.state.view !== "list") history.replaceState({ calendar: true }, "", calendarHref(view.state));
   wire();
   render();
