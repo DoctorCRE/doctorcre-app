@@ -1,0 +1,90 @@
+/* Standalone OAuth consent handoff: one centered card on the token palette. */
+
+.consent-shell {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: var(--space-5) var(--space-4);
+}
+
+.consent-card {
+  display: grid;
+  gap: var(--space-4);
+  width: min(520px, 100%);
+  padding: var(--space-6);
+}
+
+.consent-card h1 {
+  font-size: var(--font-size-4);
+}
+
+.consent-card h2 {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+  font-weight: var(--font-weight-strong);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.consent-partner {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--font-size-2);
+}
+
+.consent-partner strong {
+  color: var(--fg);
+  font-weight: var(--font-weight-strong);
+}
+
+.consent-permissions {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.consent-permissions ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.consent-permissions li {
+  padding: var(--space-3);
+  border: var(--hairline-width) solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: var(--font-size-2);
+  line-height: var(--line-height-body);
+}
+
+.consent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+}
+
+.consent-status {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+  line-height: var(--line-height-body);
+}
+
+.consent-status:empty {
+  display: none;
+}
+
+@media (max-width: 559px) {
+  .consent-card {
+    padding: var(--space-5) var(--space-4);
+  }
+
+  .consent-actions .btn {
+    flex: 1 1 120px;
+  }
+}

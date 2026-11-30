@@ -3,6 +3,7 @@ import carrVersion from "../contracts/carr-interface.v1/version.json" with { typ
 import { routeContract, routeKey, actionLinkRoute, isRetiredPage } from "../js/routes.js";
 import { appShellMarkup, navigationItems } from '../js/navigation.js';
 import { isEngineDealDetail } from '../js/local-deals-model.js';
+import { claudeCookieHeader, claudeRoute, isConsentPage, isSameOriginRedirect } from './own-claude.ts';
 
 const APP_ROUTES = new Map(Object.entries(routeContract.routes));
 const REDIRECTS = new Map(Object.entries(routeContract.redirects || {}));
@@ -155,6 +156,56 @@ function signInPage(request, status = 503) {
     action: '<p>Try again in a moment.</p>',
     style: 'shell-offline',
   });
+}
+
+function claudeRestartPage(request, status) {
+  return shellMessage(request, status, {
+    title: 'Connect Claude',
+    heading: status === 401 ? 'Sign in to connect Claude' : 'Couldn’t connect Claude',
+    action: '<p>Start again from Claude to connect DoctorCRE.</p>',
+    style: 'shell-refusal',
+  });
+}
+
+async function claudeFetch(request, env, route) {
+  const headers = new Headers();
+  for (const key of [...PARTNER_HEADERS, ...route.headers]) {
+    const value = request.headers.get(key);
+    if (value !== null) headers.set(key, value);
+  }
+  const cookie = claudeCookieHeader(request.headers.get('cookie'), route.cookies);
+  if (cookie) headers.set('cookie', cookie);
+  return noStore(await env.PARTNER_APP.fetch(new Request(request, { headers, redirect: 'manual' })));
+}
+
+async function claudeResponse(request, env, route) {
+  if (!engineSignIn(env)) return json({ error: 'not_found' }, 404);
+  if (isConsentPage(route, request)) return noStore(await assetResponse(request, env, '/claude-consent.html'));
+  try {
+    const response = await claudeFetch(request, env, route);
+    if (route.browser) {
+      if (response.status === 400 || response.status === 401) {
+        void response.body?.cancel().catch(() => {});
+        return copySessionCookies(response, claudeRestartPage(request, response.status));
+      }
+      if (response.status >= 300 && response.status < 400 && !isSameOriginRedirect(response, new URL(request.url))) {
+        void response.body?.cancel().catch(() => {});
+        return copySessionCookies(response, claudeRestartPage(request, 400));
+      }
+      if (response.status >= 500) {
+        void response.body?.cancel().catch(() => {});
+        return copySessionCookies(response, signInPage(request));
+      }
+      return response;
+    }
+    if (response.status >= 500) {
+      void response.body?.cancel().catch(() => {});
+      return copySessionCookies(response, json({ error: 'temporarily_unavailable' }, 503));
+    }
+    return response;
+  } catch {
+    return route.browser ? signInPage(request) : json({ error: 'temporarily_unavailable' }, 503);
+  }
 }
 
 function partnerLoginRedirect(url) {
@@ -1187,6 +1238,9 @@ async function handleRequest(request, env) {
     if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method_not_allowed" }, 405);
     return assetResponse(request, env, `/${APP_ROUTES.get(pathname)}`);
   }
+
+  const claude = claudeRoute(pathname);
+  if (claude) return claudeResponse(request, env, claude);
 
   if (engineSignIn(env)) {
     if (oldToursPage(pathname)) return moveOldTours(request, env, url);

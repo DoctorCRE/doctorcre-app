@@ -22,6 +22,8 @@ export const UI_ENTRIES = {
   'ui-phone-call-recovery': 'phone-call-recovery',
   'ui-doc-link-settings': 'doc-link-settings',
   'ui-sign-ins': 'sign-ins',
+  'ui-own-claude': 'own-claude',
+  'ui-own-claude-consent': 'own-claude-consent',
   'ui-updates-side-panel': 'updates-side-panel',
   'ui-calendar-side-panel': 'calendar-side-panel',
   'ui-action-session-return': 'action-session-return',
