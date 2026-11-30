@@ -8,6 +8,7 @@ import {
   type DealTimeline,
   dateAfter,
   dayText,
+  forecastGapNotice,
   PHASES,
   type Plan,
   partner,
@@ -781,12 +782,15 @@ function PlanScreen(props: Inputs) {
       )}
     </>
   );
+  const notice = props.mode === "plan" ? forecastGapNotice(props.plan) : "";
+  const gap = notice && <p className="deal-plan-gap">{notice}</p>;
   if (list)
     return (
       <div className="deal-plan-mobile">
         {planStatus}
         {controls}
         {auxiliary}
+        {gap}
         <PlanDateList groups={groups} today={today} opened={selected?.id} open={openItem} detail={detail} />
       </div>
     );
@@ -860,6 +864,7 @@ function PlanScreen(props: Inputs) {
               : undefined
           }
         />
+        {gap}
         <footer className="deal-plan-footer">
           {board && status ? (
             feedback
