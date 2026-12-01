@@ -1,5 +1,10 @@
-/* Contract-date warning settings: token-only styles for light and dark themes
- * at phone (390px) and desktop (1440px) widths. */
+/* Contract-date warning and morning phone summary settings: token-only styles
+ * for light and dark themes at phone (390px) and desktop (1440px) widths. */
+
+#dateReminderSettings:not(:empty) {
+  display: grid;
+  gap: var(--space-6);
+}
 
 .date-reminder-settings {
   display: grid;
@@ -31,6 +36,10 @@
 
 .date-reminder-settings__row {
   min-width: 0;
+}
+
+label.date-reminder-settings__row {
+  min-height: var(--touch);
 }
 
 .date-reminder-settings__input,
