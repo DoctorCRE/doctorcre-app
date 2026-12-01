@@ -2,12 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
 import type {
+  formatClock12Hour as FormatClock12HourType,
   formatOffsetInput as FormatOffsetInputType,
+  formatQuietHoursWindow as FormatQuietHoursWindowType,
   isValidDeliveryTime as IsValidDeliveryTimeType,
+  isValidMorningDeliveryTime as IsValidMorningDeliveryTimeType,
+  MORNING_SUMMARY_PREFERENCES_PATH as MorningPathType,
   nextIdempotencyKey as NextIdempotencyKeyType,
+  parseMorningSummaryPreferences as ParseMorningSummaryPreferencesType,
   parseOffsetInput as ParseOffsetInputType,
   parseWarningPreferences as ParseWarningPreferencesType,
   Q23_FUTURE_ONLY_NOTICE as Q23NoticeType,
+  validateMorningDeliveryTime as ValidateMorningDeliveryTimeType,
   WARNING_GROUPS as WarningGroupsType,
   WARNING_PREFERENCES_PATH as WarningPathType,
 } from "../src/ui/date-reminder-settings.tsx";
@@ -33,26 +39,38 @@ new Function("require", "module", "exports", required(result.outputFiles[0]).tex
   mod.exports,
 );
 type ReminderModule = {
+  MORNING_SUMMARY_PREFERENCES_PATH: typeof MorningPathType;
   Q23_FUTURE_ONLY_NOTICE: typeof Q23NoticeType;
   WARNING_GROUPS: typeof WarningGroupsType;
   WARNING_PREFERENCES_PATH: typeof WarningPathType;
+  formatClock12Hour: typeof FormatClock12HourType;
   formatOffsetInput: typeof FormatOffsetInputType;
+  formatQuietHoursWindow: typeof FormatQuietHoursWindowType;
   isValidDeliveryTime: typeof IsValidDeliveryTimeType;
+  isValidMorningDeliveryTime: typeof IsValidMorningDeliveryTimeType;
   nextIdempotencyKey: typeof NextIdempotencyKeyType;
+  parseMorningSummaryPreferences: typeof ParseMorningSummaryPreferencesType;
   parseOffsetInput: typeof ParseOffsetInputType;
   parseWarningPreferences: typeof ParseWarningPreferencesType;
+  validateMorningDeliveryTime: typeof ValidateMorningDeliveryTimeType;
 };
 // The compiled module comes directly from src/ui/date-reminder-settings.tsx in this checkout.
 const reminderModule = mod.exports as ReminderModule;
 const {
+  MORNING_SUMMARY_PREFERENCES_PATH,
   Q23_FUTURE_ONLY_NOTICE,
   WARNING_GROUPS,
   WARNING_PREFERENCES_PATH,
+  formatClock12Hour,
   formatOffsetInput,
+  formatQuietHoursWindow,
   isValidDeliveryTime,
+  isValidMorningDeliveryTime,
   nextIdempotencyKey,
+  parseMorningSummaryPreferences,
   parseOffsetInput,
   parseWarningPreferences,
+  validateMorningDeliveryTime,
 } = reminderModule;
 
 test("contract constants match Engine #1815 preferences route and plain-English group labels", () => {
@@ -176,4 +194,101 @@ test("nextIdempotencyKey reuses the key for identical retries and rotates on any
   const changed = nextIdempotencyKey(first, '{"a":2}', () => "22222222-2222-4222-8222-222222222222");
   assert.equal(same.key, "11111111-1111-4111-8111-111111111111");
   assert.equal(changed.key, "22222222-2222-4222-8222-222222222222");
+});
+
+test("morning summary contract path and strict before-noon delivery time validation", () => {
+  assert.equal(MORNING_SUMMARY_PREFERENCES_PATH, "/api/engine/preferences/morning-summary");
+  for (const good of ["00:00", "06:15", "07:30", "11:59"]) {
+    assert.equal(isValidMorningDeliveryTime(good), true, `expected valid morning clock: ${good}`);
+    assert.deepEqual(validateMorningDeliveryTime(good), { ok: true, delivery_time: good });
+  }
+  for (const afternoon of ["12:00", "12:01", "13:15", "23:59"]) {
+    assert.equal(isValidMorningDeliveryTime(afternoon), false, `expected rejected afternoon clock: ${afternoon}`);
+    const checked = validateMorningDeliveryTime(afternoon);
+    assert.equal(checked.ok, false);
+    if (!checked.ok) {
+      assert.match(checked.error, /12:00 PM|noon/i);
+      assert.match(checked.error, /afternoon/i);
+    }
+  }
+  for (const malformed of ["", "7:30", "24:00", "07:60", "7am", "07:30:00"]) {
+    assert.equal(isValidMorningDeliveryTime(malformed), false, `expected rejected malformed clock: ${malformed}`);
+    const checked = validateMorningDeliveryTime(malformed);
+    assert.equal(checked.ok, false);
+    if (!checked.ok) assert.ok(checked.error.length > 0);
+  }
+});
+
+test("parseMorningSummaryPreferences validates exact Engine response shape", () => {
+  const valid = parseMorningSummaryPreferences({
+    enabled: false,
+    delivery_time: "07:30",
+    cutoff_time: "12:00",
+    effective_from: "2026-12-01T13:30:00.000Z",
+    revision: 3,
+    push_to_device: true,
+    quiet_from: "22:00",
+    quiet_until: "07:00",
+    time_zone: "America/Chicago",
+  });
+  assert.equal(valid.enabled, false);
+  assert.equal(valid.delivery_time, "07:30");
+  assert.equal(valid.cutoff_time, "12:00");
+  assert.equal(valid.effective_from, "2026-12-01T13:30:00.000Z");
+  assert.equal(valid.revision, 3);
+  assert.equal(valid.push_to_device, true);
+  assert.equal(valid.quiet_from, "22:00");
+  assert.equal(valid.quiet_until, "07:00");
+  assert.equal(valid.time_zone, "America/Chicago");
+
+  assert.throws(() =>
+    parseMorningSummaryPreferences({
+      enabled: true,
+      delivery_time: "12:00",
+      cutoff_time: "12:00",
+      effective_from: null,
+      revision: 0,
+      push_to_device: false,
+      quiet_from: null,
+      quiet_until: null,
+      time_zone: "America/Chicago",
+    }),
+  );
+  assert.throws(() =>
+    parseMorningSummaryPreferences({
+      enabled: false,
+      delivery_time: "07:30",
+      cutoff_time: "12:00",
+      effective_from: null,
+      revision: -1,
+      push_to_device: false,
+      quiet_from: null,
+      quiet_until: null,
+      time_zone: "America/Chicago",
+    }),
+  );
+  assert.throws(() =>
+    parseMorningSummaryPreferences({
+      enabled: false,
+      delivery_time: "07:30",
+      cutoff_time: "12:00",
+      effective_from: null,
+      revision: 0,
+      push_to_device: false,
+      quiet_from: "25:00",
+      quiet_until: "07:00",
+      time_zone: "America/Chicago",
+    }),
+  );
+});
+
+test("formatClock12Hour and formatQuietHoursWindow render plain 12-hour labels", () => {
+  assert.equal(formatClock12Hour("00:00"), "12:00 AM");
+  assert.equal(formatClock12Hour("07:30"), "7:30 AM");
+  assert.equal(formatClock12Hour("11:59"), "11:59 AM");
+  assert.equal(formatClock12Hour("12:00"), "12:00 PM");
+  assert.equal(formatClock12Hour("22:00"), "10:00 PM");
+  assert.equal(formatQuietHoursWindow("22:00", "07:00"), "10:00 PM to 7:00 AM");
+  assert.equal(formatQuietHoursWindow(null, "07:00"), null);
+  assert.equal(formatQuietHoursWindow("22:00", null), null);
 });
