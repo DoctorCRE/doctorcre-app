@@ -486,6 +486,15 @@ async function openBentoHome(t: TestContext, options: OpenOptions): Promise<Page
           },
         ],
       };
+    } else if (name === "read-engine-home-proposal") {
+      payload = {
+        proposal_id: args.id ?? id(635),
+        kind: "next_step",
+        evidence: "Landlord asked for revised counter by Friday.",
+        target_name: "Example Dental",
+        what: "Send revised counter terms",
+        due_on: "2026-12-04",
+      };
     } else if (name === "end-engine-home-step") {
       const actionId = args.action_id;
       remindersState = remindersState.filter((entry) => entry.action_id !== actionId);
@@ -1071,4 +1080,138 @@ test("Schedule Focus Modal retains answered ended meetings after Outlook drops t
   await dialog.waitFor();
   await dialog.getByRole("button", { name: /Answered Morning Sync/ }).waitFor();
   await dialog.getByRole("button", { name: /Afternoon Site Walk/ }).waitFor();
+});
+
+test("Focus Modal traps Tab cleanly on read-only waiting cards with fieldset disabled controls", async (t) => {
+  const snoozedSuggestion = {
+    ...docSuggestionCard(35, "Send revised counter terms for Example Dental"),
+    section: "snoozed",
+    disposition: "snoozed",
+    snoozed_until: "2026-12-02T14:00:00Z",
+    returns_at: "2026-12-02T14:00:00Z",
+    waiting_reason: "Snoozed",
+    primary_action: null,
+    tile: "waiting",
+  };
+  const page = await openBentoHome(t, { width: 1440, height: 900, waiting: [snoozedSuggestion] });
+
+  const waiting = page.getByRole("region", { name: "In motion and waiting", exact: true });
+  await waiting.getByRole("button", { name: "Open all ↗", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "In motion and waiting" });
+  await dialog.waitFor();
+
+  const detail = dialog.locator(".home-focus-detail");
+  await detail.locator("fieldset:disabled textarea").first().waitFor();
+  await detail.locator("fieldset:disabled input").first().waitFor();
+  const wakeButton = detail.getByRole("button", { name: "Wake", exact: true });
+  await wakeButton.waitFor();
+
+  const closeButton = dialog.getByRole("button", { name: "Close focus window", exact: true });
+  await closeButton.focus();
+  await page.keyboard.press("Shift+Tab");
+  const afterShiftTab = await page.evaluate(() => {
+    const active = document.activeElement;
+    const modal = document.querySelector(".home-focus-modal");
+    return {
+      insideModal: Boolean(active && modal?.contains(active)),
+      ariaLabel: active?.getAttribute("aria-label"),
+      text: active?.textContent?.trim(),
+      disabled: active instanceof HTMLElement ? active.matches(":disabled") : false,
+    };
+  });
+  assert.equal(afterShiftTab.insideModal, true);
+  assert.equal(afterShiftTab.disabled, false);
+  assert.notEqual(
+    afterShiftTab.ariaLabel,
+    "Close focus window",
+    "Shift+Tab from Close must land on the last enabled control rather than stalling on fieldset-disabled fields",
+  );
+  assert.equal(afterShiftTab.text, "Wake");
+
+  await wakeButton.focus();
+  await page.keyboard.press("Tab");
+  const afterTab = await page.evaluate(() => {
+    const active = document.activeElement;
+    const modal = document.querySelector(".home-focus-modal");
+    return {
+      insideModal: Boolean(active && modal?.contains(active)),
+      ariaLabel: active?.getAttribute("aria-label"),
+      tag: active?.tagName,
+    };
+  });
+  assert.equal(afterTab.insideModal, true, `Tab from Wake escaped modal to ${JSON.stringify(afterTab)}`);
+  assert.equal(afterTab.ariaLabel, "Close focus window");
+});
+
+test("Focus Modal yields Tab to a nested modal dialog even when non-modal #homeDealRecord is open", async (t) => {
+  const page = await openBentoHome(t, { width: 1440, height: 900 });
+
+  const queueTile = page.getByRole("region", { name: "Action Queue", exact: true });
+  await queueTile.getByRole("button", { name: /Review all 6/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Action Queue" });
+  await dialog.waitFor();
+
+  const detail = dialog.locator(".home-focus-detail");
+  await detail.getByRole("button", { name: "Open item", exact: true }).click();
+  await page.locator("dialog#homeDealRecord[open]").waitFor();
+
+  await detail.getByRole("button", { name: "Snooze", exact: true }).click();
+  const snoozeDialog = page.getByRole("dialog", { name: "Snooze cards" });
+  await snoozeDialog.waitFor();
+
+  const dialogs = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("dialog[open]")).map((el) => ({
+      id: el.id,
+      modal: el.matches(":modal"),
+    })),
+  );
+  assert.equal(dialogs.length, 2);
+  assert.deepEqual(dialogs[0], { id: "homeDealRecord", modal: false });
+  assert.equal(dialogs[1]?.modal, true);
+
+  const beforeTab = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
+  assert.match(beforeTab, /^Tomorrow/);
+  await page.keyboard.press("Tab");
+  const afterTab = await page.evaluate(() => {
+    const active = document.activeElement;
+    const snooze = document.querySelector("dialog.inbox-snooze[open]");
+    return {
+      insideSnooze: Boolean(active && snooze?.contains(active)),
+      text: active?.textContent?.trim() ?? "",
+    };
+  });
+  assert.equal(afterTab.insideSnooze, true, "Tab must stay inside the nested Snooze modal dialog");
+  assert.notEqual(afterTab.text, beforeTab, "Tab must advance inside Snooze instead of freezing on the first button");
+});
+
+test("Your Moves Focus Modal closes the open detail pane when filtering or folding hides it", async (t) => {
+  const page = await openBentoHome(t, { width: 1440, height: 900 });
+
+  const movesTile = page.getByRole("region", { name: "Your Moves", exact: true });
+  await movesTile.getByRole("button", { name: /View all 7/ }).click();
+  const movesDialog = page.getByRole("dialog", { name: "Your Moves" });
+  await movesDialog.waitFor();
+
+  await movesDialog.getByRole("link", { name: "Review architect test-fit for Suite 300" }).click();
+  const overdueDetail = movesDialog.getByRole("region", {
+    name: "Details for Review architect test-fit for Suite 300",
+  });
+  await overdueDetail.waitFor();
+
+  await movesDialog.getByRole("button", { name: "Late", exact: true }).click();
+  await overdueDetail.waitFor();
+
+  await movesDialog.getByRole("button", { name: "Today", exact: true }).click();
+  assert.equal(await overdueDetail.count(), 0, "Switching MovesFilters must close a hidden open detail pane");
+
+  await movesDialog.getByRole("button", { name: "All", exact: true }).click();
+  await movesDialog.getByRole("button", { name: /1 more than two weeks late/ }).click();
+  await movesDialog.getByRole("link", { name: "Follow up on older signage question" }).click();
+  const foldedDetail = movesDialog.getByRole("region", {
+    name: "Details for Follow up on older signage question",
+  });
+  await foldedDetail.waitFor();
+
+  await movesDialog.getByRole("button", { name: "Hide >2w late", exact: true }).click();
+  assert.equal(await foldedDetail.count(), 0, "Clicking Hide >2w late must close a hidden folded detail pane");
 });

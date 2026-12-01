@@ -2005,6 +2005,20 @@ function Inbox({
       const countLabel = movesStats.late
         ? `${tiles.reminders.length} · ${movesStats.late} late`
         : `${tiles.reminders.length}`;
+      const updateMovesView = (nextFilter: MovesFilter, nextUnfolded: boolean) => {
+        if (openingLocked) return;
+        if (
+          selectedItem &&
+          !filterMoves(drawn.reminders, nextFilter, nextUnfolded).some(
+            (item) => cardKey(item) === cardKey(selectedItem),
+          )
+        ) {
+          reviewFocus.current = null;
+          setReviewing(null);
+        }
+        setMovesFilter(nextFilter);
+        setMovesUnfolded(nextUnfolded);
+      };
       return (
         <FocusModal
           title="Your Moves"
@@ -2018,8 +2032,7 @@ function Inbox({
               <MovesFilters
                 active={movesFilter}
                 select={(next) => {
-                  if (openingLocked || next === movesFilter) return;
-                  setMovesFilter(next);
+                  if (next !== movesFilter) updateMovesView(next, movesUnfolded);
                 }}
               />
               {movesStats.folded > 0 && (movesFilter === "all" || movesFilter === "late") && (
@@ -2027,7 +2040,7 @@ function Inbox({
                   type="button"
                   className="home-fold-toggle"
                   aria-pressed={movesUnfolded}
-                  onClick={() => setMovesUnfolded((open) => !open)}
+                  onClick={() => updateMovesView(movesFilter, !movesUnfolded)}
                 >
                   {movesUnfolded ? "Hide >2w late" : `${movesStats.folded} more than two weeks late`}
                 </button>

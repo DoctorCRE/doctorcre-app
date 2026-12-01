@@ -3,12 +3,12 @@ import { type ReactNode, useEffect, useId, useRef } from "react";
 const TABBABLE_SELECTOR = [
   "a[href]",
   "area[href]",
-  "button:not([disabled])",
-  "input:not([disabled]):not([type='hidden'])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
+  "button:not(:disabled)",
+  "input:not(:disabled):not([type='hidden'])",
+  "select:not(:disabled)",
+  "textarea:not(:disabled)",
   "summary",
-  "[tabindex]:not([tabindex='-1'])",
+  "[tabindex]:not([tabindex='-1']):not(:disabled)",
   "[contenteditable='true']",
 ].join(", ");
 
@@ -82,8 +82,12 @@ export function FocusModal({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Tab") {
         // Yield to a native modal dialog or an active side-panel dialog stacked above the Focus Modal.
-        const openDialog = document.querySelector("dialog[open]");
-        if (openDialog && (openDialog.matches(":modal") || openDialog.contains(document.activeElement))) return;
+        const openDialogs = Array.from(document.querySelectorAll("dialog[open]"));
+        if (
+          openDialogs.some((openDialog) => openDialog.matches(":modal") || openDialog.contains(document.activeElement))
+        ) {
+          return;
+        }
         const dialog = dialogRef.current;
         if (!dialog) return;
         const tabbable = tabbableElements(dialog);
