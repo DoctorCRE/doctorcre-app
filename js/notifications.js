@@ -178,9 +178,8 @@ function cardHtml(card) {
     .join("")}</ul>` : "";
   const unread = card.reading?.kind === "unread";
   const routed = card.link.path && card.link.href;
-  const beside = scopedUpdates && (card.kind !== "home_update" || (routed && recordPanel?.canOpen(card.kind, card.id, routed)))
-    ? card.kind : null;
-  const linkTarget = beside === "home_update" ? 'data-open-beside aria-haspopup="dialog"' : 'target="_blank" rel="noopener"';
+  const beside = scopedUpdates && routed && recordPanel?.canOpen(card.kind, card.id, routed) ? card.kind : null;
+  const linkTarget = beside ? 'data-open-beside aria-haspopup="dialog"' : 'target="_blank" rel="noopener"';
   const link = routed
     ? `<span class="note-link" data-link="routed"><a href="${escapeHtml(card.link.href)}" ${linkTarget}${unread && card.kind !== "partner_ask" ? ` data-open-unread="${escapeHtml(card.id)}"` : ""}>${escapeHtml(card.link.label)}</a></span>`
     : "";
@@ -198,7 +197,7 @@ function cardHtml(card) {
   return rowHtml({
     key: card.id,
     source: beside,
-    attrs: `${card.reading ? "" : `data-priority="${card.severity === "failure" ? "overdue" : "deadline"}" `}data-notification="${escapeHtml(card.id)}"${unreadRow ? " data-unread" : ""}`,
+    attrs: `${card.reading ? "" : `data-priority="${card.severity === "failure" ? "overdue" : "deadline"}" `}data-notification="${escapeHtml(card.id)}"${card.kind === "partner_ask" ? ' data-update-kind="partner_ask"' : ""}${unreadRow ? " data-unread" : ""}`,
     chip: card.severityLabel ? `<span class="severity-chip" data-severity="${escapeHtml(card.severity || "")}">${escapeHtml(card.severityLabel)}</span>` : "",
     title: card.reason,
     detail: card.subject,
@@ -280,7 +279,7 @@ function currentFeedState() {
 function filingHtml(row) {
   return rowHtml({
     key: row.change_id,
-    source: row.open_url ? "filing" : null,
+    source: row.open_url && recordPanel?.canOpen("filing", row.change_id, row.open_url) ? "filing" : null,
     title: row.subject || "Email filing",
     detail: [row.deal_name, row.sender_name].filter(Boolean).join(" · "),
     meta: `<span class="row-clock">${escapeHtml(meetingTime(row.filed_at, savedZone()))}</span>`,
@@ -1011,7 +1010,7 @@ async function boot() {
     if (!target) return;
     const read = target.dataset.openUnread ?? target.dataset.markRead;
     const operationKey = acknowledgeOperationKey(read);
-    if (read && target.closest("[data-source-kind='partner_ask']")) {
+    if (read && target.closest("[data-update-kind='partner_ask']")) {
       if (commandState[operationKey]) return;
       dock.record(operationKey, { summary: "Mark ask as read", status: "sending", undo: false });
       sendRead(operationKey, { id: read }, "Mark ask as read", "ask");
@@ -1070,6 +1069,7 @@ async function boot() {
     ? createLiveClient()
     : await (await import("./fixture-client.js")).createFixtureClient({ ...boot_.options, ...(outage ? { outage } : {}) });
   scopedUpdates = updatesPage && source === sources.engine && boot_.mode === "live";
+  let restoredFeed = null;
   if (scopedUpdates) {
     syncScope(new URL(location.href));
     try {
@@ -1080,7 +1080,11 @@ async function boot() {
           partner: identity.actor.slug,
           request: engineRequest,
           renderHost: syncScope,
-          restoreExtent: extent => takeFeed({ restoreExtent: extent }),
+          restoreExtent: extent => {
+            const task = takeFeed({ restoreExtent: extent });
+            restoredFeed = task;
+            return task;
+          },
           onSessionEnd: callback => window.addEventListener("doctorcre-session-invalidated", callback, { once: true }),
           refresh: () => takeFeed({ keepExtent: true }),
         });
@@ -1091,7 +1095,10 @@ async function boot() {
   if (!updatesPage) mountNotificationBadge(client);
   else if (view.tab !== "all") void refreshGlobalBadge();
   mountAutoRefresh({ document, window: globalThis.window, refresh: load });
-  await load();
+  if (restoredFeed) {
+    ++view.sequence;
+    await Promise.all([restoredFeed, takeActivity(), takePreference()]);
+  } else await load();
 }
 
 boot();

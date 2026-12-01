@@ -489,4 +489,97 @@ test("Calendar List and move Undo", async (t) => {
       },
     ]);
   });
+
+  await t.test(
+    "SP-V9: two steps and a critical date on one deal keep distinct URLs, handle access loss, and keep unsupported parents native",
+    async (t) => {
+      const { page } = await newPage(t);
+      let denySource: string | null = null;
+      await page.route(`${app}${listPath}**`, async (route) => {
+        const source = new URL(route.request().url()).searchParams.get("source");
+        if (denySource && source === denySource) {
+          return route.fulfill({ status: 404, json: { error: "not_found" } });
+        }
+        await route.fallback();
+      });
+
+      await list(page);
+      await page.getByRole("button", { name: "By deal" }).click();
+      await page.getByRole("button", { name: "Joe", exact: true }).click();
+      await expect(page.locator("#calList li")).toHaveCount(50);
+
+      const step1 = page.getByRole("button", { name: /^Example step 1\b/ });
+      const step2 = page.getByRole("button", { name: /^Example step 2\b/ });
+      const panel = page.getByRole("dialog", { name: "Example renewal" });
+
+      await step1.click();
+      await expect(panel.getByText("Example step 1", { exact: true })).toBeVisible();
+      const step1Url = new URL(page.url());
+      assert.equal(step1Url.searchParams.get("beside"), `deal:${deal}`);
+      assert.equal(step1Url.searchParams.get("beside-source"), `next_step:${id(1)}`);
+      await panel.getByRole("button", { name: "Close record" }).click();
+      await expect(step1).toBeFocused();
+
+      await step2.click();
+      await expect(panel.getByText("Example step 2", { exact: true })).toBeVisible();
+      const step2Url = new URL(page.url());
+      assert.equal(step2Url.searchParams.get("beside"), `deal:${deal}`);
+      assert.equal(step2Url.searchParams.get("beside-source"), `next_step:${id(2)}`);
+      assert.notEqual(step2Url.href, step1Url.href);
+
+      await page.reload();
+      await expect(panel.getByText("Example step 2", { exact: true })).toBeVisible();
+      await page.goBack();
+      await expect(panel).toBeHidden();
+      await expect(step2).toBeFocused();
+      await page.goForward();
+      await expect(panel.getByText("Example step 2", { exact: true })).toBeVisible();
+      await panel.getByRole("button", { name: "Close record" }).click();
+      await expect(step2).toBeFocused();
+
+      await more(page, 100);
+      await more(page, 107);
+      const critical = page.getByRole("button", { name: /^Confirmed option deadline/ });
+      await critical.scrollIntoViewIfNeeded();
+      await critical.click();
+      await expect(panel.getByText("Confirmed option deadline", { exact: true })).toBeVisible();
+      const criticalUrl = new URL(page.url());
+      assert.equal(criticalUrl.searchParams.get("beside"), `deal:${deal}`);
+      assert.equal(criticalUrl.searchParams.get("beside-source"), `critical_date:${id(1)}`);
+      assert.notEqual(criticalUrl.href, step1Url.href);
+      assert.notEqual(criticalUrl.href, step2Url.href);
+
+      await page.reload();
+      await expect(panel.getByText("Confirmed option deadline", { exact: true })).toBeVisible();
+      await page.goBack();
+      await expect(critical).toBeFocused();
+      await page.goForward();
+      await expect(panel.getByText("Confirmed option deadline", { exact: true })).toBeVisible();
+
+      denySource = `critical_date:${id(1)}`;
+      await page.reload();
+      const unavailablePanel = page.getByRole("dialog", { name: "Record unavailable" });
+      await expect(unavailablePanel).toBeVisible();
+      assert.equal(await unavailablePanel.getByText("Confirmed option deadline").count(), 0);
+      assert.equal(await unavailablePanel.getByRole("button", { name: "Retry" }).count(), 0);
+      await unavailablePanel.getByRole("button", { name: "Close record" }).click();
+      await expect(unavailablePanel).toBeHidden();
+      assert.equal(new URL(page.url()).searchParams.has("beside"), false);
+      assert.equal(new URL(page.url()).searchParams.has("beside-source"), false);
+      await expect(critical).toBeFocused();
+      denySource = null;
+
+      await page.getByRole("button", { name: "Dell", exact: true }).click();
+      const contactLink = page.getByRole("link", { name: /Call the example contact/ });
+      await expect(contactLink).toHaveAttribute("href", `/relationships?node=party:${party}&step=${id(110)}`);
+      const crafted = new URL(page.url());
+      crafted.searchParams.set("beside", `deal:${deal}`);
+      crafted.searchParams.set("beside-source", `next_step:${id(110)}`);
+      await page.goto(crafted.href);
+      await expect(unavailablePanel).toBeVisible();
+      await unavailablePanel.getByRole("button", { name: "Close record" }).click();
+      await expect(unavailablePanel).toBeHidden();
+      assert.equal(new URL(page.url()).searchParams.has("beside"), false);
+    },
+  );
 });
