@@ -1884,7 +1884,7 @@ async function copyRequirementDraft() {
     form.elements.message.focus(); form.elements.message.select();
   }
 }
-let workspaceTab = 'overview', pendingWorkspaceTab = null;
+let workspaceTab = 'overview', pendingWorkspaceTab = null, pendingActivityFocus = false;
 let boardScroll = 0;
 let timelineType = '';
 let activityFilter = 'all';
@@ -3352,6 +3352,11 @@ function paintPanel(detail) {
     dispose() { documentsDisposed = true; documentsMounted?.dispose(); offerRoundsMounted?.dispose(); },
   };
   selectWorkspaceTab(pendingWorkspaceTab ?? workspaceTab);
+  // Focus the deep-linked activity pane on first paint so a racing board refresh cannot delay it.
+  if (pendingActivityFocus) {
+    pendingActivityFocus = false;
+    if (activityOpen) $('activityPaneTitle')?.focus();
+  }
   mountPanelActivityAttribution();
   void mountPanelEmailFollowups(detail.deal.id);
 }
@@ -3411,13 +3416,13 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   $('workspaceTabs').innerHTML = dealTabsHtml(linkedTab);
   workspaceTab = $('workspaceTabs').querySelector('[aria-selected="true"]').dataset.workspaceTab;
   pendingWorkspaceTab = linkedTab;
+  pendingActivityFocus = Boolean(activityOpen);
   dealPlan?.dispose(); dealPlan = null;
   $('main').hidden = true; panel.hidden = false;
   document.body.classList.add('workspace-open');
   pageScroller().scrollTo({ top: 0, behavior: 'instant' });
   $('panelTitle').focus({preventScroll:true});
   await refreshPanel();
-  if (linkedNote && activityOpen && state.panelDeal === dealId) $('activityPaneTitle')?.focus();
   if (state.panelDeal === dealId && history.state?.doctorcreDocumentText) {
     openFiledDocumentText(history.state.doctorcreDocumentText, { fromHistory: true });
   } else if (state.panelDeal === dealId && linkedDocument) {
@@ -3427,7 +3432,6 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
       initialPage: linkedPage,
     });
   }
-  if (linkedEmail && state.panelDeal === dealId) $('activityPaneTitle')?.focus();
   if (focusStep && state.panelDeal === dealId) {
     if (document.readyState !== 'complete') await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
     await document.fonts.ready;
@@ -3486,6 +3490,8 @@ async function closeWorkspace({ fromHistory = false } = {}) {
   document.title = 'Deals · DoctorCRE';
   automaticPhase.setOpenDeal(null);
   dealSharedNotes.get(state.panelDeal)?.unmount();
+  pendingWorkspaceTab = null;
+  pendingActivityFocus = false;
   state.panelDeal = null; state.panelStepId = null; state.panelDetail = null;
   pageScroller().scrollTo(0, history.state?.boardScroll ?? boardScroll);
   state.panelReturnTo = null;
