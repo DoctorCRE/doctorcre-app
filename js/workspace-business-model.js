@@ -128,7 +128,21 @@ export function parseViewState(pathname, search) {
   query.owner = ["joe", "dell"].includes(params.get("owner")) ? params.get("owner") : "all";
   query.territory = dataset === "vendors" ? (params.get("territory") || "").slice(0,80) : "";
   const record = params.get("record") ?? (dataset === "vendors" ? params.get("id") : null);
-  return { dataset, query, recordId: record && UUID.test(record) ? record.toLowerCase() : null };
+  if (record && UUID.test(record)) {
+    return {
+      dataset,
+      query,
+      recordId: record.toLowerCase(),
+      recordView: params.get("record-view") === "page" ? "page" : "native",
+    };
+  }
+  const besideRaw = params.get("beside") || "";
+  const besideKind = SOURCE_FOR[dataset];
+  const besideId = besideRaw.startsWith(`${besideKind}:`) ? besideRaw.slice(besideKind.length + 1) : null;
+  if (besideId && UUID.test(besideId)) {
+    return { dataset, query, recordId: besideId.toLowerCase(), recordView: "beside" };
+  }
+  return { dataset, query, recordId: null, recordView: null };
 }
 
 function queryPairs(query) {
@@ -147,14 +161,21 @@ function queryPairs(query) {
 }
 
 /** The address a partner keeps. Defaults are omitted so the common URL stays short. */
-export function viewHref(query, recordId = null) {
+export function viewHref(query, recordId = null, { recordView = null } = {}) {
+  if (recordId && recordView === "page") {
+    const params = new URLSearchParams({ record: recordId, "record-view": "page" });
+    return `${DATASET_ROUTE[query.dataset]}?${params.toString()}`;
+  }
   const params = new URLSearchParams(queryPairs(query));
   if (query.all) params.set("all", "true");
   if (query.accounts) params.set("accounts", "true");
   // Filtered in the browser over the whole category, so it never reaches the read.
   if (query.relationship) params.set("relationship", query.relationship);
   if (query.market) params.set("market", query.market);
-  if (recordId) params.set("record", recordId);
+  if (recordId) {
+    if (recordView === "beside") params.set("beside", `${SOURCE_FOR[query.dataset]}:${recordId}`);
+    else params.set("record", recordId);
+  }
   const search = params.toString();
   return `${DATASET_ROUTE[query.dataset]}${search ? `?${search}` : ""}`;
 }

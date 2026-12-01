@@ -186,6 +186,9 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
     return true;
   }
 
+  const rowLinkFrom = (target: EventTarget | null) =>
+    Boolean(options.rowLink && target instanceof view.Element && target.closest(options.rowLink));
+
   root.addEventListener(
     "contextmenu",
     (event) => {
@@ -194,14 +197,14 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
         return;
       }
       const card = cardFrom(event.target);
-      const rowLink = options.rowLink && event.target instanceof view.Element && event.target.closest(options.rowLink);
-      if (!card || (nativeTarget(event.target) && !(rowLink && event.button === 2)) || selectedTextIn(card)) return;
       const touch = press;
+      const pointerType = "pointerType" in event && typeof event.pointerType === "string" ? event.pointerType : null;
+      const keyboard = !touch && event.button !== 2 && (pointerType === null || pointerType === "");
+      const allowRowLink = rowLinkFrom(event.target) && (event.button === 2 || keyboard);
+      if (!card || (nativeTarget(event.target) && !allowRowLink) || selectedTextIn(card)) return;
       cancelPress();
       // A contextmenu from the context-menu key or Shift+F10 carries no pointer
       // button; it opens at the card rather than at a stale pointer position.
-      const pointerType = "pointerType" in event && typeof event.pointerType === "string" ? event.pointerType : null;
-      const keyboard = !touch && event.button !== 2 && (pointerType === null || pointerType === "");
       const at = touch ? { x: touch.x, y: touch.y } : keyboard ? null : { x: event.clientX, y: event.clientY };
       if (!openFor(card, at)) return;
       event.preventDefault();
@@ -228,7 +231,7 @@ export function bindCardQuickMenu(root: HTMLElement, options: QuickMenuOptions):
     (event) => {
       if (!(event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) return;
       const card = cardFrom(event.target);
-      if (!card || nativeTarget(event.target) || selectedTextIn(card)) return;
+      if (!card || (nativeTarget(event.target) && !rowLinkFrom(event.target)) || selectedTextIn(card)) return;
       if (openFor(card, null)) {
         event.preventDefault();
         event.stopPropagation();
