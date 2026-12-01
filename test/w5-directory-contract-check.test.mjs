@@ -295,3 +295,67 @@ test('A vendor category answers whole, in relationship order, and its relationsh
   const paged=directoryFixture('http://demo.example/api/v1/business/vendors');
   assert.equal(holdsWholeList(paged),false,'All vendors pages at 25, so it shows no counts');
 });
+
+test('National account tile counts use the grouped engine endpoint and validate every account payload', () => {
+  assert.equal(model.accountCountsUrl('all'), '/api/engine/clients/account-counts');
+  assert.equal(model.accountCountsUrl(), '/api/engine/clients/account-counts');
+  assert.equal(model.accountCountsUrl('joe'), '/api/engine/clients/account-counts?owner=joe');
+  assert.equal(model.accountCountsUrl('dell'), '/api/engine/clients/account-counts?owner=dell');
+
+  const first = '0D9E3A4C-0000-4000-8000-00000000A001';
+  const empty = '0d9e3a4c-0000-4000-8000-00000000a002';
+  const parsed = model.accountsFrom({
+    accounts: [
+      {
+        account_client_id: first,
+        account_name: 'Demo Brand A',
+        account_owner: 'joe',
+        counts: { accounts: 1, total: 6, open_deal: 1, past_client: 2, no_deal_yet: 3 },
+      },
+      {
+        account_client_id: empty,
+        account_name: 'Demo Brand B',
+        account_owner: null,
+        counts: { accounts: 0, total: 0, open_deal: 0, past_client: 0, no_deal_yet: 0 },
+      },
+    ],
+  });
+  assert.deepEqual(parsed, [
+    {
+      id: first.toLowerCase(),
+      name: 'Demo Brand A',
+      owner: 'joe',
+      counts: { accounts: 1, total: 6, open_deal: 1, past_client: 2, no_deal_yet: 3 },
+    },
+    {
+      id: empty,
+      name: 'Demo Brand B',
+      owner: null,
+      counts: { accounts: 0, total: 0, open_deal: 0, past_client: 0, no_deal_yet: 0 },
+    },
+  ]);
+  assert.deepEqual(model.accountsFrom({ accounts: [] }), []);
+
+  const validAccount = {
+    account_client_id: empty,
+    account_name: 'Demo Brand',
+    account_owner: 'dell',
+    counts: { accounts: 1, total: 2, open_deal: 1, past_client: 0, no_deal_yet: 1 },
+  };
+  for (const malformed of [
+    null,
+    [],
+    {},
+    { accounts: null },
+    { accounts: [{ account_client_id: empty, account_name: 'Demo Brand', account_owner: 'dell' }] },
+    { accounts: [{ ...validAccount, account_client_id: 'not-a-uuid' }] },
+    { accounts: [{ ...validAccount, account_name: 42 }] },
+    { accounts: [{ ...validAccount, account_owner: 42 }] },
+    { accounts: [{ ...validAccount, counts: { accounts: 1, total: 3, open_deal: 1, past_client: 0, no_deal_yet: 1 } }] },
+    { accounts: [{ ...validAccount, counts: { accounts: -1, total: 2, open_deal: 1, past_client: 0, no_deal_yet: 1 } }] },
+    { accounts: [{ ...validAccount, counts: { total: 2, open_deal: 1, past_client: 0, no_deal_yet: 1 } }] },
+    { accounts: [{ ...validAccount, counts: { accounts: 1, total: 2, open_deal: 1, past_client: 0, no_deal_yet: 1, extra: 0 } }] },
+  ]) {
+    assert.equal(model.accountsFrom(malformed), null, JSON.stringify(malformed));
+  }
+});

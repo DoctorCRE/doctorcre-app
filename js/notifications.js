@@ -743,7 +743,7 @@ const unreadUpdateIds = () => (view.feed.payload?.updates ?? [])
 const markAllOperation = tab => `updates:mark-all:${tab}`;
 
 async function refreshGlobalBadge() {
-  try { renderNotificationBadge((await client.updates()).unread_count); }
+  try { renderNotificationBadge((await client.updatesCount()).unread_count); }
   catch { /* The page's last verified badge remains visible. */ }
 }
 
@@ -1041,6 +1041,18 @@ async function boot() {
       window.addEventListener("doctorcre-session-invalidated", view.dispose, { once: true });
     }).catch(() => {
       if (!session.revoked) signIns.textContent = "Couldn't load sign-ins.";
+    });
+  }
+  const claudeConnections = $("claudeConnections");
+  if (claudeConnections && session && document.documentElement.dataset.partnerSignIn === "engine") {
+    void import("./ui-own-claude.generated.js").then(({ mountClaudeConnections }) => {
+      if (session.revoked) return;
+      const view = mountClaudeConnections(claudeConnections, {
+        request: (path, init) => session.fetch(path, init, { recheckForbidden: init?.method === "POST" }),
+      });
+      window.addEventListener("doctorcre-session-invalidated", view.dispose, { once: true });
+    }).catch(() => {
+      if (!session.revoked) claudeConnections.textContent = "Couldn't load Claude connections.";
     });
   }
   if (docLink && session) {

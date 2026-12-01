@@ -41,7 +41,7 @@ import {
   displayedFreshness, echoesQuery, emptyCopy, expireSession, filterChips, freshnessSignature, hasActiveFilters,
   isSessionExpiry, listPhase, listRequestUrl, ownerPresentation, pageSummary, panelTabTarget,
   parseViewState, partyKindText, recordRequestUrl, recordSections, recordedCode, recordedValue, refusalCopy,
-  ACCOUNTS_REQUEST_URL, CLIENT_STATUS_CHIPS, accountCountsUrl, accountsFrom, clientStatusWord, RELATIONSHIP_LEVELS, RELATIONSHIP_WORDS, clientPlace, defaultSort, placeCounts, holdsWholeList, relationshipCounts, rememberPayload, restoreSession, sameQuery, scrollIntent, searchBoxValue, showsTiles, sourceIsFresh,
+  CLIENT_STATUS_CHIPS, accountCountsUrl, accountsFrom, clientStatusWord, RELATIONSHIP_LEVELS, RELATIONSHIP_WORDS, clientPlace, defaultSort, placeCounts, holdsWholeList, relationshipCounts, rememberPayload, restoreSession, sameQuery, scrollIntent, searchBoxValue, showsTiles, sourceIsFresh,
   tilesFrom, tilesRequestUrl, validListPayload, validRecordPayload, vendorRelationship, viewHref,
 } from "./workspace-business-model.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
@@ -1173,7 +1173,7 @@ function renderTiles() {
   paintTiles(`<ul class="directory-tile-grid">${(vendors ? vendorTiles : clientTiles)(payload, base).join("")}</ul>`);
 }
 
-/** The deals board names each national account and its owner; each account's own read counts its locations. */
+/** One grouped engine read names every national account, its owner and its location counts for this owner chip. */
 async function loadAccounts() {
   const { owner } = view.query;
   const sequence = ++view.accounts.sequence;
@@ -1181,17 +1181,9 @@ async function loadAccounts() {
   Object.assign(view.accounts, { key: owner, status: view.accounts.list ? "refreshing" : "loading" });
   let list = null;
   try {
-    const read = async (url) => {
-      const response = await fetchRead(url, { headers: { accept: "application/json" }, cache: "no-store" });
-      if (!response.ok) throw new Error("Accounts unavailable");
-      return response.json();
-    };
-    const accounts = accountsFrom(await read(ACCOUNTS_REQUEST_URL));
-    if (accounts) list = await Promise.all(accounts.map(async (account) => {
-      const counts = tilesFrom("clients", await read(accountCountsUrl(owner, account.id)))?.national_accounts;
-      if (!counts) throw new Error("Account counts unavailable");
-      return { ...account, counts };
-    }));
+    const response = await fetchRead(accountCountsUrl(owner), { headers: { accept: "application/json" }, cache: "no-store" });
+    if (response.status === 401) return expireNow();
+    if (response.ok) list = accountsFrom(await response.json());
   } catch {
     list = null;
   }
@@ -1523,6 +1515,10 @@ function renderRecordPanel() {
   if (dom.panelBody) {
     // docs/screens/vendors.md orders the card: Relationships follows Conversations.
     const stepHost = dom.panelBody.querySelector("[data-party-step]");
+    // Keep a mounted note form across async panel redraws (party editor, vendor role).
+    const restoreNote = dom.panelBody.dataset.recordId === payload.record.id && vendorSharedNote?.id === payload.record.id
+      ? vendorSharedNote.preserve(dom.panelBody)
+      : null;
     const stepSlot = partySavesOn() && document.documentElement.hasAttribute("data-home-today-from-engine")
       ? '<section class="record-section" data-step-slot></section>' : "";
     dom.panelBody.innerHTML = `${stepSlot}${dataset === 'vendors' ? vendorOutreachHtml(payload.record) + vendorContactsHtml(payload.record) + conversationsHtml(payload.record) + '<section id="cardSectionSlot"></section>' + partnershipHtml(payload.record) + (partySavesOn() && sharedNotesOn() ? `<section class="record-section"><h3>Shared note</h3>${sharedNoteForm}</section>` : "") : '<section id="cardSectionSlot"></section>'}<div class="detail-columns">${sections}</div>${dataset === "clients" ? clientNote(payload.record) : ""}${referenceDetails}${activityHtml(payload.record.id)}<p class="observed">${escapeHtml(updatedLabel(payload.source?.observed_at, BUSINESS_TIME_ZONE))}</p>`;
@@ -1535,7 +1531,8 @@ function renderRecordPanel() {
       else mountPartyStep(step, payload.record.id, formatCalendarDate);
     }
     const form = dom.panelBody.querySelector("form.activity-note");
-    if (form) {
+    if (form && restoreNote) restoreNote(form);
+    else if (form) {
       form.hidden = true;
       const record = payload.record;
       void privateSession()?.verify().then(({ actor }) => {
@@ -1641,6 +1638,7 @@ function expireNow() {
   view.loadingMore = null; view.failedPage = null;
   view.loadedRows = []; view.loadedPageCount = 0;
   view.tiles = { sequence: view.tiles.sequence + 1, key: null, status: "idle", payload: null };
+  view.accounts = { sequence: view.accounts.sequence + 1, key: null, status: "idle", list: null };
   view.activity = { id: null, sequence: view.activity.sequence + 1, result: null };
   view.role = { id: null, value: null };
   Object.assign(view, expireSession(view));

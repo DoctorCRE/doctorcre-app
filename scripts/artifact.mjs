@@ -17,6 +17,14 @@ const ROOT_FILES = ["manifest.webmanifest", "contracts/client-needs.v1.json"];
 const GENERATED_PATH = "tours/day-shell.generated.js";
 const isGenerated = path => path === GENERATED_PATH || isUiAsset(path);
 const ROOT_DIRECTORIES = ["css", "data", "js", "public-shell", "tours", "portal"];
+const BUILDER_INPUTS = [
+  "scripts/artifact.mjs",
+  "scripts/ui-bundle.mjs",
+  "scripts/offline-tour-shell.mjs",
+  "scripts/carr-interface.mjs",
+  "scripts/asset-budget.ts",
+  "package-lock.json",
+];
 const CONTRACT_INPUTS = {
   carr_interface: CARR_INTERFACE,
   route_contract: "js/routes.js",
@@ -229,14 +237,71 @@ export async function verifyArtifact(archive, expectedSha256 = null) {
   return { archiveSha256, manifest, fileCount: manifest.files.length };
 }
 
+async function artifactSourcePaths(root) {
+  const [paths, sourceContracts, uiPaths] = await Promise.all([
+    inputPaths(root, []),
+    contractPaths(root),
+    walk(root, UI_SOURCE),
+  ]);
+  return {
+    paths,
+    sourceContracts,
+    sourcePaths: [...new Set([...paths, ...sourceContracts, ...uiPaths])].filter(path => !isGenerated(path)).sort(),
+  };
+}
+
+export async function artifactInputFingerprint(root) {
+  const commit = sourceCommit(root);
+  const { sourcePaths } = await artifactSourcePaths(root);
+  const allPaths = [...new Set([...sourcePaths, ...BUILDER_INPUTS])].sort();
+  const entries = await Promise.all(allPaths.map(async (path) => {
+    try {
+      return [path, await readFile(join(root, path))];
+    } catch (error) {
+      if (error?.code === "ENOENT" && BUILDER_INPUTS.includes(path)) return [path, null];
+      throw error;
+    }
+  }));
+  const hash = createHash("sha256");
+  hash.update(commit).update("\0");
+  for (const [path, bytes] of entries) {
+    if (bytes === null) continue;
+    hash.update(path).update("\0").update(String(bytes.length)).update("\0").update(bytes).update("\0");
+  }
+  return hash.digest("hex");
+}
+
+function readCommittedBlobs(root, commit, paths) {
+  const blobs = new Map();
+  if (!paths.length) return blobs;
+  for (const path of paths) {
+    if (path.includes("\n") || path.includes("\r")) throw new Error(`invalid committed path: ${path}`);
+  }
+  const input = paths.map(path => `${commit}:${path}\n`).join("");
+  const output = execFileSync("git", ["cat-file", "--batch"], { cwd: root, input, maxBuffer: 256 * 1024 * 1024 });
+  let offset = 0;
+  for (const path of paths) {
+    const newline = output.indexOf(0x0a, offset);
+    if (newline === -1) throw new Error(`artifact source input missing: ${path}`);
+    const header = output.subarray(offset, newline).toString("utf8");
+    const match = header.match(/^[0-9a-f]{40} blob (\d+)$/);
+    if (!match) throw new Error(`artifact source input mismatch: ${path}`);
+    const size = Number(match[1]);
+    const start = newline + 1;
+    const end = start + size;
+    if (end >= output.length || output[end] !== 0x0a) throw new Error(`artifact source stream truncated: ${path}`);
+    blobs.set(path, output.subarray(start, end));
+    offset = end + 1;
+  }
+  if (offset !== output.length) throw new Error("artifact source stream has trailing bytes");
+  return blobs;
+}
+
 async function verifyCommittedSource(root, archive, result = null) {
   result ||= await verifyArtifact(archive);
   const commit = sourceCommit(root);
   if (result.manifest.source_commit !== commit) throw new Error("artifact source commit mismatch");
-  const paths = await inputPaths(root, []);
-  const sourceContracts = await contractPaths(root);
-  const uiPaths = await walk(root, UI_SOURCE);
-  const sourcePaths = [...new Set([...paths, ...sourceContracts, ...uiPaths])].filter(path => !isGenerated(path)).sort();
+  const { paths, sourceContracts, sourcePaths } = await artifactSourcePaths(root);
   const committedPaths = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", commit],
     { cwd: root, encoding: "utf8" }).split("\0").filter(path => path && !isGenerated(path) && (
       ROOT_FILES.includes(path) || isContractPath(path) || path.startsWith(UI_SOURCE + "/") || ROOT_DIRECTORIES.some(directory => path.startsWith(directory + "/"))
@@ -246,15 +311,14 @@ async function verifyCommittedSource(root, archive, result = null) {
 
   // Compare the bytes themselves, not Git's working-tree status/cache. A forged
   // archive and sidecars can agree internally while disagreeing with the commit.
-  const source = new Map();
-  for (const path of sourcePaths) {
-    const committed = execFileSync("git", ["show", `${commit}:${path}`], { cwd: root, maxBuffer: 32 * 1024 * 1024 });
+  const source = readCommittedBlobs(root, commit, sourcePaths);
+  await Promise.all(sourcePaths.map(async (path) => {
+    const committed = source.get(path);
     const sourcePath = join(root, path);
     if (!(await lstat(sourcePath)).isFile() || !(await readFile(sourcePath)).equals(committed)) {
       throw new Error(`artifact source input mismatch: ${path}`);
     }
-    source.set(path, committed);
-  }
+  }));
   for (const [path, bytes] of await uiAssets(async path => source.get(path))) {
     source.set(path, bytes);
     paths.push(path);

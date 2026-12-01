@@ -239,21 +239,21 @@ export function hasActiveFilters(query) {
   return ["scope", "owner", "territory", "q", "sort", "relationship", "market", ...FILTER_KEYS[query.dataset]].some((key) => query[key] !== base[key]);
 }
 
-/** The national accounts the deals board lists, or null when the answer is not that list. */
-export function accountsFrom(board) {
-  const accounts = board?.accounts;
+/** Every national account and its location counts from the grouped engine read, or null when malformed. */
+export function accountsFrom(payload) {
+  const accounts = isRecord(payload) ? payload.accounts : null;
   const valid = Array.isArray(accounts) && accounts.every((account) => isRecord(account)
-    && UUID.test(account.account_client_id) && typeof account.account_name === "string"
-    && (account.account_owner === null || typeof account.account_owner === "string"));
-  return valid ? accounts.map(({ account_client_id, account_name, account_owner }) =>
-    ({ id: account_client_id.toLowerCase(), name: account_name, owner: account_owner })) : null;
+    && typeof account.account_client_id === "string" && UUID.test(account.account_client_id)
+    && typeof account.account_name === "string"
+    && (account.account_owner === null || typeof account.account_owner === "string")
+    && tileCounts(account.counts, ["accounts"]) && counted(account.counts.accounts));
+  return valid ? accounts.map(({ account_client_id, account_name, account_owner, counts }) =>
+    ({ id: account_client_id.toLowerCase(), name: account_name, owner: account_owner, counts })) : null;
 }
 
-export const ACCOUNTS_REQUEST_URL = "/api/engine/deals?workspace=national_account";
-
-/** One account's locations counted the way the tiles count, for this owner chip. */
-export const accountCountsUrl = (owner, id) =>
-  `${listRequestUrl({ ...defaultQuery("clients"), owner, national_account: id })}&tiles=true`;
+/** Every national account's locations counted the way the tiles count, for this owner chip. */
+export const accountCountsUrl = (owner) =>
+  `/api/engine/clients/account-counts${owner && owner !== "all" ? `?owner=${encodeURIComponent(owner)}` : ""}`;
 
 /** The one word the Clients screen uses for a client's state, the same as its tiles and chips. */
 export function clientStatusWord(status) {

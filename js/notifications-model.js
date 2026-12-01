@@ -200,6 +200,11 @@ export function updateFailure(error) {
   return { kind: "unavailable" };
 }
 
+export function parseUpdatesCount(payload) {
+  if (!isCount(payload?.unread_count)) throw new Error("Invalid update count");
+  return { unread_count: payload.unread_count };
+}
+
 function isDocUpdateLink(href, kind) {
   if (!isText(href) || !href.startsWith("/doc-chats?")) return false;
   const query = href.slice("/doc-chats?".length);

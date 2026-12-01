@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import test, { type TestContext } from "node:test";
+import test, { after, type TestContext } from "node:test";
 import type { Page } from "playwright";
 import { chromium } from "./browser-harness.mjs";
-import { ownedServer as startFixtureServer } from "./fixture-probe.ts";
+import { ownedServer } from "./fixture-probe.ts";
 import { directoryFixture } from "./fixtures/vendor-directory.synthetic.mjs";
+
+let sharedServer: ReturnType<typeof ownedServer> | undefined;
+const startFixtureServer = () => (sharedServer ??= ownedServer());
+after(() =>
+  sharedServer?.then(
+    (server) => server.stop(),
+    () => {},
+  ),
+);
 
 const shots = process.env.CLIENT_TILES_SHOTS ?? "out/test-artifacts/client-tiles";
 await mkdir(shots, { recursive: true });
@@ -40,7 +49,6 @@ async function openClients(
   tiles: (owner: string | null) => TilesAnswer | Promise<TilesAnswer> = tilesFor,
 ) {
   const server = await startFixtureServer();
-  t.after(() => server.stop());
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height } });

@@ -167,7 +167,16 @@ export function createSharedNote(target, actor, onSaved) {
       }
     });
   }
-  return { mount, unmount: () => forms.clear() };
+  function preserve(root) {
+    const form = root?.querySelector("form.activity-note[data-shared-note]");
+    if (!form || !forms.has(form)) return null;
+    const active = form.contains(form.ownerDocument.activeElement) ? form.ownerDocument.activeElement : null;
+    return (slot) => {
+      slot.replaceWith(form);
+      active?.focus({ preventScroll: true });
+    };
+  }
+  return { mount, preserve, unmount: () => forms.clear() };
 }
 
 export function mountLeadsWorkspace(doc = document, client = createLeadBoardClient(), { mapFactory = mountTerritoryMap } = {}) {

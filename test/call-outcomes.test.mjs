@@ -1,11 +1,15 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile } from 'node:fs/promises';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { JSDOM } from 'jsdom';
 import { componentDocument, chromium, settles } from './browser-harness.mjs';
-import { ownedFixtureServer as fixtureServer } from './fixture-probe.ts';
+import { ownedFixtureServer } from './fixture-probe.ts';
 import { callChangeText, callOutcomesHtml, mountCallOutcomes, undoRefusal } from '../js/call-outcomes.js';
+
+let sharedServer;
+const fixtureServer = () => (sharedServer ??= ownedFixtureServer());
+after(() => sharedServer?.then(server => server.close(), () => {}));
 
 async function callDocument(page, origin) {
   return componentDocument(page, origin, { dispose: page => page.evaluate(() => {
@@ -16,9 +20,9 @@ async function callDocument(page, origin) {
   }) });
 }
 
-async function closeCallFixture(page, browser, server) {
+async function closeCallFixture(page, browser) {
   try { await page.close(); }
-  finally { try { await browser.close(); } finally { await server.close(); } }
+  finally { await browser.close(); }
 }
 
 const readerSchema = JSON.parse(await readFile(new URL('../contracts/carr-interface.v1/read-call-outcomes.v1.json', import.meta.url)));

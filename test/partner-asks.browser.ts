@@ -532,3 +532,47 @@ for (const width of [390, 1440]) {
     });
   }
 }
+
+test("vendor shared note survives async panel redraws while typing and confirming a mention", async (t) => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 900 }, colorScheme: "dark" });
+  t.after(() => page.close());
+  page.setDefaultTimeout(3500);
+  await signIn(page, "dark", "joe");
+  await pageFlags(
+    page,
+    "/vendors",
+    "data-home-today-from-engine data-clients-vendors-from-engine data-deals-saves-from-engine",
+  );
+  await page.route("**/api/v1/business/**", (route) =>
+    route.fulfill({ json: directoryFixture(route.request().url()) }),
+  );
+  const editorGate = Promise.withResolvers<void>();
+  const roleGate = Promise.withResolvers<void>();
+  await page.route("**/ui-party-editor.generated.js", async (route) => {
+    await editorGate.promise;
+    await route.continue();
+  });
+  await page.route(`**/api/engine/parties/${vendorId}`, async (route) => {
+    await roleGate.promise;
+    await route.fulfill({ status: 404, json: { error: "not_found" } });
+  });
+
+  await page.goto(`${server.origin}/vendors?mode=live&all=true&record=${vendorId}`);
+  const note = page.getByRole("textbox", { name: "Note", exact: true });
+  await expect(note).toBeEnabled();
+
+  await note.pressSequentially("@De");
+  const roleRequested = page.waitForRequest(`**/api/engine/parties/${vendorId}`);
+  editorGate.resolve();
+  await roleRequested;
+  await page.keyboard.type("ll");
+
+  const askDell = page.getByRole("button", { name: "Ask Dell", exact: true });
+  await expect(askDell).toBeVisible();
+  roleGate.resolve();
+  await expect(page.getByText("Could not load the relationship.")).toBeVisible();
+  await expect(askDell).toBeVisible();
+  await askDell.click();
+  await page.keyboard.type(" please check the floor plan");
+  await expect(note).toHaveValue("@Dell please check the floor plan");
+});

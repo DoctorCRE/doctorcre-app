@@ -387,14 +387,28 @@ function mountAccount(root, host, pathname, reactWorkspaceRequested, ready) {
   };
   if (pathname === "/calls") root.querySelector(".app-shell-call-availability").hidden = true;
   if (pathname !== "/calls" && !root.getElementById("callModeDialog")) {
-    // Home's inbox shares the phone's bandwidth with this download, so it waits for the inbox.
-    ready.then(() => import("./global-call-mode.js")).then(async ({ mountGlobalCallMode }) => {
-      if (boundary?.revoked) return;
-      const call = await mountGlobalCallMode(root);
-      if (boundary?.revoked) { call.dispose(); return; }
-      root.querySelector("#callModeButton").onclick = () => { close(); call.open(); };
-      root.querySelector("#callModeRetry").onclick = (event) => call.handleClick(event.currentTarget);
-    });
+    let callMode;
+    const loadCallMode = () => {
+      if (boundary?.revoked) return Promise.resolve(null);
+      return (callMode ??= import("./global-call-mode.js").then(async ({ mountGlobalCallMode }) => {
+        if (boundary?.revoked) return null;
+        const call = await mountGlobalCallMode(root);
+        if (boundary?.revoked) { call.dispose(); return null; }
+        root.querySelector("#callModeButton").onclick = () => { close(); call.open(); };
+        return call;
+      }).catch(() => {
+        callMode = null;
+        return null;
+      }));
+    };
+    root.querySelector("#callModeRetry").onclick = (event) => {
+      const button = event.currentTarget;
+      void loadCallMode().then((call) => {
+        if (call && !boundary?.revoked) return call.handleClick(button);
+      });
+    };
+    // Home's inbox shares the phone's bandwidth with this download, so passive loading waits for the inbox.
+    ready.then(() => { void loadCallMode(); });
   }
 }
 

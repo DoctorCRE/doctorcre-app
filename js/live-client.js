@@ -18,7 +18,7 @@ import { createEngagementWriter } from './prospect-engagement.mjs';
 import { requireEmailActionReceipt } from './email-action-receipt.mjs';
 import { classifyCommandOutcome } from './command-feedback.mjs';
 import { createRetainedCommands } from './retained-commands.mjs';
-import { parseChangesPage, parseEnginePreference, parseMarkedUpdates, parseUpdates } from './notifications-model.js';
+import { parseChangesPage, parseEnginePreference, parseMarkedUpdates, parseUpdates, parseUpdatesCount } from './notifications-model.js';
 
 // Verified pre-commit refusals from new-deal and its argument/subject checks
 // in CARR producer 0cc6fe2538a81521bf8c25b0df58aa4063ed614b. Internal and
@@ -801,6 +801,7 @@ export function createLiveClient(opts = {}) {
 
     // The Updates page's engine routes, used once deal saves go to the engine (#1175).
     async updates() { return parseUpdates(await engineRead('/api/engine/updates')); },
+    async updatesCount() { return parseUpdatesCount(await engineRead('/api/engine/updates/count')); },
     async markUpdatesRead(args) {
       return parseMarkedUpdates(await engineSave('/api/engine/updates/read', args), args.update_ids);
     },

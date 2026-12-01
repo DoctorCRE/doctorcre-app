@@ -160,19 +160,19 @@ export function renderNotificationBadge(count, badge = document.getElementById("
  * takes an already-constructed client rather than building one, so it never
  * decides live vs. fixture mode itself.
  *
- * @param {{notificationFeed: (args?: object) => Promise<object>, updates?: () => Promise<object>}} client
+ * @param {{notificationFeed: (args?: object) => Promise<object>, updatesCount?: () => Promise<object>}} client
  * @param {{elementId?: string}} [options]
  */
 export async function mountNotificationBadge(client, { elementId = "navUnreadBadge" } = {}) {
   const badge = document.getElementById(elementId);
   const fromEngine = updatesFromEngine();
-  if (!badge || typeof client?.[fromEngine ? "updates" : "notificationFeed"] !== "function") return;
+  if (!badge || typeof client?.[fromEngine ? "updatesCount" : "notificationFeed"] !== "function") return;
   let readSequence = 0;
   const read = async () => {
     const sequence = ++readSequence;
     renderNotificationBadge(null, badge);
     try {
-      const feed = await (fromEngine ? client.updates() : client.notificationFeed({ limit: 1 }));
+      const feed = await (fromEngine ? client.updatesCount() : client.notificationFeed({ limit: 1 }));
       if (sequence !== readSequence) return;
       renderNotificationBadge(feed?.unread_count, badge);
     } catch {

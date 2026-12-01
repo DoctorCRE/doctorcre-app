@@ -47,24 +47,22 @@ test('the reader and declared browser driver remain admissible', () => {
   assert.deepEqual(checkProofSource("import { readAppRelease } from './app-release-reader.mjs'; import { chromium } from 'playwright'; await readAppRelease('https://example.com');"), []);
 });
 
-for (const environment of ['staging', undefined]) test(`all proof CLIs refuse ${environment ?? 'missing'} environment through the real reader`, async t => {
+for (const environment of ['staging', undefined]) test(`all proof CLIs refuse ${environment ?? 'missing'} environment through the real reader`, { concurrency: 4 }, async t => {
   const server = await startFixture({ routes: new Map([['/app-release', { contentType: 'application/json', body: JSON.stringify({ service: 'doctorcre-app', environment, source_commit: '1'.repeat(40) }) }]]) });
   t.after(() => server.close());
   const origin = server.origin;
-  for (const runner of runners) {
-    await t.test(runner, async () => {
-      const args = [`scripts/${runner}`, '--origin', origin];
-      if (['prove-email-deal-picker-auth-retirement.ts', 'prove-reply-draft-recipient-race.ts', 'prove-call-review-decision-replay-key.ts', 'prove-asset-manifest-publication.mjs', 'prove-reply-action-link.ts', 'prove-exact-action-cards.ts'].includes(runner)) args.push('--commit', '1'.repeat(40));
-      if (runner === 'prove-introduction-review.ts') args.push('--expected-commit', '1'.repeat(40));
-      if (runner === 'prove-reply-action-link.ts') args.push('--ref', 'synthetic', '--proposal-id', 'synthetic', '--foreign-ref', 'synthetic-foreign');
-      if (runner === 'prove-exact-action-cards.ts') args.push('--reply-ref','synthetic','--reply-id','synthetic','--foreign-ref','foreign');
-      args.push('--timeout-ms', '3000');
-      await assert.rejects(exec(process.execPath, args, { timeout: 15000 }), error => {
-        assert.equal(error.code, 78, `${runner}: ${error.stdout} ${error.stderr}`);
-        return true;
-      });
+  await Promise.all(runners.map(runner => t.test(runner, async () => {
+    const args = [`scripts/${runner}`, '--origin', origin];
+    if (['prove-email-deal-picker-auth-retirement.ts', 'prove-reply-draft-recipient-race.ts', 'prove-call-review-decision-replay-key.ts', 'prove-asset-manifest-publication.mjs', 'prove-reply-action-link.ts', 'prove-exact-action-cards.ts'].includes(runner)) args.push('--commit', '1'.repeat(40));
+    if (runner === 'prove-introduction-review.ts') args.push('--expected-commit', '1'.repeat(40));
+    if (runner === 'prove-reply-action-link.ts') args.push('--ref', 'synthetic', '--proposal-id', 'synthetic', '--foreign-ref', 'synthetic-foreign');
+    if (runner === 'prove-exact-action-cards.ts') args.push('--reply-ref','synthetic','--reply-id','synthetic','--foreign-ref','foreign');
+    args.push('--timeout-ms', '3000');
+    await assert.rejects(exec(process.execPath, args, { timeout: 15000 }), error => {
+      assert.equal(error.code, 78, `${runner}: ${error.stdout} ${error.stderr}`);
+      return true;
     });
-  }
+  })));
 });
 
 for (const mode of ['late launch', 'stalled evaluation']) test(`browser deadline cleans up ${mode}`, async () => {

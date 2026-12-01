@@ -42,7 +42,7 @@ test('exact CLI flags prove fetched head and reject recoverable invalidation; un
   }
   for (const [scenario, expected] of [['staging', 78], ['pass', 0], ['contradiction', 1], ['unavailable', 78], ['missing-asset', 78], ['timeout', 78]]) {
     const server = await snapshot(scenario);
-    const args = ['--origin', server.origin, '--timeout-ms', '30000'];
+    const args = ['--origin', server.origin, '--timeout-ms', scenario === 'timeout' ? '200' : '30000'];
     const result = await cli(args);
     const requests = server.requests.map(req => req.target);
     await server.close();
