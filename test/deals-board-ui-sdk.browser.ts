@@ -64,25 +64,39 @@ const axeSource = () => {
   return axeSourcePromise;
 };
 
-async function openBoard(page: Page, theme: "light" | "dark") {
+async function openBoard(page: Page, theme: "light" | "dark", { timelineEnabled = true } = {}) {
   const session = { actor: { slug: "joe" }, csrf_token: "synthetic-joe" };
+  const boardPayload = {
+    schema_version: "local-deals-board.v2",
+    actor: "joe",
+    deals,
+    closed_deals: [],
+    lost_deals: [],
+    accounts: [],
+  };
   const env = {
     GIT_SHA: "0".repeat(40),
     APP_ENV: "fixture",
-    ENGINE_ROUTING: { get: async () => "on" },
-    CARR: { fetch: async () => Response.json(session) },
+    ENGINE_ROUTING: { get: async () => (timelineEnabled ? "on" : "off") },
+    CARR: {
+      fetch: async (request: Request) => {
+        if (new URL(request.url).pathname === "/mcp") {
+          const payload: unknown = await request.json();
+          const id = typeof payload === "object" && payload !== null && "id" in payload ? payload.id : 1;
+          return Response.json({
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text: JSON.stringify(boardPayload) }] },
+          });
+        }
+        return Response.json(session);
+      },
+    },
     ENGINE: {
       fetch: async (request: Request) =>
         new URL(request.url).pathname.endsWith("/prospects")
           ? Response.json({ count: 0, prospects: [] })
-          : Response.json({
-              schema_version: "local-deals-board.v2",
-              actor: "joe",
-              deals,
-              closed_deals: [],
-              lost_deals: [],
-              accounts: [],
-            }),
+          : Response.json(boardPayload),
     },
   };
   const server = await startWorkerFixture({ assets: await appAssetSnapshot(), env });
@@ -308,4 +322,59 @@ test("Deals board ui-sdk controls match app tokens, navigate by keyboard, avoid 
       });
     }
   }
+});
+
+test("List options Escape exit transition does not collide with non-exact List options button query", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  const { server, errors } = await openBoard(page, "light");
+  t.after(() => server.close());
+
+  await page.locator('#listView[data-slot="toggle"]').click();
+  await page.locator(".deal-list .deal-row").first().waitFor();
+
+  const listOptionsButton = page.getByRole("button", { name: "List options" });
+  const popover = page.locator('#dealListOptions[data-slot="popover-content"]');
+
+  await listOptionsButton.click();
+  await popover.waitFor();
+  await page.waitForFunction(() => {
+    const el = document.getElementById("dealListOptions");
+    return el !== null && !el.hasAttribute("data-starting-style") && getComputedStyle(el).opacity === "1";
+  });
+
+  await page.keyboard.press("Escape");
+  assert.equal(await listOptionsButton.count(), 1, "only the trigger matches non-exact 'List options' during exit");
+  await listOptionsButton.click();
+  await popover.waitFor();
+  assert.equal(await popover.isVisible(), true);
+  assert.deepEqual(errors, []);
+});
+
+test("View ToggleGroup omits timeline and keeps arrow navigation unblocked when timeline is disabled", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  const { server, errors } = await openBoard(page, "light", { timelineEnabled: false });
+  t.after(() => server.close());
+
+  assert.equal(await page.locator("#timelineView").count(), 0, "omits #timelineView when timeline is disabled");
+
+  const listToggle = page.locator('#listView[data-slot="toggle"]');
+  const closedToggle = page.locator('#closedView[data-slot="toggle"]');
+  const lostToggle = page.locator('#lostView[data-slot="toggle"]');
+
+  await listToggle.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await closedToggle.evaluate((el) => el === document.activeElement), true);
+  assert.equal(await closedToggle.getAttribute("tabindex"), "0");
+
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await lostToggle.evaluate((el) => el === document.activeElement), true);
+  assert.deepEqual(errors, []);
 });

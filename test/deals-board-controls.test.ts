@@ -339,3 +339,63 @@ test("Deals board controls expose named agent-ready controls through ui-sdk agen
   assert.equal(state.owner, "dell");
   assert.equal(state.parkedOpen, true);
 });
+
+test("View ToggleGroup omits timeline and moves ArrowRight focus from List to Closed deals when timeline is disabled", async (t) => {
+  const { dom, host, cleanup } = installDom();
+  assert.ok(host);
+
+  let state: DealsBoardControlsState = { ...baseState(), timelineEnabled: false };
+  let handle: ReturnType<typeof mountDealsBoardControls> | undefined;
+  await flush(() => {
+    handle = mountDealsBoardControls(host, state, {
+      onOwnerChange() {},
+      onViewChange(view) {
+        state = { ...state, view };
+        handle?.update(state);
+      },
+      onParkedToggle() {},
+      onGroupByChange() {},
+      onColumnChange() {},
+    });
+  });
+  assert.ok(handle);
+  const mounted = handle;
+  t.after(async () => {
+    await flush(() => {
+      mounted.unmount();
+    });
+    cleanup();
+  });
+
+  assert.equal(
+    Boolean(host.querySelector("#timelineView")),
+    false,
+    "omits timeline toggle when timelineEnabled is false",
+  );
+
+  const listButton = host.querySelector<HTMLButtonElement>('#listView[data-slot="toggle"]');
+  const closedButton = host.querySelector<HTMLButtonElement>('#closedView[data-slot="toggle"]');
+  assert.ok(listButton && closedButton);
+
+  await flush(() => {
+    listButton.focus();
+    listButton.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  });
+  assert.equal(dom.window.document.activeElement?.id, "closedView", "ArrowRight moves from List to Closed deals");
+  assert.equal(closedButton.getAttribute("tabindex"), "0", "visible Closed deals toggle owns the roving tab stop");
+
+  state = { ...state, timelineEnabled: true };
+  await flush(() => {
+    mounted.update(state);
+  });
+  assert.equal(
+    Boolean(host.querySelector<HTMLButtonElement>('#timelineView[data-slot="toggle"]')),
+    true,
+    "mounts timeline toggle once timelineEnabled becomes true",
+  );
+  await flush(() => {
+    listButton.focus();
+    listButton.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  });
+  assert.equal(dom.window.document.activeElement?.id, "timelineView", "ArrowRight reaches Timeline when enabled");
+});

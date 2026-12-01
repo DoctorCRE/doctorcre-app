@@ -131,21 +131,11 @@ function DealsBoardControls({
             if (isDealViewMode(next) && next !== state.view) handlers.onViewChange(next);
           }}
         >
-          {DEAL_VIEWS.map((item) => {
-            const hidden = item.value === "timeline" && !state.timelineEnabled;
-            return (
-              <Toggle
-                key={item.value}
-                id={item.id}
-                value={item.value}
-                className="chip"
-                aria-controls={item.controls}
-                hidden={hidden}
-              >
-                {item.label}
-              </Toggle>
-            );
-          })}
+          {DEAL_VIEWS.filter((item) => state.timelineEnabled || item.value !== "timeline").map((item) => (
+            <Toggle key={item.value} id={item.id} value={item.value} className="chip" aria-controls={item.controls}>
+              {item.label}
+            </Toggle>
+          ))}
         </ToggleGroup>
         <Toggle
           id="parkedToggle"
@@ -172,7 +162,7 @@ function DealsBoardControls({
         >
           <div className="deals-popover-header">
             <PopoverTitle>List options</PopoverTitle>
-            <PopoverClose aria-label="Close list options">×</PopoverClose>
+            <PopoverClose aria-label="Close">×</PopoverClose>
           </div>
           <Field>
             <FieldLabel htmlFor="dealListGroup">Group by</FieldLabel>
