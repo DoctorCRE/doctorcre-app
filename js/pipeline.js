@@ -69,6 +69,7 @@ import { uuidv4 } from './uuid.js';
 import { linkRecordNames } from './ui-record-links.generated.js';
 import { mountVisibilityPoll } from './visibility-poll.mjs';
 import { mountSavedListViews } from './ui-saved-list-views.generated.js';
+import { mountDealsBoardControls } from './ui-deals-board-controls.generated.js';
 import { bindNoteBullets } from './ui-note-bullets.generated.js';
 import { pageScroller } from './touch-layout.js';
 
@@ -126,7 +127,7 @@ const state = {
   unplaced: 0,
 };
 
-let prospects, listViewsTrigger;
+let prospects, listViewsTrigger, boardControls;
 /** The phase Home linked to, focused once on the first painted board. */
 let linkedColumn = incomingScope.get('column');
 
@@ -369,7 +370,7 @@ async function submitDeal(event) {
     }
     writeWorkspaceHistory({},url);
     await loadBoard();
-    $('boardView').click();
+    changeView('board');
     $('addDealDialog').close();
     const id = result.deal_id || result.deal?.id;
     if (request.prospect_id) {
@@ -449,10 +450,22 @@ function renderBoardMessage(status = state.boardSync?.status()) {
 }
 
 function toggleParked() {
+  setParked(!(state.view === 'list' ? state.list.parkedOpen : state.parkedOpen));
+}
+
+function setParked(open) {
   if (state.view === 'list') {
-    state.list.parkedOpen = !state.list.parkedOpen;
+    state.list.parkedOpen = open;
     saveDealListPreferences();
-  } else state.parkedOpen = !state.parkedOpen;
+  } else state.parkedOpen = open;
+  renderBoard();
+}
+
+function changeView(view) {
+  state.view = view;
+  const url = new URL(location.href);
+  url.searchParams.set('view', view);
+  writeWorkspaceHistory({}, url);
   renderBoard();
 }
 
@@ -563,9 +576,7 @@ function renderBoard() {
   const board = $('kanban');
   if (!board) return;
   const timeline = state.view === 'timeline';
-  $('timelineView').hidden = !state.boardFromEngine;
   $('compactDealView').value = state.view;
-  $('timelineView').setAttribute('aria-pressed', String(timeline));
   $('boardTimeline').hidden = !timeline;
   $('boardTimelineTools').hidden = !timeline;
   const heading = $('boardHeading');
@@ -579,9 +590,7 @@ function renderBoard() {
   board.hidden = timeline || ['closed','lost'].includes(state.view);
   summary.hidden = timeline || ['closed','lost'].includes(state.view);
   $('closedDealsView').hidden = !['closed','lost'].includes(state.view);
-  $('parkedToggle').hidden = timeline || ['closed','lost'].includes(state.view);
-  $('parkedToggle').setAttribute('aria-pressed', String(state.view === 'list' ? state.list.parkedOpen : state.parkedOpen));
-  syncDealListOptions();
+  syncBoardControls();
   if (['closed','lost'].includes(state.view)) { renderClosedDeals(); return; }
   if (!state.boardRead) { renderBoardPlaceholder(); return; }
   board.removeAttribute('aria-busy');
@@ -640,13 +649,53 @@ function renderBoard() {
 
 const emptyStagesNote = count => count ? `<p class="stages-hidden"><span>${state.showEmptyStages ? `Showing ${count} stage${count === 1 ? '' : 's'} with no deals` : `${count} stage${count === 1 ? '' : 's'} hidden`}</span> <button type="button" data-toggle-empty-stages aria-pressed="${Boolean(state.showEmptyStages)}"><span aria-hidden="true">${state.showEmptyStages ? '− ' : '+ '}</span>${state.showEmptyStages ? 'Hide empty stages' : 'Show empty stages'}</button></p>` : '';
 
-function renderChips() {
-  const bar = $('boardChips');
-  if (!bar) return;
-  const filters = OWNER_FILTERS;
-  if (!filters.some((entry) => entry.value === state.filter)) state.filter = 'all';
-  bar.innerHTML = filters.map((entry) => `<button class="chip" type="button" data-filter="${esc(entry.value)}"
-    aria-pressed="${String(entry.value === state.filter)}">${esc(entry.label)}</button>`).join('');
+function boardControlsState() {
+  if (!OWNER_FILTERS.some((entry) => entry.value === state.filter)) state.filter = 'all';
+  const timeline = state.view === 'timeline';
+  const history = ['closed', 'lost'].includes(state.view);
+  return {
+    owners: OWNER_FILTERS,
+    owner: state.filter,
+    view: state.view,
+    timelineEnabled: state.boardFromEngine,
+    parkedVisible: !timeline && !history,
+    parkedOpen: state.view === 'list' ? state.list.parkedOpen : state.parkedOpen,
+    listOptionsVisible: state.view === 'list' && state.boardRead,
+    groupBy: state.list.groupBy,
+    columns: [...state.list.columns],
+  };
+}
+
+function syncBoardControls() {
+  boardControls?.update(boardControlsState());
+  if (listViewsTrigger) listViewsTrigger.hidden = !(state.view === 'list' && state.boardRead);
+}
+
+function mountBoardControls() {
+  const host = $('dealsBoardControls');
+  if (!host) return;
+  boardControls = mountDealsBoardControls(host, boardControlsState(), {
+    onOwnerChange: (owner) => {
+      state.personalScope = false;
+      state.filter = owner;
+      writeDealFilters();
+    },
+    onViewChange: changeView,
+    onParkedToggle: setParked,
+    onGroupByChange: (groupBy) => {
+      if (!listGrouping.has(groupBy)) return;
+      state.list.groupBy = groupBy;
+      saveDealListPreferences();
+      renderBoard();
+    },
+    onColumnChange: (column, checked) => {
+      if (!Object.hasOwn(listColumns, column)) return;
+      if (checked) state.list.columns.add(column);
+      else state.list.columns.delete(column);
+      saveDealListPreferences();
+      renderBoard();
+    },
+  });
 }
 
 function renderStatus(status) {
@@ -750,17 +799,6 @@ function saveDealListPreferences() {
   } catch {}
 }
 
-function syncDealListOptions() {
-  const visible = state.view === 'list' && state.boardRead;
-  $('dealListOptionsOpen').hidden = !visible;
-  listViewsTrigger.hidden = !visible;
-  if (!visible && $('dealListOptions').matches(':popover-open')) $('dealListOptions').hidePopover();
-  $('dealListGroup').value = state.list.groupBy;
-  for (const input of $('dealListOptions').querySelectorAll('input[type="checkbox"]')) {
-    input.checked = state.list.columns.has(input.value);
-  }
-}
-
 function writeDealFilters() {
   const url = new URL(location.href);
   for (const [key, value] of [['owner', state.personalScope ? 'me' : state.filter], ['filter', state.scopeFilter]]) {
@@ -768,12 +806,12 @@ function writeDealFilters() {
     else url.searchParams.set(key, value);
   }
   writeWorkspaceHistory({}, url);
-  renderChips();
+  syncBoardControls();
   renderBoard();
 }
 
 function mountDealListViews() {
-  listViewsTrigger = mountSavedListViews($('dealListOptionsOpen').parentElement, {
+  listViewsTrigger = mountSavedListViews($('dealsBoardControls').parentElement, {
     feedbackAfter: $('boardLive'),
     list: () => 'deals-list',
     actor: async () => {
@@ -858,7 +896,7 @@ function applyBoardSnapshot(board) {
       noteCellBase(cellKey(deal.id, field), seen);
     }
   }
-  renderChips();
+  syncBoardControls();
   renderBoard();
   if (actorChanged && state.panelDeal) {
     void refreshPanel();
@@ -3842,13 +3880,6 @@ function wire() {
   window.addEventListener('resize', repositionPathList);
   document.addEventListener('scroll', repositionPathList, true);
 
-  $('boardChips')?.addEventListener('click', (event) => {
-    const chip = event.target.closest('button[data-filter]');
-    if (!chip) return;
-    state.personalScope = false; state.filter = chip.dataset.filter;
-    writeDealFilters();
-  });
-
   document.addEventListener('click', async (event) => {
     const more = $('panelBody')?.querySelector('.deal-path-more[open]');
     if (more && (event.target.closest('[data-path-less]') || !more.contains(event.target))) {
@@ -3885,8 +3916,9 @@ function wire() {
     const pathPhase = event.target.closest('button[data-path-phase]');
     if (pathPhase) { askPathMove(pathPhase); return; }
     if (event.target.closest('[data-path-cancel]')) { closePathQuestion(); return; }
+    // Deal-open buttons carry a deal ID; ui-sdk triggers use an empty data-open state flag.
     const open = event.target.closest('button[data-open]');
-    if (open) { openWorkspace(open.dataset.open, open); return; }
+    if (open?.dataset.open) { openWorkspace(open.dataset.open, open); return; }
     const retry = event.target.closest('button[data-retry-write]');
     // eslint-disable-next-line no-restricted-syntax -- Only an explicit retry-button click reconciles the retained field write; no automatic resend occurs.
     if (retry) { retryFieldWrite(retry.dataset.retryWrite); return; }
@@ -4023,26 +4055,7 @@ function wire() {
   $('conflictCancel')?.addEventListener('click', () => $('conflictDialog')?.close());
   $('conflictForm')?.addEventListener('submit', (event) => { event.preventDefault(); resolveConflictChoice(); });
 
-  $('dealListOptions').addEventListener('change', ({ target }) => {
-    if (target === $('dealListGroup') && listGrouping.has(target.value)) state.list.groupBy = target.value;
-    if (target.matches('input[type="checkbox"]') && Object.hasOwn(listColumns, target.value)) {
-      if (target.checked) state.list.columns.add(target.value);
-      else state.list.columns.delete(target.value);
-    }
-    saveDealListPreferences();
-    renderBoard();
-  });
   $('retryRead')?.addEventListener('click', () => loadBoard());
-  const changeView = view => {
-    state.view = view;
-    const url = new URL(location.href); url.searchParams.set('view',view); writeWorkspaceHistory({},url);
-    $('boardView').setAttribute('aria-pressed', String(view === 'board'));
-    $('listView').setAttribute('aria-pressed', String(view === 'list'));
-    $('lostView').setAttribute('aria-pressed', String(view === 'lost'));
-    $('closedView').setAttribute('aria-pressed', String(view === 'closed')); renderBoard();
-  };
-  $('lostView').addEventListener('click', () => changeView('lost'));
-  $('closedView').addEventListener('click', () => changeView('closed'));
   $('closedSearch').addEventListener('input', renderClosedDeals);
   $('retryHistory').addEventListener('click', async event => {
     const button = event.currentTarget;
@@ -4050,18 +4063,14 @@ function wire() {
     try { await state.boardSync.refreshBoard({ reason: 'retry-history' }); }
     finally { button.disabled = false; }
   });
-  $('boardView').addEventListener('click', () => changeView('board'));
-  $('listView').addEventListener('click', () => changeView('list'));
-  $('timelineView').addEventListener('click', () => changeView('timeline'));
   $('compactDealView').addEventListener('change', event => {
     const view = event.currentTarget.value;
     changeView(view);
     $(`${view}View`)?.focus();
   });
-  $('parkedToggle').addEventListener('click', toggleParked);
   $('kanban').addEventListener('toggle', e => { if (state.view === 'board' && e.target.classList.contains('parked-lane')) {
     state.parkedOpen = e.target.open;
-    $('parkedToggle').setAttribute('aria-pressed', String(state.parkedOpen));
+    syncBoardControls();
   } },true);
   $('panelBody').addEventListener('toggle', event => {
     if (event.target.matches('.deal-path-more') && event.target.open) positionPathList(event.target);
@@ -4414,9 +4423,10 @@ async function boot() {
     return;
   }
   mountDock();
+  mountBoardControls();
   mountDealListViews();
   wire();
-  renderChips();
+  syncBoardControls();
   mountNotificationBadge(state.client);
   itemSheet = mountDealItemSheet({document,today:() => state.boardFromEngine || isEngineDealDetail(state.panelDetail) ? businessDay() : todayIso(),read:readDealDetail,send:runFollowUp,pending:key => pendingCommand(commandState,key),refresh:() => {state.boardSync.requestRefresh('deal-item');refreshPanel();}});
   state.mode = state.client.mode;
@@ -4445,10 +4455,7 @@ async function boot() {
     },
     openForm: openQuickAddForm,
   };
-  $('boardView').setAttribute('aria-pressed',String(state.view === 'board'));
-  $('listView').setAttribute('aria-pressed',String(state.view === 'list'));
-  $('lostView').setAttribute('aria-pressed',String(state.view === 'lost'));
-  $('closedView').setAttribute('aria-pressed',String(state.view === 'closed'));
+  syncBoardControls();
   document.documentElement.removeAttribute('data-first-paint');
   const linkedDeal = incomingScope.get('deal');
   const opening = linkedDeal && openWorkspace(linkedDeal);

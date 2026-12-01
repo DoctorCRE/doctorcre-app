@@ -172,19 +172,6 @@
 .deal-placeholder .panel-section { gap: var(--space-3); padding-block: var(--space-4); }
 .deal-list { display: grid; grid-column: 1/-1; gap: var(--space-2); }
 .deal-list-head { display: none; }
-#dealListOptionsOpen { anchor-name: --deal-list-options; }
-#dealListOptions {
-  inset: calc(var(--tabbar-height) * 2) var(--space-3) auto auto;
-  margin: var(--space-1) 0 0; padding: var(--space-2);
-  border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-3);
-  background: var(--surface-1); color: var(--fg); box-shadow: var(--shadow-overlay);
-}
-@supports (top: anchor(bottom)) {
-  #dealListOptions { position-anchor: --deal-list-options; inset: anchor(bottom) anchor(right) auto auto; }
-}
-#dealListOptions > label { display: flex; align-items: center; gap: var(--space-2); }
-#dealListOptions fieldset { display: grid; margin: var(--space-2) 0 0; padding: 0; border: 0; }
-#dealListOptions fieldset label { display: flex; align-items: center; gap: var(--space-2); min-height: var(--touch); }
 .deal-list-facts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
 .deal-list-fact { color: var(--fg-muted); font-size: var(--font-size-1); }
 .deal-list-phase { min-width: 0; }

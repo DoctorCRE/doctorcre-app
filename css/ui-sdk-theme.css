@@ -1,0 +1,265 @@
+/* @ui-sdk/core + @ui-sdk/react theme bridge onto DoctorCRE V2 tokens (css/tokens.css).
+ * Every --ui-* variable points at an existing app token so light, dark, color-assist,
+ * reduced-motion and coarse/fine pointer modes carry straight through with no second token set.
+ */
+
+@layer ui-sdk;
+
+@layer ui-sdk {
+  :where([data-slot][hidden]:not([hidden="until-found"])) {
+    display: none !important;
+  }
+}
+
+:root {
+  --ui-background: var(--surface-1);
+  --ui-foreground: var(--fg);
+  --ui-muted: var(--surface-3);
+  --ui-muted-foreground: var(--fg-muted);
+  --ui-border: var(--hairline);
+  --ui-input: var(--hairline-strong);
+  --ui-primary: var(--accent);
+  --ui-primary-foreground: var(--on-accent);
+  --ui-destructive: var(--status-danger-ink);
+  --ui-ring: var(--focus-ring);
+  --ui-ring-border: var(--focus-ring);
+  --ui-overlay: var(--scrim);
+  --ui-shadow: var(--shadow-overlay);
+  --ui-radius: var(--radius-2);
+  --ui-spacing: var(--space-1);
+  --ui-font-size: var(--font-size-2);
+  --ui-line-height: var(--line-height-body);
+  --ui-font-sans: var(--font-text);
+  --ui-font-mono: var(--font-mono);
+}
+
+#dealsBoardControls {
+  display: contents;
+}
+
+.deals-view-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.deals-view-toggles {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: inherit;
+  min-width: 0;
+}
+
+[data-slot="toggle"]:focus-visible,
+[data-slot="popover-trigger"]:focus-visible,
+[data-slot="popover-close"]:focus-visible,
+[data-slot="checkbox"]:focus-visible {
+  outline: var(--focus-width) solid var(--ui-ring);
+  outline-offset: 2px;
+}
+
+[data-slot="toggle"][data-pressed] {
+  border-color: var(--ui-muted-foreground);
+  background: var(--ui-muted);
+  color: var(--ui-foreground);
+}
+
+[data-slot="popover-trigger"][data-open] {
+  border-color: var(--ui-muted-foreground);
+  background: var(--ui-muted);
+  color: var(--ui-foreground);
+}
+
+[data-slot="popover-content"] {
+  box-sizing: border-box;
+  display: grid;
+  gap: calc(var(--ui-spacing) * 3);
+  width: min(19rem, calc(100vw - var(--space-5)));
+  max-height: var(--available-height, calc(100dvh - var(--space-6)));
+  overflow: auto;
+  padding: calc(var(--ui-spacing) * 3);
+  border: var(--hairline-width) solid var(--ui-input);
+  border-radius: var(--radius-3);
+  background: var(--ui-background);
+  color: var(--ui-foreground);
+  box-shadow: var(--ui-shadow);
+  font-family: var(--ui-font-sans);
+  font-size: var(--ui-font-size);
+  line-height: var(--ui-line-height);
+  transform-origin: var(--transform-origin);
+  transition: opacity var(--duration-menu) var(--ease-out), transform var(--duration-menu) var(--ease-out);
+}
+
+[data-slot="popover-content"]:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  transform: scale(0.98);
+}
+
+[data-slot="popover-content"] .deals-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+[data-slot="popover-title"] {
+  margin: 0;
+  color: var(--ui-foreground);
+  font-size: var(--ui-font-size);
+  font-weight: var(--font-weight-strong);
+  line-height: var(--line-height-heading);
+}
+
+[data-slot="popover-close"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--touch);
+  min-height: var(--touch);
+  padding: 0;
+  border: var(--hairline-width) solid transparent;
+  border-radius: var(--ui-radius);
+  background: transparent;
+  color: var(--ui-muted-foreground);
+  font: inherit;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  [data-slot="popover-close"]:hover {
+    background: var(--ui-muted);
+    color: var(--ui-foreground);
+  }
+}
+
+[data-slot="field"] {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+[data-slot="field-label"] {
+  color: var(--ui-muted-foreground);
+  font-size: var(--font-size-1);
+  font-weight: var(--font-weight-strong);
+}
+
+.deals-list-select {
+  min-height: var(--touch);
+  width: 100%;
+  padding: 0 calc(var(--ui-spacing) * 3);
+  border: var(--hairline-width) solid var(--ui-input);
+  border-radius: var(--ui-radius);
+  background: var(--ui-background);
+  color: var(--ui-foreground);
+  font-family: var(--ui-font-sans);
+  font-size: var(--ui-font-size);
+}
+
+.deals-list-select:focus-visible {
+  outline: var(--focus-width) solid var(--ui-ring);
+  outline-offset: 2px;
+  border-color: var(--ui-ring-border);
+}
+
+[data-slot="separator"] {
+  display: block;
+  height: var(--hairline-width);
+  margin: 0;
+  border: 0;
+  background: var(--ui-border);
+}
+
+[data-slot="field-set"] {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+[data-slot="field-legend"] {
+  margin: 0 0 var(--space-1);
+  padding: 0;
+  color: var(--ui-muted-foreground);
+  font-size: var(--font-size-1);
+  font-weight: var(--font-weight-strong);
+}
+
+[data-slot="popover-content"] .deals-checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--touch);
+  padding-inline: var(--space-1);
+  border-radius: var(--ui-radius);
+  cursor: pointer;
+}
+
+[data-slot="popover-content"] .deals-checkbox-field [data-slot="field-label"] {
+  flex: 1;
+  color: var(--ui-foreground);
+  font-size: var(--ui-font-size);
+  font-weight: var(--font-weight-regular);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  [data-slot="popover-content"] .deals-checkbox-field:hover {
+    background: var(--ui-muted);
+  }
+}
+
+[data-slot="checkbox"] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  padding: 0;
+  border: var(--hairline-width) solid var(--ui-input);
+  border-radius: var(--radius-1);
+  background: var(--ui-background);
+  color: var(--ui-primary-foreground);
+  cursor: pointer;
+}
+
+[data-slot="checkbox"][data-checked] {
+  border-color: var(--ui-primary);
+  background: var(--ui-primary);
+}
+
+[data-slot="checkbox-input"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+[data-slot="checkbox-indicator"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+[data-slot="checkbox-indicator"] svg {
+  width: 0.75rem;
+  height: 0.75rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
