@@ -1,12 +1,16 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
 import { chromium } from './browser-harness.mjs';
-import { ownedServer as startFixtureServer } from "./fixture-probe.ts";
+import { ownedServer } from "./fixture-probe.ts";
 const fixture = JSON.parse(await readFile(new URL('./fixtures/portal/example-health.market-study.json', import.meta.url)));
 
+let sharedServer;
+const startFixtureServer = () => (sharedServer ??= ownedServer());
+after(() => sharedServer?.then(server => server.stop(), () => {}));
+
 async function open(t, width = 390, theme = 'light', { mapAvailable = false, publication = fixture, moduleRoutes = [], holdMap } = {}) {
-  const server = await startFixtureServer(); t.after(server.stop);
+  const server = await startFixtureServer();
   const browser = await chromium.launch(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   if (!mapAvailable) await page.route('**/tours/vendor/maplibre-gl-6.4.1/maplibre-gl.mjs', async route => {

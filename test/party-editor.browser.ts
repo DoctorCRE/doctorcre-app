@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after } from "node:test";
 import type { Locator, Page, Route } from "playwright";
 import { inspectPhoneAccessibility } from "../scripts/phone-accessibility.ts";
 import { chromium } from "./browser-harness.mjs";
-import { ownedServer as startFixtureServer } from "./fixture-probe.ts";
+import { ownedServer } from "./fixture-probe.ts";
 import { directoryFixture } from "./fixtures/vendor-directory.synthetic.mjs";
+
+let sharedServer: ReturnType<typeof ownedServer> | undefined;
+const startFixtureServer = () => (sharedServer ??= ownedServer());
+after(() =>
+  sharedServer?.then(
+    (server) => server.stop(),
+    () => {},
+  ),
+);
 
 const added = "00000000-0000-4000-8000-000000000777";
 const other = "00000000-0000-4000-8000-000000000888";
@@ -46,7 +55,6 @@ async function setup(
   } = {},
 ) {
   const server = await startFixtureServer();
-  t.after(() => server.stop());
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height: 844 }, colorScheme: theme, reducedMotion: "reduce" });

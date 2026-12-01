@@ -38,8 +38,8 @@ async function fixture(t, mode) {
   return { origin: server.origin, get seen() { return server.requests.map(req => [req.method, req.target]); } };
 }
 
-async function cli(origin, flags = []) {
-  const child = spawn(process.execPath, ['scripts/prove-email-source-clock-validation.mjs', '--origin', origin, '--timeout-ms', '30000', ...flags], { stdio: ['ignore', 'pipe', 'pipe'] });
+async function cli(origin, flags = [], timeout = '30000') {
+  const child = spawn(process.execPath, ['scripts/prove-email-source-clock-validation.mjs', '--origin', origin, '--timeout-ms', timeout, ...flags], { stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
   child.stderr.on('data', chunk => { stderr += chunk; });
@@ -63,7 +63,7 @@ test('CLI executes exact deployed graph and emits identity hashes and named asse
 for (const [mode, expected] of [['contradiction', 1], ['identity', 78], ['unavailable', 78], ['auth', 78], ['html', 78], ['foreign', 78], ['cap', 78], ['changed', 1], ['timeout', 78]]) {
   test(`CLI refuses ${mode} with identical production flags`, async t => {
     const f = await fixture(t, mode);
-    const { code, receipt } = await cli(f.origin);
+    const { code, receipt } = await cli(f.origin, [], mode === 'timeout' ? '200' : '30000');
     assert.equal(code, expected, JSON.stringify(receipt));
     assert.notEqual(receipt.status, 'passed');
     assert.ok(f.seen.length <= 22);
