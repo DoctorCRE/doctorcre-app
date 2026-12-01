@@ -72,6 +72,7 @@ for (const width of [360, 390, 500]) {
     test("Updates and Settings links and controls have 44px targets on phones", async ({ page }) => {
       await enableSwitch(page, "**/updates?*", "data-deals-saves-from-engine");
       await enableSwitch(page, "**/settings?*", "data-deals-saves-from-engine");
+      await page.route("**/api/engine/updates/count", (route) => route.fulfill({ json: { unread_count: 2 } }));
       await page.route("**/api/engine/updates", (route) =>
         route.fulfill({
           json: {

@@ -125,6 +125,7 @@ async function open(
   });
   const defaults: Record<string, Handler> = {
     "GET /api/engine/updates": () => ({ json: emptyFeed }),
+    "GET /api/engine/updates/count": () => ({ json: { unread_count: 0 } }),
     ...preferenceStore(preferences),
     "GET /api/engine/updates/changes": () => ({ json: { changes: [], next_before: null } }),
   };
@@ -833,12 +834,97 @@ test("a missing update reloads the feed and badge", async (t) => {
   assert.equal(await page.locator("#navUnreadBadge").getAttribute("aria-label"), null);
 });
 
-test("Settings shows the Updates unread count in the navigation", async (t) => {
-  const { page } = await open(t, 1440, "dark", {
-    "GET /api/engine/updates": () => ({ json: { unread_count: 1, updates: [unread] } }),
+test("Settings shows the Updates unread count in the navigation from the count endpoint", async (t) => {
+  const { page, sent } = await open(t, 1440, "dark", {
+    "GET /api/engine/updates/count": () => ({ json: { unread_count: 1 } }),
   });
   await page.goto(settingsPath);
-  await page.locator("#navUnreadBadge[aria-label='1 unread notification']").waitFor({ state: "attached" });
+  const badge = page.locator("#navUnreadBadge[aria-label='1 unread notification']");
+  await badge.waitFor({ state: "attached" });
+  assert.equal(await badge.textContent(), "1");
+  assert.equal(
+    sent.some(({ key }) => key === "GET /api/engine/updates/count"),
+    true,
+  );
+  assert.equal(
+    sent.some(({ key }) => key === "GET /api/engine/updates"),
+    false,
+  );
+});
+
+test("Settings hides the Updates badge for zero unread and fails quietly on count errors", async (t) => {
+  for (const [name, handler] of [
+    ["zero", () => ({ json: { unread_count: 0 } })],
+    ["error", () => ({ status: 503, json: { error: "unavailable" } })],
+  ] as const) {
+    await t.test(name, async (st) => {
+      const { page, sent } = await open(st, 1440, "dark", {
+        "GET /api/engine/updates/count": handler,
+      });
+      await page.goto(settingsPath);
+      await page.locator("#prefForm").waitFor();
+      const badge = page.locator("#navUnreadBadge");
+      assert.equal(await badge.isHidden(), true);
+      assert.equal(await badge.textContent(), "");
+      assert.equal(await badge.getAttribute("aria-label"), null);
+      assert.equal(
+        sent.some(({ key }) => key === "GET /api/engine/updates/count"),
+        true,
+      );
+      assert.equal(
+        sent.some(({ key }) => key === "GET /api/engine/updates"),
+        false,
+      );
+    });
+  }
+});
+
+test("reading on a filtered Updates tab refreshes the sidebar badge from the count endpoint and keeps last count on error", async (t) => {
+  let countCalls = 0;
+  const { page, sent } = await open(t, 1440, "dark", {
+    "GET /api/engine/updates": (request) => {
+      const tab = new URL(request.url()).searchParams.get("tab");
+      if (tab === "tour_feedback") {
+        return {
+          json: {
+            unread_count: 1,
+            updates: [{ ...unread, kind_label: "Tour feedback" }],
+            next_before: null,
+          },
+        };
+      }
+      return { status: 500, json: { error: "unexpected_full_feed" } };
+    },
+    "GET /api/engine/updates/count": () => {
+      countCalls += 1;
+      if (countCalls === 1) return { json: { unread_count: 4 } };
+      if (countCalls === 2) return { json: { unread_count: 3 } };
+      return { status: 503, json: { error: "unavailable" } };
+    },
+    "POST /api/engine/updates/read": () => ({
+      json: { ok: true, unread_count: 3, updates: [{ id: unread.source_id, read_at: "2026-11-21T12:00:00Z" }] },
+    }),
+    "POST /api/engine/updates/read-all": () => ({
+      json: { ok: true, cutoff: "2026-11-21T12:05:00Z", marked_count: 1 },
+    }),
+  });
+  await page.goto(`${updatesPath}&updates=tour_feedback`);
+  const badge = page.locator("#navUnreadBadge");
+  await page.locator("#navUnreadBadge[aria-label='4 unread notifications']").waitFor({ state: "attached" });
+  await page.getByRole("button", { name: "Mark read", exact: true }).click();
+  await page.locator("#navUnreadBadge[aria-label='3 unread notifications']").waitFor({ state: "attached" });
+  const failedRefresh = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/engine/updates/count" && response.status() === 503,
+  );
+  await page.getByRole("button", { name: "Mark all read", exact: true }).click();
+  await (await failedRefresh).text();
+  assert.equal(await badge.textContent(), "3");
+  assert.equal(await badge.getAttribute("aria-label"), "3 unread notifications");
+  assert.equal(
+    sent.some(({ key, search }) => key === "GET /api/engine/updates" && !search.includes("tab=tour_feedback")),
+    false,
+  );
+  assert.equal(sent.filter(({ key }) => key === "GET /api/engine/updates/count").length, 3);
 });
 
 test("Settings opens from the account menu and saves without showing a time zone", async (t) => {
