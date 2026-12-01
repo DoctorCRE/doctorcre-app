@@ -1417,6 +1417,7 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
     const nextDealsOnly = (pathname === '/api/engine/parties/search' && url.searchParams.has('role'))
       || /^\/api\/engine\/clients\/[^/]+\/leases$/.test(pathname)
       || /^\/api\/engine\/deals\/[^/]+\/parties(?:\/remove)?$/.test(pathname)
+      || /^\/api\/engine\/deals\/[^/]+\/field-restore(?:\/[^/]+\/undo)?$/.test(pathname)
       || introductionDoor;
     if (nextDealsOnly && (!await routeToEngine(env, DEALS) || !await routeToEngine(env, NEXT_DEAL_SAVES)))
       return json({ error: 'not_found' }, 404);

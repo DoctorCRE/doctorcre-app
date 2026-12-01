@@ -9,7 +9,6 @@ test.beforeEach(async ({ page }) => {
 test("Vendors filter by owner and search, and Clear filters brings everyone back", async ({ page }) => {
   await page.goto("/vendors?all=true");
   await expect(page.locator(".record-row").first()).toBeVisible();
-  await page.getByRole("button", { name: "Close Today", exact: true }).click();
   await page.locator('[data-owner="dell"]').click();
   await expect(page).toHaveURL(/owner=dell/);
   await page.locator('[data-owner="all"]').click();

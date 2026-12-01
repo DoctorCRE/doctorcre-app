@@ -214,3 +214,282 @@ test('Documents retries next pages and clears or disposes every in-flight state'
     }
   }
 });
+
+test('Documents compares filed offer rounds per property and models editable counteroffers', async t => {
+  const artifact = await temporaryDirectory('doctorcre-documents-offers-', t);
+  await buildArtifact({ root: fileURLToPath(new URL('../', import.meta.url)), outDir: artifact, commit: '1'.repeat(40) });
+  const server = await startFixtureServer({ env: { DOCTORCRE_FIXTURE_ROOT: `${artifact}/site` } });
+  t.after(() => server.stop());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+
+  const propA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const propB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const doc1 = '33333333-3333-4333-8333-333333333333';
+  const doc2 = '44444444-4444-4444-8444-444444444444';
+  const partyClient = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const partyLandlord = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const offers = [
+    {
+      id: '00000000-0000-4000-8000-000000000001',
+      deal_id: deal,
+      property_id: propA,
+      round: 1,
+      answers_round: null,
+      from_party_id: partyClient,
+      from_party_name: 'Demo Clinic',
+      from_role: 'client',
+      from_role_label: 'Client',
+      offered_at: '2026-01-02T15:00:00Z',
+      expires_on: null,
+      status: 'countered',
+      rent_per_sf_yr: 26.5,
+      nnn_per_sf_yr: null,
+      term_months: 48,
+      ti_per_sf: 0,
+      free_rent_months: 0,
+      escalation_pct: 0,
+      commencement_on: '2026-07-01',
+      commencement_days_after_delivery: null,
+      other_terms: null,
+      submarket_condition: null,
+      documents: [{ document_id: doc1, version: 1 }],
+      claims: [
+        {
+          claim_type: 'rent_floor',
+          claim_type_label: 'Rent floor',
+          floor_rent_per_sf_yr: 25.75,
+          quote: 'Twenty-five seventy-five is our floor.',
+          note: 'Heard on Tuesday call.',
+        },
+      ],
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000002',
+      deal_id: deal,
+      property_id: propB,
+      round: 2,
+      answers_round: null,
+      from_party_id: partyLandlord,
+      from_party_name: null,
+      from_role: 'listing_agent',
+      from_role_label: null,
+      offered_at: '2026-01-12T15:00:00Z',
+      expires_on: '2026-02-01',
+      status: 'open',
+      rent_per_sf_yr: 31,
+      nnn_per_sf_yr: 0,
+      term_months: 84,
+      ti_per_sf: null,
+      free_rent_months: 2,
+      escalation_pct: 3,
+      commencement_on: null,
+      commencement_days_after_delivery: 90,
+      other_terms: null,
+      submarket_condition: 'tight',
+      documents: [],
+      claims: [
+        {
+          claim_type: 'finality',
+          claim_type_label: 'Best and final',
+          floor_rent_per_sf_yr: null,
+          quote: 'Best and final from ownership.',
+          note: null,
+        },
+      ],
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000003',
+      deal_id: deal,
+      property_id: propA,
+      round: 3,
+      answers_round: 1,
+      from_party_id: partyClient,
+      from_party_name: 'Demo Clinic',
+      from_role: 'client',
+      from_role_label: 'Client',
+      offered_at: '2026-01-22T15:00:00Z',
+      expires_on: '2026-02-10',
+      status: 'open',
+      rent_per_sf_yr: 24.25,
+      nnn_per_sf_yr: 6.2,
+      term_months: 60,
+      ti_per_sf: 12.5,
+      free_rent_months: 1.5,
+      escalation_pct: 2.75,
+      commencement_on: null,
+      commencement_days_after_delivery: 0,
+      other_terms: 'Two 5-year renewal options',
+      submarket_condition: 'balanced',
+      documents: [{ document_id: doc2, version: 2 }],
+      claims: [],
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000099',
+      deal_id: other,
+      property_id: propA,
+      round: 9,
+      answers_round: null,
+      from_party_id: partyClient,
+      from_party_name: 'Wrong Deal Clinic',
+      from_role: 'client',
+      from_role_label: 'Client',
+      offered_at: '2026-01-30T15:00:00Z',
+      expires_on: null,
+      status: 'open',
+      rent_per_sf_yr: 99,
+      nnn_per_sf_yr: 9,
+      term_months: 120,
+      ti_per_sf: 50,
+      free_rent_months: 6,
+      escalation_pct: 4,
+      commencement_on: null,
+      commencement_days_after_delivery: null,
+      other_terms: 'Foreign deal round',
+      submarket_condition: null,
+      documents: [],
+      claims: [],
+    },
+  ];
+  const docs = [
+    { ...document, id: doc1, display_name: 'Demo LOI Round 1.pdf' },
+    { ...document, id: doc2, display_name: 'Demo Counter Round 3.pdf' },
+  ];
+
+  for (const width of [390, 1440]) {
+    for (const theme of ['light', 'dark']) {
+      await t.test(`offers and counteroffer ${width} ${theme}`, async () => {
+        const page = await browser.newPage({ viewport: { width, height: 1000 }, colorScheme: theme });
+        try {
+          const errors = [];
+          page.on('pageerror', error => errors.push(error.message));
+          await page.route('**/offers-harness', route => route.fulfill({
+            contentType: 'text/html',
+            body: `<!doctype html><html data-theme="${theme}"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/css/tokens.css"><link rel="stylesheet" href="/css/system.css"><link rel="stylesheet" href="/css/pipeline.css"><link rel="stylesheet" href="/css/deal-documents.css"></head><body><main></main></body></html>`,
+          }));
+          await page.goto(`${server.url}/offers-harness`);
+          await page.evaluate(async ({ dealId, offers, docs, propA, propB }) => {
+            const { mountDealDocuments } = await import('/js/ui-deal-documents.generated.js');
+            window.handoffNotes = [];
+            window.handoffEmails = [];
+            window.openedDocs = [];
+            window.offerPanel = mountDealDocuments(window.document.querySelector('main'), {
+              dealId,
+              dealName: 'Demo Dental Lease',
+              offers,
+              propertyLabels: { [propA]: '100 Example Road', [propB]: '200 Example Avenue' },
+              squareFeet: 2000,
+              commissionRatePct: 4,
+              onSaveDealNote(payload) { window.handoffNotes.push(payload); },
+              onDraftCounterEmail(payload) { window.handoffEmails.push(payload); },
+              onOpenDocument(documentId, version) { window.openedDocs.push({ documentId, version }); },
+              client: {
+                async listDealDocuments() {
+                  return { ok: true, schema_version: 'deal-documents.v1', documents: docs, has_more: false, next_cursor: null };
+                },
+              },
+            });
+          }, { dealId: deal, offers, docs, propA, propB });
+
+          const offersRegion = page.getByRole('region', { name: 'Filed offer rounds', exact: true });
+          await offersRegion.waitFor();
+
+          // Foreign deal round never appears.
+          assert.equal(await offersRegion.getByText('Wrong Deal Clinic').count(), 0);
+          assert.equal(await offersRegion.getByText('Round 9').count(), 0);
+
+          // Property groups render separately, no cross-property diff on Property B Round 2.
+          const groupA = offersRegion.locator(`[data-offer-property="${propA}"]`);
+          const groupB = offersRegion.locator(`[data-offer-property="${propB}"]`);
+          await groupA.getByText('100 Example Road').waitFor();
+          await groupB.getByText('200 Example Avenue').waitFor();
+          assert.equal(await groupA.locator('[data-offer-round]').count(), 2);
+          assert.equal(await groupB.locator('[data-offer-round]').count(), 1);
+          assert.equal(await groupB.locator('[data-term-changed="true"]').count(), 0);
+
+          // Property A Round 3 marks changes vs Round 1 and preserves 0 vs unknown.
+          assert.ok((await groupA.locator('[data-term-changed="true"]').count()) >= 6);
+          assert.ok((await groupA.textContent()).includes('$0.00/SF'));
+          assert.ok((await groupA.textContent()).includes('0 days after delivery'));
+          assert.ok((await groupB.textContent()).includes('$0.00/SF/yr'));
+          assert.ok((await groupA.textContent()).includes('Rent floor'));
+          assert.ok((await groupA.textContent()).includes('$25.75/SF/yr'));
+          assert.ok((await groupA.textContent()).includes('Twenty-five seventy-five is our floor.'));
+          assert.ok((await groupB.textContent()).includes('Best and final'));
+
+          // Linked document opens via callback.
+          await groupA.getByRole('button', { name: /Demo Counter Round 3\.pdf/ }).click();
+          assert.deepEqual(await page.evaluate(() => window.openedDocs), [{ documentId: doc2, version: 2 }]);
+
+          // Mobile and desktop have zero horizontal page overflow.
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+          // Start editable counteroffer from Round 3 without mutating the filed round.
+          await groupA.getByRole('button', { name: 'Try terms from Round 3' }).click();
+          const modeler = page.getByRole('region', { name: 'Try counteroffer terms', exact: true });
+          await modeler.waitFor();
+
+          const rentInput = modeler.getByLabel('Base rent ($/SF/yr)');
+          const tiInput = modeler.getByLabel('TI allowance ($/SF)');
+          const freeRentInput = modeler.getByLabel('Free rent (months)');
+          const escInput = modeler.getByLabel('Annual escalation (%)');
+          await rentInput.fill('22');
+          await tiInput.fill('20');
+          await freeRentInput.fill('3');
+          await escInput.fill('0');
+
+          // Filed Round 3 column stays intact at $24.25/SF/yr.
+          assert.ok((await groupA.locator('[data-offer-round="3"]').textContent()).includes('$24.25/SF/yr'));
+          // Modeler shows live deterministic total TI ($40,000) and net effective rent.
+          assert.ok((await modeler.textContent()).includes('$40,000'));
+
+          // Clearing TI marks TI total & net effective rent as unknown (never invents 0).
+          await tiInput.fill('');
+          assert.equal(await modeler.locator('[data-estimate="tiTotal"]').getAttribute('data-unknown'), 'true');
+          assert.equal(await modeler.locator('[data-estimate="netEffectiveRentPerSfYr"]').getAttribute('data-unknown'), 'true');
+          // Setting TI back to 0 displays $0 (distinct from unknown).
+          await tiInput.fill('0');
+          assert.equal(await modeler.locator('[data-estimate="tiTotal"]').getAttribute('data-unknown'), 'false');
+          assert.ok((await modeler.locator('[data-estimate="tiTotal"]').textContent()).includes('$0'));
+
+          // Explicit handoff actions fire callbacks without changing filed round.
+          await modeler.getByRole('button', { name: 'Save as deal note' }).click();
+          await modeler.getByRole('button', { name: 'Draft counter email' }).click();
+          const handoffs = await page.evaluate(() => ({ notes: window.handoffNotes, emails: window.handoffEmails }));
+          assert.equal(handoffs.notes.length, 1);
+          assert.equal(handoffs.notes[0].baseRound, 3);
+          assert.match(handoffs.notes[0].text, /\$22\.00\/SF\/yr/);
+          assert.equal(handoffs.emails.length, 1);
+          assert.equal(handoffs.emails[0].baseRound, 3);
+          assert.match(handoffs.emails[0].body, /Round 3/);
+
+          // Still fits viewport width with counteroffer modeler and email draft open.
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+          // Session invalidation clears offers and counteroffer state.
+          await page.evaluate(() => window.dispatchEvent(new Event('doctorcre-session-invalidated')));
+          assert.equal(await page.getByRole('region', { name: 'Filed offer rounds', exact: true }).count(), 0);
+          assert.equal(await page.getByRole('region', { name: 'Try counteroffer terms', exact: true }).count(), 0);
+
+          await page.evaluate(() => window.offerPanel.dispose());
+
+          // Standalone mountDealOfferRounds renders empty state, updates, and retires on session expiry.
+          await page.evaluate(async ({ dealId, offers }) => {
+            const { mountDealOfferRounds } = await import('/js/ui-deal-documents.generated.js');
+            window.standaloneOffers = mountDealOfferRounds(window.document.querySelector('main'), { dealId, offers: [] });
+            window.nextOffersSample = offers;
+          }, { dealId: deal, offers });
+          await page.getByText('No offer rounds filed for this deal.', { exact: true }).waitFor();
+          await page.evaluate(() => window.standaloneOffers.update(window.nextOffersSample));
+          await page.getByRole('region', { name: 'Filed offer rounds', exact: true }).getByRole('heading', { name: 'Round 3', exact: true }).waitFor();
+          await page.evaluate(() => window.dispatchEvent(new Event('doctorcre-session-invalidated')));
+          assert.equal(await page.getByRole('region', { name: 'Filed offer rounds', exact: true }).count(), 0);
+          await page.evaluate(() => window.standaloneOffers.dispose());
+          assert.deepEqual(errors, []);
+        } finally {
+          await page.close();
+        }
+      });
+    }
+  }
+});
