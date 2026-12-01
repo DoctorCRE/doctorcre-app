@@ -668,3 +668,42 @@ for (const width of [390, 1440]) {
     }
   }
 }
+
+test("Q08: hidden background browser tab sends zero GET or POST /visits until visibilityState becomes visible", async (t) => {
+  const page = await openHarness(t);
+  const requests: string[] = [];
+  await page.route(`${origin}/api/engine/records/**`, async (route) => {
+    requests.push(route.request().method());
+    if (route.request().method() === "GET") {
+      await route.fulfill({ json: makeSnapshot("deal") });
+      return;
+    }
+    await route.fulfill({ json: ackPayload("deal", IDS.deal, "701") });
+  });
+
+  await page.evaluate(() => {
+    let state: DocumentVisibilityState = "hidden";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => state,
+    });
+    Reflect.set(window, "__setVisibilityState", (next: DocumentVisibilityState) => {
+      state = next;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  });
+
+  await mountInPage(page, { recordKind: "deal", recordId: IDS.deal, mode: "overview", visible: true });
+
+  await page.waitForTimeout(150);
+  assert.deepEqual(requests, [], "Hidden browser tab must send zero GET or POST /visits requests");
+
+  await page.evaluate(() => {
+    const setVisibility = Reflect.get(window, "__setVisibilityState");
+    if (typeof setVisibility !== "function") throw new Error("Missing visibility helper");
+    setVisibility("visible");
+  });
+
+  await expect(page.getByText("Since your last visit")).toBeVisible();
+  await expect.poll(() => requests).toEqual(["GET", "POST"]);
+});

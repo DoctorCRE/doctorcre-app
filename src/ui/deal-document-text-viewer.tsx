@@ -7,6 +7,7 @@ import type {
   DealNoteCitationReceipt,
   DocumentClauseContext,
   DocumentTextClient,
+  EngineDocumentExtraction,
   ProducedDocumentExtraction,
   TextChunk,
   TextIdentity,
@@ -26,8 +27,10 @@ type EngineDocumentTextViewerProps = {
   dealId: string;
   documentId: string;
   filename: string;
+  initialExtraction?: EngineDocumentExtraction | undefined;
   initialExtractionId?: string | null | undefined;
   initialPage?: number | undefined;
+  hideHeader?: boolean | undefined;
   client: DealClauseCommentsClient;
   onClose(): void;
   onNoteFiled?: ((receipt: DealNoteCitationReceipt) => void) | undefined;
@@ -63,18 +66,38 @@ function EngineDocumentTextViewer({
   dealId,
   documentId,
   filename,
+  initialExtraction,
   initialExtractionId = null,
   initialPage = 1,
+  hideHeader = false,
   client,
   onClose,
   onNoteFiled,
   onAskDoc,
   onEmailDraftPrepared,
 }: EngineDocumentTextViewerProps) {
-  const [viewerState, setViewerState] = useState<EngineViewerState>({ kind: "loading" });
-  const [latestExtractionId, setLatestExtractionId] = useState<string | null>(null);
-  const [pageNumber, setPageNumber] = useState(Math.max(1, initialPage));
-  const [pageInput, setPageInput] = useState(String(Math.max(1, initialPage)));
+  const [viewerState, setViewerState] = useState<EngineViewerState>(() => {
+    if (!initialExtraction) return { kind: "loading" };
+    if (initialExtraction.extraction_id === null || initialExtraction.pages.length === 0) return { kind: "no_text" };
+    return {
+      kind: "ready",
+      extraction: {
+        document_id: initialExtraction.document_id,
+        content_hash: initialExtraction.content_hash,
+        extraction_id: initialExtraction.extraction_id,
+        pages: initialExtraction.pages,
+      },
+    };
+  });
+  const [latestExtractionId, setLatestExtractionId] = useState<string | null>(() =>
+    initialExtraction && initialExtractionId === null ? initialExtraction.extraction_id : null,
+  );
+  const initialClampedPage =
+    initialExtraction && initialExtraction.pages.length > 0
+      ? Math.max(1, Math.min(initialExtraction.pages.length, initialPage))
+      : Math.max(1, initialPage);
+  const [pageNumber, setPageNumber] = useState(initialClampedPage);
+  const [pageInput, setPageInput] = useState(String(initialClampedPage));
   const [selection, setSelection] = useState<ClauseAnchor | null>(null);
   const [highlight, setHighlight] = useState<{ page: number; start: number; end: number } | null>(null);
   const pageInputId = useId();
@@ -86,6 +109,7 @@ function EngineDocumentTextViewer({
     retired: false,
   });
   const lastRequestedExtractionRef = useRef<string | null>(initialExtractionId);
+  const preloadedExtractionRef = useRef(Boolean(initialExtraction));
 
   const clearViewer = useCallback((nextState: "expired" | "unavailable" | "loading") => {
     requestRef.current.generation += 1;
@@ -161,16 +185,18 @@ function EngineDocumentTextViewer({
   );
 
   useEffect(() => {
-    headingRef.current?.focus();
+    if (!hideHeader) headingRef.current?.focus();
     const retire = () => clearViewer("expired");
     window.addEventListener("doctorcre-session-invalidated", retire);
-    void loadExtraction(initialExtractionId, initialPage, null);
+    if (!preloadedExtractionRef.current) {
+      void loadExtraction(initialExtractionId, initialPage, null);
+    }
     return () => {
       requestRef.current.retired = true;
       requestRef.current.controller?.abort();
       window.removeEventListener("doctorcre-session-invalidated", retire);
     };
-  }, [clearViewer, initialExtractionId, initialPage, loadExtraction]);
+  }, [clearViewer, hideHeader, initialExtractionId, initialPage, loadExtraction]);
 
   const activeExtraction = viewerState.kind === "ready" ? viewerState.extraction : null;
   const activePageText = activeExtraction?.pages[pageNumber - 1] ?? "";
@@ -203,21 +229,23 @@ function EngineDocumentTextViewer({
 
   return (
     <section aria-label="Document text and clause comments" className="clause-viewer">
-      <header className="clause-viewer-head">
-        <h2 ref={headingRef} tabIndex={-1}>
-          {viewerState.kind === "expired" ? "Document text" : filename}
-        </h2>
-        <button
-          type="button"
-          className="clause-btn"
-          onClick={() => {
-            clearViewer("expired");
-            onClose();
-          }}
-        >
-          Close document text
-        </button>
-      </header>
+      {!hideHeader && (
+        <header className="clause-viewer-head">
+          <h2 ref={headingRef} tabIndex={-1}>
+            {viewerState.kind === "expired" ? "Document text" : filename}
+          </h2>
+          <button
+            type="button"
+            className="clause-btn"
+            onClick={() => {
+              clearViewer("expired");
+              onClose();
+            }}
+          >
+            Close document text
+          </button>
+        </header>
+      )}
 
       {isViewingEarlierExtraction && (
         <div className="clause-viewer-banner" role="status">
@@ -338,8 +366,10 @@ export function DocumentTextViewer({
   clauseComments?:
     | {
         client: DealClauseCommentsClient;
+        initialExtraction?: EngineDocumentExtraction | undefined;
         initialExtractionId?: string | null | undefined;
         initialPage?: number | undefined;
+        hideHeader?: boolean | undefined;
         onNoteFiled?: ((receipt: DealNoteCitationReceipt) => void) | undefined;
         onAskDoc?: ((context: DocumentClauseContext, question: string) => void | Promise<void>) | undefined;
         onEmailDraftPrepared?: ((receipt: ClauseEmailDraftReceipt) => void) | undefined;
@@ -352,8 +382,10 @@ export function DocumentTextViewer({
         dealId={source.deal_id}
         documentId={source.attachment_id}
         filename={source.filename}
+        initialExtraction={clauseComments.initialExtraction}
         initialExtractionId={clauseComments.initialExtractionId}
         initialPage={clauseComments.initialPage}
+        hideHeader={clauseComments.hideHeader}
         client={clauseComments.client}
         onClose={onClose}
         onNoteFiled={clauseComments.onNoteFiled}

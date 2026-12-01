@@ -1515,7 +1515,7 @@ for (const [scenario, documentText, message] of [
       assert.deepEqual(await sections.locator("pre").allTextContents(), documentText);
       assert.ok((await dialog.getByRole("region", { name: "Page 2" }).locator("pre").boundingBox())?.height);
     }
-    assert.equal(partnerReads.get(documentTextPath), `${cookieName}=first`);
+    assert.equal(partnerReads.get(`${documentTextPath}?include_extraction=true`), `${cookieName}=first`);
     assert.deepEqual(legacyReads, []);
     await dialog.getByRole("button", { name: "Close document text" }).click();
     await dialog.waitFor({ state: "hidden" });

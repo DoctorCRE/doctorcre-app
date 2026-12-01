@@ -243,3 +243,10 @@
   font-weight: var(--font-weight-strong);
   text-decoration: underline;
 }
+
+[data-since-last-visit-changed] {
+  outline: var(--hairline-width) solid var(--status-info);
+  outline-offset: 2px;
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+}

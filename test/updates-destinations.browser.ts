@@ -2132,6 +2132,34 @@ test("SP-V9 Updates: unsupported-parent fallback and separate filing review, fil
           thread: [{ activity_id: filingActivity, body: "Exact lease exhibit.", happened_at: seen.activity_at }],
         },
       }),
+      [`GET /api/engine/records/deal/${deal}/visits`]: () => ({
+        json: {
+          record_kind: "deal",
+          record_id: deal,
+          baseline: false,
+          last_seen_change_id: "10",
+          last_seen_at: "2026-11-19T12:00:00.000Z",
+          baseline_established_at: "2026-11-18T12:00:00.000Z",
+          snapshot_change_id: "17",
+          snapshot_receipt: "receipt-deal-17",
+          unseen_count: 1,
+          has_more: false,
+          changed_fields: ["phase"],
+          changes: [],
+        },
+      }),
+      [`POST /api/engine/records/deal/${deal}/visits`]: () => ({
+        json: {
+          ok: true,
+          record_kind: "deal",
+          record_id: deal,
+          baseline_established: false,
+          last_seen_change_id: "17",
+          last_seen_at: "2026-11-20T18:00:00.000Z",
+          baseline_established_at: "2026-11-18T12:00:00.000Z",
+          acknowledged_count: 1,
+        },
+      }),
     },
     true,
     900,
@@ -2161,13 +2189,14 @@ test("SP-V9 Updates: unsupported-parent fallback and separate filing review, fil
   await unlinkedFiling.click();
   assert.equal(await page.getByRole("dialog").count(), 0);
 
+  const visitPostKey = `POST /api/engine/records/deal/${deal}/visits`;
   sent.length = 0;
   await list.getByRole("button", { name: "Lease exhibit", exact: true }).click();
   await panel.getByText("Exact lease exhibit.", { exact: true }).waitFor();
-  assert.equal(
-    sent.some(({ key }) => key.startsWith("POST ")),
-    false,
-    "opening a filing beside triggers no check, update mark, or visit ack",
+  assert.deepEqual(
+    sent.filter(({ key }) => key.startsWith("POST ") && key !== visitPostKey).map(({ key }) => key),
+    [],
+    "opening a filing beside triggers no filing check or Updates read mark",
   );
   await panel.getByRole("button", { name: "Close record" }).click();
   await panel.waitFor({ state: "hidden" });
@@ -2186,10 +2215,10 @@ test("SP-V9 Updates: unsupported-parent fallback and separate filing review, fil
   sent.length = 0;
   await feedbackRow.click();
   await panel.getByRole("heading", { name: "Example Dental", exact: true }).waitFor();
-  assert.equal(
-    sent.some(({ key }) => key.startsWith("POST ")),
-    false,
-    "opening a row beside sends no read mark or visit ack",
+  assert.deepEqual(
+    sent.filter(({ key }) => key.startsWith("POST ") && key !== visitPostKey).map(({ key }) => key),
+    [],
+    "opening a row beside sends no Updates read mark or filing check",
   );
   await panel.getByRole("button", { name: "Close record" }).click();
   await panel.waitFor({ state: "hidden" });

@@ -5463,6 +5463,37 @@ for (const width of [1440, 1280, 390]) {
             return Response.json({ ...result, detail: { ...detail(exact), correspondence: filed } });
           }
           if (pathname === "/api/engine/quiet-follow-ups") return Response.json(emptyQuietFollowUps());
+          const leadVisitMatch = /^\/api\/engine\/records\/lead\/([^/]+)\/visits$/.exec(pathname);
+          if (leadVisitMatch) {
+            const recordId = leadVisitMatch[1];
+            return Response.json(
+              request.method === "GET"
+                ? {
+                    record_kind: "lead",
+                    record_id: recordId,
+                    baseline: false,
+                    last_seen_change_id: "1",
+                    last_seen_at: created_at,
+                    baseline_established_at: created_at,
+                    snapshot_change_id: "1",
+                    snapshot_receipt: `receipt-lead-${recordId}`,
+                    unseen_count: 0,
+                    has_more: false,
+                    changed_fields: [],
+                    changes: [],
+                  }
+                : {
+                    ok: true,
+                    record_kind: "lead",
+                    record_id: recordId,
+                    baseline_established: false,
+                    last_seen_change_id: "1",
+                    last_seen_at: created_at,
+                    baseline_established_at: created_at,
+                    acknowledged_count: 0,
+                  },
+            );
+          }
           if (pathname.includes("/skill-sessions/")) {
             assert.equal(pathname, `/api/engine/doc/skill-sessions/lead/${first.id}/lead_outreach`);
             if (request.method === "POST") {

@@ -1,7 +1,16 @@
 import { useId, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import type { DocumentTextClient } from "./deal-document-text";
+import {
+  type ClauseEmailDraftReceipt,
+  createDealClauseCommentsClient,
+  type DealNoteCitationReceipt,
+  type DocumentClauseContext,
+  type DocumentTextClient,
+  type EngineDocumentExtraction,
+  type EngineRequestFn,
+  parseEngineDocumentExtraction,
+} from "./deal-document-text";
 import { DocumentTextViewer } from "./deal-document-text-viewer";
 import {
   buildCounterofferEmail,
@@ -714,15 +723,90 @@ export function mountDealOfferRounds(element: Element, options: MountDealOfferRo
   render();
 
   return {
-    update(nextOffers: readonly unknown[]) {
+    update(
+      nextOffers: readonly unknown[],
+      nextMeta?: {
+        propertyLabels?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+        documentNames?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+      },
+    ) {
       if (disposed || expired) return;
-      currentOptions = { ...currentOptions, offers: nextOffers };
+      currentOptions = {
+        ...currentOptions,
+        offers: nextOffers,
+        ...(nextMeta?.propertyLabels ? { propertyLabels: nextMeta.propertyLabels } : {}),
+        ...(nextMeta?.documentNames ? { documentNames: nextMeta.documentNames } : {}),
+      };
       render();
     },
     dispose() {
       disposed = true;
       expired = true;
       view?.removeEventListener("doctorcre-session-invalidated", expire);
+      root.unmount();
+    },
+  };
+}
+
+export type MountEngineDocumentTextViewerOptions = {
+  dealId: string;
+  documentId: string;
+  filename: string;
+  request: EngineRequestFn;
+  initialExtraction?: unknown;
+  initialExtractionId?: string | null | undefined;
+  initialPage?: number | undefined;
+  hideHeader?: boolean | undefined;
+  onClose(): void;
+  onNoteFiled?: ((receipt: DealNoteCitationReceipt) => void) | undefined;
+  onAskDoc?: ((context: DocumentClauseContext, question: string) => void | Promise<void>) | undefined;
+  onEmailDraftPrepared?: ((receipt: ClauseEmailDraftReceipt) => void) | undefined;
+};
+
+export function mountEngineDocumentTextViewer(element: Element, options: MountEngineDocumentTextViewerOptions) {
+  if (!uuid.test(options.dealId) || !uuid.test(options.documentId)) throw Error("Invalid document target");
+  const root = createRoot(element);
+  const client = createDealClauseCommentsClient(options.request);
+  const initialExtraction: EngineDocumentExtraction | undefined =
+    options.initialExtraction !== undefined
+      ? parseEngineDocumentExtraction(options.initialExtraction, {
+          document_id: options.documentId,
+          ...(options.initialExtractionId ? { extraction_id: options.initialExtractionId } : {}),
+        })
+      : undefined;
+  let disposed = false;
+
+  flushSync(() =>
+    root.render(
+      <DocumentTextViewer
+        source={{
+          deal_id: options.dealId.toLowerCase(),
+          attachment_id: options.documentId.toLowerCase(),
+          content_hash: initialExtraction?.content_hash ?? "0".repeat(64),
+          filename: options.filename,
+        }}
+        client={{
+          readDealDocumentText: () => Promise.reject(Error("Legacy text reader unavailable")),
+        }}
+        clauseComments={{
+          client,
+          initialExtraction,
+          initialExtractionId: options.initialExtractionId ?? null,
+          initialPage: options.initialPage ?? 1,
+          hideHeader: options.hideHeader ?? false,
+          onNoteFiled: options.onNoteFiled,
+          onAskDoc: options.onAskDoc,
+          onEmailDraftPrepared: options.onEmailDraftPrepared,
+        }}
+        onClose={options.onClose}
+      />,
+    ),
+  );
+
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
       root.unmount();
     },
   };

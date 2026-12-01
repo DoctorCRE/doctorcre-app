@@ -826,7 +826,7 @@ test("Deal Workbench and Side Panel engine routes forward cleanly with session a
     ["POST", `/api/engine/deals/${dealId}/documents/${docId}/comments/${commentId}/delete`],
     ["POST", `/api/engine/deals/${dealId}/documents/${docId}/notes`],
     ["POST", `/api/engine/deals/${dealId}/document-comments/email-draft`],
-    ["POST", `/api/engine/deals/${dealId}/clause-email-draft`],
+    ["GET", "/api/engine/deals/step-owners"],
     ["GET", `/api/engine/records/deal/${dealId}/visits`],
     ["POST", `/api/engine/records/deal/${dealId}/visits`],
     ["GET", `/api/engine/records/lead/${dealId}/visits`],
@@ -859,4 +859,39 @@ test("Deal Workbench and Side Panel engine routes forward cleanly with session a
     assert.deepEqual(forwarded.at(-1), [method, path, cookie, method === "POST" ? csrf : null], `${method} ${path}`);
   }
   assert.equal(forwarded.length, routes.length);
+});
+
+test("field-restore routes stay gated behind deals-saves-from-engine under legacy sign-in", async () => {
+  const dealId = "00000000-0000-4000-8000-000000000011";
+  const receiptId = "00000000-0000-4000-8000-000000000014";
+  let forwarded = 0;
+  const switches = new Map([["deals-from-engine", "on"], ["deals-saves-from-engine", "off"]]);
+  const env = {
+    ...environment(),
+    ENGINE_ROUTING: { get: async (key) => switches.get(key) ?? null },
+    ENGINE: {
+      async fetch() {
+        forwarded += 1;
+        return Response.json({ ok: true });
+      },
+    },
+  };
+  for (const path of [
+    `/api/engine/deals/${dealId}/field-restore`,
+    `/api/engine/deals/${dealId}/field-restore/${receiptId}/undo`,
+  ]) {
+    const blocked = await handleDoctorcreRequest(request(path, { method: "POST", body: "{}" }), env);
+    assert.equal(blocked.status, 404, `blocked ${path}`);
+  }
+  assert.equal(forwarded, 0);
+
+  switches.set("deals-saves-from-engine", "on");
+  for (const path of [
+    `/api/engine/deals/${dealId}/field-restore`,
+    `/api/engine/deals/${dealId}/field-restore/${receiptId}/undo`,
+  ]) {
+    const allowed = await handleDoctorcreRequest(request(path, { method: "POST", body: "{}" }), env);
+    assert.equal(allowed.status, 200, `allowed ${path}`);
+  }
+  assert.equal(forwarded, 2);
 });

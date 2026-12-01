@@ -112,12 +112,16 @@ export function createSessionBoundary({ fetchImpl, invalidate, epoch = () => '',
         }
         const response = await fetchImpl(path, { ...init, headers, cache: 'no-store', redirect: 'error', signal: controller.signal }, { waitForBudget });
         if (response.status === 403 && recheckForbidden) {
-          // A refused write can leave the current session valid.
-          void response.body?.cancel().catch(() => {});
+          // A refused write can leave the current session valid; preserve its error body once verified.
+          const bytes = await response.arrayBuffer();
           try { await verify({ fresh: true, waitForBudget }); }
           catch { revoke(); throw failure(); }
           current(ticket, startedEpoch);
-          return new Response(null, { status: 403 });
+          return new Response(bytes.byteLength ? bytes : null, {
+            status: 403,
+            statusText: response.statusText,
+            headers: response.headers,
+          });
         }
         // Even an older read's denial revokes the entire view.
         if ([401,403].includes(response.status)) { revoke(); throw failure(); }

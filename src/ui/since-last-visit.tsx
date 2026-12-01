@@ -994,7 +994,10 @@ export function mountSinceLastVisit(container: HTMLElement, initial: SinceLastVi
   const controller = createSinceLastVisitController({
     ...initial,
     checkVisible: () =>
-      container.isConnected && !container.closest("[hidden]") && !container.closest("dialog:not([open])"),
+      container.ownerDocument.visibilityState === "visible" &&
+      container.isConnected &&
+      !container.closest("[hidden]") &&
+      !container.closest("dialog:not([open])"),
   });
 
   function render() {
@@ -1017,6 +1020,15 @@ export function mountSinceLastVisit(container: HTMLElement, initial: SinceLastVi
     "doctorcre-session-invalidated",
     () => {
       controller.clear();
+    },
+    { signal: lifetime.signal },
+  );
+  // eslint-disable-next-line no-restricted-syntax -- Defers initial visit reads until a background tab becomes visible (Q08); one load on hidden-to-visible transition.
+  container.ownerDocument.addEventListener(
+    "visibilitychange",
+    () => {
+      if (disposed || container.ownerDocument.visibilityState !== "visible") return;
+      controller.setVisible(current.visible !== false);
     },
     { signal: lifetime.signal },
   );

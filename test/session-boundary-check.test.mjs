@@ -163,3 +163,31 @@ test('F01: a retained operation cannot replace its original session token with t
  await assert.rejects(boundary.fetch('/mcp', {method:'POST', headers:{'x-carr-csrf':'synthetic-joe'}}), {code:'authentication_required'});
  assert.equal(sent, 0);
 });
+
+test('recheckForbidden preserves 403 error payload when session stays valid and revokes when session ends', async () => {
+ let invalidated = false;
+ let activeSession = session('joe');
+ const boundary = createSessionBoundary({
+   invalidate() { invalidated = true; },
+   fetchImpl: async (path) => {
+     if (path === '/auth/session') {
+       if (!activeSession) return new Response('{}', { status: 401 });
+       return Response.json(activeSession);
+     }
+     return Response.json({ error: 'AUTHORIZATION_REFUSED' }, { status: 403 });
+   },
+ });
+ const refused = await boundary.fetch('/api/engine/deals/x/documents/y/comments/z/edit', { method: 'POST' }, { recheckForbidden: true });
+ assert.equal(refused.status, 403);
+ assert.deepEqual(await refused.json(), { error: 'AUTHORIZATION_REFUSED' });
+ assert.equal(invalidated, false);
+ assert.equal(boundary.revoked, false);
+
+ activeSession = null;
+ await assert.rejects(
+   boundary.fetch('/api/engine/deals/x/documents/y/comments/z/edit', { method: 'POST' }, { recheckForbidden: true }),
+   { code: 'authentication_required' },
+ );
+ assert.equal(invalidated, true);
+ assert.equal(boundary.revoked, true);
+});

@@ -1100,14 +1100,13 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       const unchanged = JSON.stringify(state.detail) === JSON.stringify(detail);
       state.detail = detail;
       if (!unchanged || !researchView) paintDetail(detail, intent);
-      if (open && !intent && id === linkedLeadId) $("detailBody").querySelector("[data-linked-entry]")?.focus();
-      else if (email) {
-        const entry = $("detailBody").querySelector(`.correspondence details[data-entry-key="${CSS.escape(email)}"]`);
-        if (entry) {
-          entry.open = true;
-          entry.querySelector("summary")?.focus();
-        }
-      } else if (open && !focusStage) {
+      const linkedEntry = open && !intent && id === linkedLeadId ? $("detailBody").querySelector("[data-linked-entry]") : null;
+      const emailEntry = email ? $("detailBody").querySelector(`.correspondence details[data-entry-key="${CSS.escape(email)}"]`) : null;
+      if (linkedEntry) linkedEntry.focus();
+      if (emailEntry) {
+        emailEntry.open = true;
+        emailEntry.querySelector("summary")?.focus();
+      } else if (!linkedEntry && open && !focusStage) {
         $("detailTitle").focus({ preventScroll: true });
       }
       state.resumeDetail = null;
@@ -1618,6 +1617,6 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   // eslint-disable-next-line no-restricted-syntax -- Hidden-state events only clear lead identity, document context, and drag state; they perform no HTTP reads.
   doc.addEventListener("visibilitychange", resume);
   auto.refresh();
-  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; invalidatePrivateView(); reopenLastRecord?.dispose(); unbindQuickMenu(); boardResize?.disconnect(); auto.dispose(); phoneLeads?.removeEventListener("change", onPhoneChange); doc.removeEventListener("keydown", onNonModalEscape); win.removeEventListener("popstate", onPopstate); win.removeEventListener("doctorcre-session-invalidated", invalidatePrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
+  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; invalidatePrivateView(); disposeLeadSinceLastVisit(); reopenLastRecord?.dispose(); unbindQuickMenu(); boardResize?.disconnect(); auto.dispose(); phoneLeads?.removeEventListener("change", onPhoneChange); doc.removeEventListener("keydown", onNonModalEscape); win.removeEventListener("popstate", onPopstate); win.removeEventListener("doctorcre-session-invalidated", disposeLeadSinceLastVisit); win.removeEventListener("doctorcre-session-invalidated", invalidatePrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
 }
 if (typeof document !== "undefined" && document.getElementById("leadBoard")) mountLeadsWorkspace();
