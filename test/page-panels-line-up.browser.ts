@@ -96,6 +96,12 @@ async function open(
   await context.addInitScript(
     (saved) => {
       for (const [key, value] of Object.entries(saved)) localStorage.setItem(key, value);
+      const seen: string[] = [];
+      Reflect.set(globalThis, "__firstTodaySeen", seen);
+      new MutationObserver(() => {
+        const value = document.documentElement?.getAttribute("data-first-today");
+        if (value !== null && value !== undefined) seen.push(value);
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-first-today"] });
     },
     {
       "doctorcre-session-binding-v1": binding,
@@ -396,3 +402,14 @@ for (const width of [1280, 1440]) {
     await page.screenshot({ path: `${shots}/ask-doc-${width}.png` });
   });
 }
+
+test("drawn pages never flash data-first-today during boot with stale preferences", async (t) => {
+  for (const path of ["/deals", "/clients"]) {
+    const { page } = await open(t, path, 1280, { [`doctorcre:today:${path}`]: "open" });
+    const seen = await page.evaluate(() => {
+      const recorded: unknown = Reflect.get(globalThis, "__firstTodaySeen");
+      return Array.isArray(recorded) ? recorded : [];
+    });
+    assert.deepEqual(seen, [], `${path} never sets data-first-today during boot`);
+  }
+});

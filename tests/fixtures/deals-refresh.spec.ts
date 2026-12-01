@@ -128,32 +128,51 @@ test("a Client portal link keeps Overview selected when the deal read fails", as
   await expect(overview).toBeVisible();
 });
 
-for (const path of [local, national, "/search?mode=live", "/notifications?mode=live"]) {
+for (const [path, ready] of [
+  [local, "#boardAsOf"],
+  [national, "#syncStatus"],
+  ["/search?mode=live", "#appSyncTime"],
+  ["/notifications?mode=live", "#feedState"],
+] as const) {
   test(`switch on skips the legacy feed at ${path}`, async ({ page }) => {
     const requests = await mockReads(page);
     await page.goto(server.url + path);
-    await expect(page.locator("#appSyncTime")).toHaveText(updated);
+    if (ready === "#feedState") {
+      await expect(page.locator(ready)).toHaveAttribute("data-state", /^(?!loading$)/);
+    } else {
+      await expect(page.locator(ready)).toHaveText(updated);
+    }
     expect(requests.feed).toBe(0);
     await expect(page.locator("#receiptsOpen, #receiptsJump")).toBeHidden();
   });
 }
 
-for (const [name, path] of [
-  ["Local Deals", local],
-  ["National Accounts", national],
-] as const) {
-  test(`${name} hides its moves slot outside the pulse wrapper when Deals switches are on`, async ({ page }) => {
-    await mockReads(page, { savesFromEngine: true });
-    await page.goto(server.url + path);
-    await expect(page.locator("#appSyncTime")).toHaveText(updated);
-    const moves = page.locator('[data-layout-slot="moves"]');
-    await moves.evaluate((slot) => {
-      slot.removeAttribute("hidden");
-      document.body.append(slot);
-    });
-    await expect(moves).toHaveCSS("display", "none");
+test("Local Deals hides legacy recent changes when Deals switches are on", async ({ page }) => {
+  await mockReads(page, { savesFromEngine: true });
+  await page.goto(server.url + local);
+  await expect(page.locator("#boardAsOf")).toHaveText(updated);
+  await expect(page.locator('[data-layout-slot="moves"]')).toHaveCount(0);
+  const opener = page.locator("#receiptsOpen");
+  await opener.evaluate((node) => {
+    node.removeAttribute("hidden");
+    document.body.append(node);
   });
-}
+  await expect(opener).toHaveCSS("display", "none");
+});
+
+test("National Accounts hides its moves slot outside the pulse wrapper when Deals switches are on", async ({
+  page,
+}) => {
+  await mockReads(page, { savesFromEngine: true });
+  await page.goto(server.url + national);
+  await expect(page.locator("#syncStatus")).toHaveText(updated);
+  const moves = page.locator('[data-layout-slot="moves"]');
+  await moves.evaluate((slot) => {
+    slot.removeAttribute("hidden");
+    document.body.append(slot);
+  });
+  await expect(moves).toHaveCSS("display", "none");
+});
 
 test("Notifications hides Who did what once old activity is retired", async ({ page }) => {
   await mockReads(page);
@@ -178,7 +197,6 @@ test("an open Notifications tab stops reaching CARR after the switch flips", asy
   const requests = await mockReads(page, { engine: false });
   await page.goto(server.url + "/notifications?mode=live");
   await expect(page.getByText("No recent activity", { exact: true })).toBeVisible();
-  await expect(page.locator("#appSyncTime")).toHaveText(updated);
   requests.engine = true;
   const forwarded = requests.forwarded;
   const feed = requests.feed;

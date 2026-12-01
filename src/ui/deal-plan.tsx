@@ -703,16 +703,7 @@ function PlanScreen(props: Inputs) {
       statusHost,
     );
   const detail = selected && (
-    <section
-      className="deal-plan-details"
-      aria-label={selected.name}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open]")) {
-          event.preventDefault();
-          closeItem();
-        }
-      }}
-    >
+    <section className="deal-plan-details" aria-label={selected.name}>
       <button type="button" className="btn btn-quiet" aria-label="Close item" onClick={closeItem}>
         ×
       </button>
@@ -830,6 +821,25 @@ function PlanScreen(props: Inputs) {
       )}
     </>
   );
+  useEffect(() => {
+    const root = planRoot.current;
+    if (!root || !selected || confirmation) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        !(event.target instanceof Node && root.contains(event.target)) ||
+        document.querySelector("dialog[open]")
+      ) {
+        return;
+      }
+      event.preventDefault();
+      restoreOnClose.current = true;
+      setPanel(undefined);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [selected, confirmation]);
   const notice = props.mode === "plan" ? forecastGapNotice(props.plan) : "";
   const gap = notice && <p className="deal-plan-gap">{notice}</p>;
   if (list)

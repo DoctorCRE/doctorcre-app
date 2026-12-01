@@ -898,6 +898,28 @@ for (const [width, height] of [[1280, 640], [1440, 900]]) {
   );
   await bar.click();
   await detail.waitFor();
+  assert.equal(
+   await bar.evaluate(node => node === document.activeElement),
+   true,
+   'clicking a bar keeps focus on the bar',
+  );
+  await page.keyboard.press('Escape');
+  assert.equal(await detail.count(), 0, 'Escape from the focused bar closes the detail pane');
+  assert.equal(await milestones.isVisible(), true, 'Escape from the focused bar restores Milestones');
+  assert.equal(
+   await bar.evaluate(node => node === document.activeElement),
+   true,
+   'Escape from the focused bar keeps focus on the bar',
+  );
+  await bar.click();
+  await detail.waitFor();
+  const grip = tab.getByRole('button', { name: 'Change date for Sign the lease' });
+  await grip.focus();
+  await page.keyboard.press('ArrowRight');
+  await tab.locator('.timeline-drag-original').waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await tab.locator('.timeline-drag-original').count(), 0, 'Escape cancels the active keyboard date edit');
+  assert.equal(await detail.count(), 1, 'Escape cancels an active keyboard date edit before closing the detail pane');
   await detail.getByRole('button', { name: 'Close item', exact: true }).focus();
   await page.keyboard.press('Escape');
   assert.equal(await detail.count(), 0);

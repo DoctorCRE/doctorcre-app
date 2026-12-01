@@ -10,6 +10,7 @@ const DRAWN_NO_TODAY_PATHS = new Set([
   '/leads',
   '/vendors',
   '/updates',
+  '/notifications',
   '/settings',
   '/doc-chats',
 ]);
@@ -249,7 +250,7 @@ export function mountAppLayout(root, host, pathname) {
       const deals = scopedDeals(await client.getBoard({ workspace: 'all', signal }), 'team');
       if (!deals) throw new Error('Could not load meeting deals');
       return deals;
-    }, { hideEndedDealReminders: pathname === '/deals', waiting })).catch(() => {
+    }, { waiting })).catch(() => {
       for (const [slot, message] of [['#appScheduleSlot', "Couldn't load meetings."], ['#appTodayNext', "Couldn't load dated reminders."]]) {
         layout.querySelector(slot).textContent = message;
         layout.querySelector(slot).setAttribute('aria-busy', 'false');

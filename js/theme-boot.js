@@ -27,7 +27,22 @@
       if (!root.hasAttribute("data-home-today-from-engine") && localStorage.getItem(`doctorcre:sidebar:${page}`) === "open") {
         root.dataset.firstSidebar = "open";
       }
-      const today = localStorage.getItem(`doctorcre:today:${page}`);
+      const noToday = new Set([
+        "/deals",
+        "/clients",
+        "/leads",
+        "/vendors",
+        "/calendar",
+        "/updates",
+        "/notifications",
+        "/settings",
+        "/doc-chats",
+      ]);
+      const genericToday =
+        !noToday.has(page) &&
+        !page.startsWith("/doc/conversations/") &&
+        !(page === "/" && new URLSearchParams(location.search).get("view") !== "charts");
+      const today = genericToday ? localStorage.getItem(`doctorcre:today:${page}`) : null;
       if (today !== null && today !== "closed") root.dataset.firstToday = "open";
     }
   } catch {

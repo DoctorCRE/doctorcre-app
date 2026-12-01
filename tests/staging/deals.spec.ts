@@ -25,7 +25,7 @@ test("Deals switches board and list views and opens the rehearsal deal", async (
   await expect(page.locator("#recordPanel")).toBeHidden();
 });
 
-test("Deals opens the parked section and Today sidebar", async ({ page, rehearsal }) => {
+test("Deals opens the parked section and omits generic Today", async ({ page, rehearsal }) => {
   await parkedDeals(page, page.locator(`.card-open[data-open="${rehearsal.deal_id}"]:visible`));
 });
 
@@ -33,7 +33,7 @@ test("Deal detail lists its latest notes and keeps them through refresh", async 
   test.setTimeout(420000);
   await page.goto(`/deals?deal=${rehearsal.deal_id}`);
   await expect(page.locator("#panelTitle")).toHaveText(rehearsal.deal_name);
-  const latest = page.getByRole("region", { name: "Latest activity" });
+  const latest = page.getByRole("region", { name: "Communication" });
   for (const note of rehearsal.notes) await expect(latest).toContainText(note.split("\n")[0] ?? note);
   const observed = await page.locator("#detailUpdated").getAttribute("datetime");
   await page.getByRole("button", { name: "Refresh deal", exact: true }).click();
