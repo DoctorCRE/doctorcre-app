@@ -4,9 +4,11 @@ import {
   buildDocQuoteHref,
   formatReplyQuote,
   normalizeQuoteText,
+  sliceRawFromSourceMap,
   sliceWithoutSplittingSurrogates,
 } from "../src/ui/home/email-quote.ts";
 import {
+  attachmentUnavailableMessage,
   buildSchedulePreviewPath,
   defaultPickLocalTime,
   deriveScheduleState,
@@ -16,6 +18,7 @@ import {
   parseSchedulePreview,
   scheduleErrorText,
 } from "../src/ui/home/reply-schedule.ts";
+import { mapConversationParagraphs, mapSourceExcerpt } from "../src/ui/home/source-excerpt.ts";
 
 const draftId = "00000000-0000-4000-8000-000000003100";
 const emailId = "00000000-0000-4000-8000-000000000320";
@@ -215,4 +218,38 @@ test("formatReplyQuote preserves exact selected words and existing body; buildDo
   assert.equal(hash.get("subject"), "LOI Terms Update");
   assert.equal(hash.get("start"), "18");
   assert.equal(hash.get("end"), "58");
+});
+
+test("mapSourceExcerpt and mapConversationParagraphs map decoded selections back to exact raw Engine substrings", () => {
+  const raw = "\uFEFFAT&amp;T&#39;s &quot;Suite A&quot;&nbsp;rent is $42/SF.\r\n\r\nContact sam@example.com for keys.";
+  const homeMap = mapSourceExcerpt(raw);
+  assert.equal(homeMap.rendered.startsWith('AT&T\'s "Suite A"\u00a0rent'), true);
+  const homeIdx = homeMap.rendered.indexOf('AT&T\'s "Suite A"');
+  const homeSlice = sliceRawFromSourceMap(homeMap, homeIdx, homeIdx + 'AT&T\'s "Suite A"'.length);
+  assert.equal(homeSlice?.quote, "AT&amp;T&#39;s &quot;Suite A&quot;");
+  assert.equal(raw.replaceAll("\r\n", "\n").includes(homeSlice?.quote ?? ""), true);
+
+  const dealMap = mapConversationParagraphs(raw);
+  const dealTarget = 'AT&T\'s "Suite A"\u00a0rent is $42/SF.';
+  const dealIdx = dealMap.rendered.indexOf(dealTarget);
+  assert.ok(dealIdx >= 0);
+  const dealSlice = sliceRawFromSourceMap(dealMap, dealIdx, dealIdx + dealTarget.length);
+  assert.equal(dealSlice?.quote, "AT&amp;T&#39;s &quot;Suite A&quot;&nbsp;rent is $42/SF.");
+  assert.equal(raw.replaceAll("\r\n", "\n").includes(dealSlice?.quote ?? ""), true);
+});
+
+test("scheduleErrorText and attachmentUnavailableMessage classify 422 reply_attachment_unavailable with filename", () => {
+  const attId = "00000000-0000-4000-8000-000000000324";
+  const named = scheduleErrorText(422, { error: "reply_attachment_unavailable", document_id: attId }, [
+    { id: attId, name: "example-324.pdf" },
+  ]);
+  assert.equal(named.kind, "refused");
+  assert.match(named.message, /example-324\.pdf/);
+
+  const generic = attachmentUnavailableMessage({ error: "reply_attachment_unavailable" }, [
+    { id: attId, name: "example-324.pdf" },
+  ]);
+  assert.ok(generic);
+  assert.match(generic, /attachment/i);
+  assert.equal(attachmentUnavailableMessage({ error: "other_error" }), null);
 });

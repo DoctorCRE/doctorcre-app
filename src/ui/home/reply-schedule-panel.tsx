@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { type ReplyEvidence, refusedReplyEvidence } from "./engine-review.ts";
 import {
   defaultPickLocalTime,
   deriveScheduleState,
@@ -12,6 +13,7 @@ import {
   type ScheduleState,
   scheduleErrorText,
 } from "./reply-schedule.ts";
+import { sourceExcerptText } from "./source-excerpt.ts";
 
 const choiceLabels: Record<ScheduleChoice, string> = {
   tomorrow: "Tomorrow 8 AM",
@@ -26,12 +28,14 @@ export function SendLaterPicker({
   draftId,
   disabled,
   request,
+  primaryApprove = true,
   onApprove,
   onClose,
 }: {
   draftId: string;
   disabled: boolean;
   request: ScheduleFetch;
+  primaryApprove?: boolean;
   onApprove: (preview: SchedulePreview) => void;
   onClose: () => void;
 }) {
@@ -124,7 +128,7 @@ export function SendLaterPicker({
       <div className="inbox-actions home-schedule-actions">
         <button
           type="button"
-          className="btn btn-primary inbox-primary"
+          className={primaryApprove ? "btn btn-primary inbox-primary" : "btn"}
           disabled={disabled || loading || !preview}
           onClick={() => preview && onApprove(preview)}
         >
@@ -186,7 +190,22 @@ type DocReplyDraftSummary = Readonly<{
   cc: string | null;
   attachments: readonly { id: string; name: string }[];
   schedule: ScheduleState;
+  reviewEvidence: ReplyEvidence | null;
 }>;
+
+function parseDraftReviewEvidence(value: Record<string, unknown>): ReplyEvidence | null {
+  if (value.review_required !== true) return null;
+  const block = isRecord(value.review_block) ? value.review_block : {};
+  const reason =
+    block.reason === "newer_partner_reply" || block.reason === "review_evidence_unavailable" ? block.reason : null;
+  if (!reason) return null;
+  return {
+    activityId: typeof value.review_activity_id === "string" ? value.review_activity_id : null,
+    reason,
+    happenedAt: typeof block.review_happened_at === "string" ? block.review_happened_at : null,
+    body: typeof block.review_body === "string" ? block.review_body : null,
+  };
+}
 
 function parseDocReplyDraft(value: unknown, expectedId: string): DocReplyDraftSummary | null {
   if (!isRecord(value) || value.draft_id !== expectedId) return null;
@@ -214,47 +233,66 @@ function parseDocReplyDraft(value: unknown, expectedId: string): DocReplyDraftSu
     cc: typeof value.cc === "string" ? value.cc : null,
     attachments,
     schedule: deriveScheduleState(parseReplyRelease(value.release)),
+    reviewEvidence: parseDraftReviewEvidence(value),
   };
 }
 
-export function DocReplySchedulePreview({ draftId, request }: { draftId: string; request: ScheduleFetch }) {
+export function DocReplySchedulePreview({
+  draftId,
+  revisionKey,
+  request,
+}: {
+  draftId: string;
+  revisionKey?: string | number;
+  request: ScheduleFetch;
+}) {
   const [draft, setDraft] = useState<DocReplyDraftSummary | null>(null);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [timeZone, setTimeZone] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
+  const [refusedEvidence, setRefusedEvidence] = useState<{ version: number; evidence: ReplyEvidence } | null>(null);
 
   const load = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, options?: { keepConflict?: boolean }) => {
       try {
         const response = await request(`/api/engine/reply-drafts/${encodeURIComponent(draftId)}`, {
           method: "GET",
           headers: { accept: "application/json" },
           ...(signal && { signal }),
         });
-        if (!response.ok || signal?.aborted) return;
+        if (!response.ok || signal?.aborted) return false;
         const parsed = parseDocReplyDraft(await response.json().catch(() => null), draftId);
         if (!signal?.aborted && parsed) {
           setDraft(parsed);
-          setConflict(false);
+          if (parsed.reviewEvidence) setRefusedEvidence(null);
+          if (!options?.keepConflict) setConflict(false);
+          return true;
         }
       } catch {
         // Fails quiet when the draft detail is unavailable.
       }
+      return false;
     },
     [draftId, request],
   );
 
   useEffect(() => {
     const controller = new AbortController();
+    if (revisionKey !== undefined) setScheduleOpen(false);
     void load(controller.signal);
     return () => controller.abort();
-  }, [load]);
+  }, [load, revisionKey]);
 
   if (!draft) return null;
-  const canSchedule = draft.status === "pending" && Boolean(draft.to && draft.cc) && draft.schedule.kind === "none";
-  if (!canSchedule && draft.schedule.kind === "none") return null;
+  const activeEvidence =
+    refusedEvidence && refusedEvidence.version === draft.version ? refusedEvidence.evidence : draft.reviewEvidence;
+  const canSchedule =
+    (draft.status === "pending" || Boolean(activeEvidence?.activityId)) &&
+    Boolean(draft.to && draft.cc) &&
+    draft.schedule.kind === "none";
+  if (!canSchedule && draft.schedule.kind === "none" && !activeEvidence && !conflict && !status) return null;
 
   async function approveScheduled(preview: SchedulePreview) {
     if (!draft?.to || !draft.cc || busy) return;
@@ -275,15 +313,25 @@ export function DocReplySchedulePreview({ draftId, request }: { draftId: string;
           document_ids: draft.attachments.map((file) => file.id),
           delivery_contract: "managed",
           scheduled_for: preview.scheduled_for,
+          ...(activeEvidence?.activityId && { review_activity_id: activeEvidence.activityId }),
         }),
       });
       const payload: unknown = await response.json().catch(() => null);
       if (!response.ok) {
-        const classified = scheduleErrorText(response.status, payload);
+        const classified = scheduleErrorText(response.status, payload, draft.attachments);
+        if (classified.kind === "review_required") {
+          const hm12 = refusedReplyEvidence({ payload }, draft.version);
+          if (hm12) setRefusedEvidence({ version: draft.version, evidence: hm12 });
+          setConflict(true);
+          setStatus(classified.message);
+          await load(undefined, { keepConflict: true });
+          return;
+        }
         setConflict(classified.kind === "conflict");
         setStatus(classified.message);
         return;
       }
+      setRefusedEvidence(null);
       setScheduleOpen(false);
       await load();
     } catch {
@@ -319,13 +367,23 @@ export function DocReplySchedulePreview({ draftId, request }: { draftId: string;
     } catch (caught: unknown) {
       const code = isRecord(caught) && typeof caught.status === "number" ? caught.status : 0;
       const payload = isRecord(caught) ? caught.payload : null;
-      const classified = scheduleErrorText(code, payload);
+      const classified = scheduleErrorText(code, payload, draft.attachments);
+      if (classified.kind === "review_required") {
+        const hm12 = refusedReplyEvidence(caught, draft.version);
+        if (hm12) setRefusedEvidence({ version: draft.version, evidence: hm12 });
+        setConflict(true);
+        setStatus(classified.message);
+        await load(undefined, { keepConflict: true });
+        return;
+      }
       setConflict(classified.kind === "conflict");
       setStatus(classified.message);
     } finally {
       setBusy(false);
     }
   }
+
+  const showReload = conflict || Boolean(activeEvidence);
 
   return (
     <section className="doc-chat__proposal" aria-label="Reply draft preview">
@@ -335,6 +393,16 @@ export function DocReplySchedulePreview({ draftId, request }: { draftId: string;
       </p>
       {draft.attachments.length > 0 && (
         <p className="doc-chat__note">Attachments: {draft.attachments.map((file) => file.name).join(", ")}</p>
+      )}
+      {activeEvidence && (
+        <section aria-label="Newer partner reply">
+          <p role="alert">
+            {activeEvidence.reason === "newer_partner_reply"
+              ? "A newer partner reply was recorded. Review it before sending."
+              : "The evidence needed to send this reply is unavailable."}
+          </p>
+          {activeEvidence.body && <blockquote>{sourceExcerptText(activeEvidence.body)}</blockquote>}
+        </section>
       )}
       {canSchedule && (
         <div className="doc-chat__waiting-actions">
@@ -368,10 +436,18 @@ export function DocReplySchedulePreview({ draftId, request }: { draftId: string;
           onCancel={() => void runAction("cancel")}
         />
       )}
-      {status && <p role={conflict ? "alert" : "status"}>{status}</p>}
-      {conflict && (
+      {status && !activeEvidence && <p role={conflict ? "alert" : "status"}>{status}</p>}
+      {showReload && (
         <div className="doc-chat__waiting-actions">
-          <button type="button" className="btn" disabled={busy} onClick={() => void load()}>
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            onClick={() => {
+              setStatus(null);
+              void load();
+            }}
+          >
             Reload draft
           </button>
         </div>

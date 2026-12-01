@@ -237,12 +237,12 @@ export function privateSession() {
   return browserBoundary;
 }
 
-export async function sessionFetch(path, init) {
+export async function sessionFetch(path, init, options) {
   // Release identity is public diagnostic metadata, including on signed-out
   // /status. It carries no actor or record data and needs no private lifetime.
   if (typeof window !== 'undefined' && window.location?.href && new URL(path,window.location.href).pathname === '/app-release') return browserFetch(path,init);
   const boundary = privateSession();
-  try { return await (boundary?.fetch ?? browserFetch)(path,init); }
+  try { return await (boundary ? boundary.fetch(path, init, options) : browserFetch(path, init)); }
   catch (error) {
     // Retired page controllers cannot repaint or issue a retry while the
     // replacement document is loading. Caller deadlines still cancel reads.

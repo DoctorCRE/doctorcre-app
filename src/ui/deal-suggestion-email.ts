@@ -1,13 +1,9 @@
 import { type EmailThread, emailThread } from "./home/email-thread.ts";
 import { object } from "./home/inbox.tsx";
-import { sourceExcerptText } from "./home/source-excerpt.ts";
+import { redactEmailAddresses, sourceExcerptText } from "./home/source-excerpt.ts";
 
-const bareEmailAddress =
-  /(?:"(?:\\[^\r\n]|[^"\\\r\n])+"|[\p{L}\p{N}.!#$%&'*+/=?^_`{|}~-]+)@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
-const emailAddressInText = new RegExp(
-  String.raw`(?:"([^"\r\n]+)"[ \t]*)?<${bareEmailAddress.source}>|${bareEmailAddress.source}`,
-  "gu",
-);
+export { redactEmailAddresses };
+
 const sentAt = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/Chicago",
   weekday: "short",
@@ -16,11 +12,6 @@ const sentAt = new Intl.DateTimeFormat("en-US", {
   hour: "numeric",
   minute: "2-digit",
 });
-
-/** Drops addresses from text partners read, keeping a quoted display name. */
-export function redactEmailAddresses(text: string) {
-  return text.replace(emailAddressInText, (_, name?: string) => name?.replace(bareEmailAddress, "") ?? "");
-}
 
 const paragraphs = (text: string | null) =>
   redactEmailAddresses(sourceExcerptText(text ?? ""))
@@ -46,7 +37,7 @@ export function suggestionEmail(read: unknown, emailId: string): SuggestionEmail
 }
 
 type ConversationMessage = SuggestionEmail &
-  Pick<EmailThread["messages"][number], "id" | "sendOutcome"> & {
+  Pick<EmailThread["messages"][number], "id" | "body" | "folded" | "sendOutcome"> & {
     earlier: string[];
   };
 
@@ -58,6 +49,8 @@ export function emailConversation(read: unknown): ConversationMessage[] {
     sender: sender ?? "an unknown sender",
     occurredAt,
     sent: sentAt.format(new Date(occurredAt)),
+    body,
+    folded,
     paragraphs: paragraphs(body),
     earlier: paragraphs(folded),
     sendOutcome,

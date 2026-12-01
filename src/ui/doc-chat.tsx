@@ -31,6 +31,7 @@ import { DocModelPicker, SecondOpinionPicker, secondOpinionProviders } from "./d
 import { DocVisuals, docVisuals } from "./doc-visuals";
 import { isWellFormedUtf16 } from "./home/email-quote.ts";
 import { DocReplySchedulePreview } from "./home/reply-schedule-panel.tsx";
+import { sourceExcerptText } from "./home/source-excerpt.ts";
 import { isTextEntry, submitOnEnter } from "./keyboard-input";
 import { vendorOutreachSession } from "./vendor-relationship.ts";
 import { refreshWhileVisible } from "./visible-refresh";
@@ -536,7 +537,7 @@ function readOpinionKeys(storage: TextDraft | undefined): Record<string, string>
 function sessionModule(): Promise<{
   privateSession(): Session | null;
   privateTextDraft(window: Window, actor: string, field: DraftField, id: string | null): TextDraft;
-  sessionFetch(path: string, init: RequestInit): Promise<Response>;
+  sessionFetch(path: string, init: RequestInit, options?: { recheckForbidden?: boolean }): Promise<Response>;
 }> {
   return import(new URL("./private-session.js", import.meta.url).href);
 }
@@ -588,15 +589,41 @@ const initialEmailQuoteData =
         ...(params.get("deal") ? { deal_id: params.get("deal") } : {}),
       }).data
     : undefined;
+const allowedEmailQuoteRoutes = new Map<string, string>([
+  ["/", "/"],
+  ["/deals", "/deals"],
+  ["/leads", "/leads"],
+  ["/clients", "/clients"],
+  ["/vendors", "/vendors"],
+  ["/updates", "/updates"],
+  ["/calendar", "/calendar"],
+  ["/doc-chats", "/doc-chats"],
+]);
+
+function safeEmailQuoteHref(raw: string | null | undefined): string | null {
+  if (!raw?.startsWith("/") || raw.startsWith("//") || /[\\\s]/.test(raw)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw, location.origin);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== location.origin) return null;
+  const query = new URLSearchParams(parsed.search).toString();
+  const suffix = query ? `?${query}` : "";
+  const canonical = allowedEmailQuoteRoutes.get(parsed.pathname);
+  if (canonical) return `${canonical}${suffix}`;
+  const cardMatch = /^\/inbox\/card\/([A-Za-z0-9:._%-]+)$/.exec(parsed.pathname);
+  if (cardMatch?.[1]) return `/inbox/card/${cardMatch[1]}${suffix}`;
+  return null;
+}
+
 const initialEmailQuote = initialEmailQuoteData
   ? {
       context: initialEmailQuoteData,
       sender: hashParams.get("sender") || null,
       subject: hashParams.get("subject") || null,
-      href: (() => {
-        const raw = hashParams.get("source_href") ?? "";
-        return raw.startsWith("/") && !raw.startsWith("//") && !/[\\\s]/.test(raw) ? raw : null;
-      })(),
+      href: safeEmailQuoteHref(hashParams.get("source_href")),
     }
   : undefined;
 const emailContext = {
@@ -3771,6 +3798,7 @@ function DocChat() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<keyof typeof statusText | null>(null);
   const [draftSendConflict, setDraftSendConflict] = useState<keyof typeof draftChangeText>();
+  const [draftSaveCount, setDraftSaveCount] = useState(0);
   const retired = useRef(false);
   const active = useRef(false);
   const saveGeneration = useRef(0);
@@ -3805,6 +3833,16 @@ function DocChat() {
   );
   const review = latestQuestion?.draft_review;
   const draftId = review?.draft_id ?? initialDraft?.id;
+  const savedRevisionVersion = draftId
+    ? turns.reduce(
+        (max, turn) =>
+          turn.confirmation?.kind === "reply_revision" && turn.confirmation.id === draftId
+            ? Math.max(max, turn.confirmation.version)
+            : max,
+        0,
+      )
+    : 0;
+  const draftRevisionKey = `${review?.version ?? initialDraft?.version ?? 0}:${savedRevisionVersion}:${draftSaveCount}`;
   const filingRecord = documentSkill.safeParse(latestQuestion?.context).data;
   const canAttach = ready && !busy && !pendingAsk && (!filingRecord || (!!id && !uploading));
   const attachLabel = filingRecord ? "File a document" : "Attach files";
@@ -3885,6 +3923,7 @@ function DocChat() {
   const inlineResend = canRetry && !pendingAsk ? () => send(retry) : undefined;
   const questionLength = [...question].length;
   const showCount = questionLength >= questionCountFrom;
+  const hasBlankQuoteAsk = !id && Boolean(emailQuote) && question.trim().length === 0 && !question.includes("\0");
   const canSend =
     ready &&
     !busy &&
@@ -3897,7 +3936,7 @@ function DocChat() {
     (!emailRevision || (!emailRevision.stale && emailRevision.context.email_revision.fields.length > 0)) &&
     status !== "loadFailed" &&
     !pendingAsk &&
-    validQuestion(question, questionLength);
+    (validQuestion(question, questionLength) || hasBlankQuoteAsk);
 
   const clearAttachments = useCallback(() => {
     upload.current?.abort();
@@ -4541,7 +4580,7 @@ function DocChat() {
 
   const docReplyRequest = useCallback(async (path: string, init?: RequestInit) => {
     const { sessionFetch } = await sessionModule();
-    return sessionFetch(path, init ?? {});
+    return sessionFetch(path, init ?? {}, { recheckForbidden: true });
   }, []);
 
   function sendQuestion(focusComposer = false) {
@@ -4554,10 +4593,11 @@ function DocChat() {
         : pickedRecords.length === 2
           ? { kind: "comparison", records: [pickedRecords[0].ref, pickedRecords[1].ref] }
           : (firstPick?.ref ?? (!id ? initialContext : undefined)));
+    const askQuestion = question.trim().length > 0 ? question : "Review this quoted email.";
     send(
       {
         ask: {
-          question,
+          question: askQuestion,
           idempotency_key: crypto.randomUUID(),
           ...(id && { conversation_id: id }),
           ...(context && { context }),
@@ -4597,7 +4637,7 @@ function DocChat() {
                   {reviewReason ? "Open fresh review" : "Open reply review"}
                 </a>
               </p>
-              <DocReplySchedulePreview draftId={draftId} request={docReplyRequest} />
+              <DocReplySchedulePreview draftId={draftId} revisionKey={draftRevisionKey} request={docReplyRequest} />
             </>
           )}
           {ready && initialInvoice && (
@@ -4650,6 +4690,8 @@ function DocChat() {
                 const storage = ready && privateDraft.current?.("doc-proposal", turn.id);
                 function saveConfirmation(result: Confirmation) {
                   saveGeneration.current += 1;
+                  if (result.kind === "reply_revision" || result.kind === "reply_draft")
+                    setDraftSaveCount((count) => count + 1);
                   setTurns((rows) => rows.map((row) => (row.id === turn.id ? { ...row, confirmation: result } : row)));
                 }
                 const credited = creditedModel(turn, !!opinionOf || comparedTurns.has(turn.id));
@@ -4702,7 +4744,7 @@ function DocChat() {
                                 )}
                               </div>
                             )}
-                            <blockquote>{turn.context.quote}</blockquote>
+                            <blockquote>{sourceExcerptText(turn.context.quote)}</blockquote>
                           </div>
                         )}
                         <p className="doc-chat__question" id={questionId}>
@@ -4877,41 +4919,47 @@ function DocChat() {
               sendQuestion();
             }}
           >
-            {ready && !id && emailQuote && (
-              <section className="doc-chat__proposal" aria-label="Quoted email">
-                <div className="doc-chat__record-chips">
-                  {emailQuote.href ? (
-                    <a className="doc-chat__record-chip" href={emailQuote.href}>
-                      <Icon path={icons.mail} />
-                      <span>
-                        {emailQuote.subject || (emailQuote.sender ? `From ${emailQuote.sender}` : "Quoted email")}
-                      </span>
-                    </a>
-                  ) : (
-                    <span className="doc-chat__record-chip">
-                      <Icon path={icons.mail} />
-                      <span>
-                        {emailQuote.subject || (emailQuote.sender ? `From ${emailQuote.sender}` : "Quoted email")}
-                      </span>
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    className="doc-chat__icon"
-                    aria-label="Remove quoted email"
-                    disabled={busy || !!pendingAsk}
-                    onClick={() => {
-                      setEmailQuote(undefined);
-                      setEmailQuoteMessage(undefined);
-                      questionBox.current?.focus();
-                    }}
-                  >
-                    <Icon path={icons.remove} />
-                  </button>
-                </div>
-                <blockquote>{emailQuote.context.quote}</blockquote>
-              </section>
-            )}
+            {ready &&
+              !id &&
+              emailQuote &&
+              (() => {
+                const emailQuoteHref = safeEmailQuoteHref(emailQuote.href);
+                return (
+                  <section className="doc-chat__proposal" aria-label="Quoted email">
+                    <div className="doc-chat__record-chips">
+                      {emailQuoteHref ? (
+                        <a className="doc-chat__record-chip" href={emailQuoteHref}>
+                          <Icon path={icons.mail} />
+                          <span>
+                            {emailQuote.subject || (emailQuote.sender ? `From ${emailQuote.sender}` : "Quoted email")}
+                          </span>
+                        </a>
+                      ) : (
+                        <span className="doc-chat__record-chip">
+                          <Icon path={icons.mail} />
+                          <span>
+                            {emailQuote.subject || (emailQuote.sender ? `From ${emailQuote.sender}` : "Quoted email")}
+                          </span>
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className="doc-chat__icon"
+                        aria-label="Remove quoted email"
+                        disabled={busy || !!pendingAsk}
+                        onClick={() => {
+                          setEmailQuote(undefined);
+                          setEmailQuoteMessage(undefined);
+                          questionBox.current?.focus();
+                        }}
+                      >
+                        <Icon path={icons.remove} />
+                      </button>
+                    </div>
+                    <blockquote>{sourceExcerptText(emailQuote.context.quote)}</blockquote>
+                  </section>
+                );
+              })()}
             {emailQuoteMessage && <p role="alert">{emailQuoteMessage}</p>}
             {ready && !id && initialTourAsk && (
               <div className="doc-chat__record-chips">

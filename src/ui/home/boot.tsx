@@ -45,6 +45,13 @@ export async function bootInbox(host: HTMLElement) {
     let rpc: Rpc = fixtureInboxRpc();
     let privateDraft: PrivateReplyDraft | undefined;
     let docLinkRequest: DocLinkRequest | undefined;
+    let badgeClient:
+      | {
+          updatesCount(): Promise<{ unread_count: number }>;
+          notificationFeed(args?: unknown): Promise<unknown>;
+        }
+      | undefined;
+    let isSessionRevoked = () => false;
     const boot = resolveDealroomBoot(location);
     let actor: "joe" | "dell" | null = null;
     if (boot.mode === "fixture") actor = boot.options?.selfActor === "dell" ? "dell" : "joe";
@@ -55,6 +62,7 @@ export async function bootInbox(host: HTMLElement) {
       ]);
       const session = privateSession();
       const verified = await session.verify();
+      isSessionRevoked = () => Boolean(session.revoked);
       const slug: unknown = verified?.actor?.slug;
       actor = slug === "joe" || slug === "dell" ? slug : null;
       privateDraft = (id) => deviceTextDraft(session.revoked || typeof slug !== "string" ? "" : slug, "home-reply", id);
@@ -79,13 +87,34 @@ export async function bootInbox(host: HTMLElement) {
         }
         return result.payload;
       };
+      if (!session.revoked) {
+        badgeClient = {
+          async updatesCount() {
+            const response = await session.fetch("/api/engine/updates/count", {
+              headers: { accept: "application/json" },
+              signal: AbortSignal.timeout(10_000),
+            });
+            if (!response.ok) throw Error("Updates count unavailable.");
+            const payload: unknown = await response.json();
+            if (
+              !payload ||
+              typeof payload !== "object" ||
+              !("unread_count" in payload) ||
+              typeof payload.unread_count !== "number" ||
+              !Number.isSafeInteger(payload.unread_count) ||
+              payload.unread_count < 0
+            )
+              throw Error("Invalid update count.");
+            return { unread_count: payload.unread_count };
+          },
+          notificationFeed: (args: unknown = {}) => rpc("notification-feed", args),
+        };
+      }
     }
-    if (location.pathname === "/") {
+    if (location.pathname === "/" && badgeClient && !isSessionRevoked()) {
       await sibling("./app-shell.js");
-      void Promise.all([sibling("./shell.js"), sibling("./client.js")])
-        .then(async ([{ mountNotificationBadge }, { createClient }]) =>
-          mountNotificationBadge(await createClient(boot.mode, boot.options)),
-        )
+      void sibling("./shell.js")
+        .then(({ mountNotificationBadge }) => (!isSessionRevoked() ? mountNotificationBadge(badgeClient) : undefined))
         .catch(() => {});
     }
     mountInbox(host, createInboxClient(rpc), docLinkRequest, privateDraft, actor);

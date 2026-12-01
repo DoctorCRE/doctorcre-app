@@ -124,14 +124,31 @@ export function defaultPickLocalTime(now: Date, timeZone = defaultTimeZone): str
   return `${formatter.format(tomorrow)}T09:00`;
 }
 
+export function attachmentUnavailableMessage(
+  payload: unknown,
+  attachments?: readonly { id: string; name: string }[],
+): string | null {
+  if (!isRecord(payload) || payload.error !== "reply_attachment_unavailable") return null;
+  const docId = typeof payload.document_id === "string" ? payload.document_id : null;
+  const match = docId ? attachments?.find((file) => file.id === docId) : null;
+  return match
+    ? `Attachment “${match.name}” is no longer available. Review this draft before sending.`
+    : "An attachment on this reply is no longer available. Review this draft before sending.";
+}
+
 export function scheduleErrorText(
   status: number,
   payload: unknown,
+  attachments?: readonly { id: string; name: string }[],
 ): { kind: "pick_another" | "conflict" | "review_required" | "refused"; message: string } {
   const code = isRecord(payload) && typeof payload.error === "string" ? payload.error : "";
   const reason = isRecord(payload) && typeof payload.reason === "string" ? payload.reason : "";
   if (status === 422 && code === "pick_another_send_time") {
     return { kind: "pick_another", message: "That time isn’t available in your time zone. Pick another send time." };
+  }
+  const missingAttachment = status === 422 ? attachmentUnavailableMessage(payload, attachments) : null;
+  if (missingAttachment) {
+    return { kind: "refused", message: missingAttachment };
   }
   if (
     status === 409 &&

@@ -1,4 +1,5 @@
 import type { EmailThread } from "./email-thread.ts";
+import { mapSourceExcerpt, type SourceTextMap, sourceExcerptText } from "./source-excerpt.ts";
 
 export type EmailQuoteSelection = Readonly<{
   emailId: string;
@@ -72,11 +73,32 @@ function rangeOffsetsInElement(container: HTMLElement, range: Range): { start: n
   return end > start ? { start, end } : null;
 }
 
+export function sliceRawFromSourceMap(
+  map: SourceTextMap,
+  rawStart: number,
+  rawEnd: number,
+): { quote: string; start: number; end: number } | null {
+  const renderedSlice = sliceWithoutSplittingSurrogates(map.rendered, rawStart, rawEnd);
+  if (renderedSlice.end <= renderedSlice.start) return null;
+  const sourceStart = map.starts[renderedSlice.start];
+  const sourceEnd = map.ends[renderedSlice.end - 1];
+  if (sourceStart === undefined || sourceEnd === undefined || sourceEnd <= sourceStart) return null;
+  const rawSlice = sliceWithoutSplittingSurrogates(map.source, sourceStart, sourceEnd);
+  const quote = normalizeQuoteText(rawSlice.text);
+  if (!quote) return null;
+  return { quote, start: rawSlice.start, end: rawSlice.start + quote.length };
+}
+
 export function extractEmailQuote(
   selection: Selection | null,
   root: HTMLElement | null,
   messages: EmailThread["messages"],
-  meta: { subject: string | null; dealId: string | null; reviewHref: string | null },
+  meta: {
+    subject: string | null;
+    dealId: string | null;
+    reviewHref: string | null;
+    mapSource?: (raw: string) => SourceTextMap;
+  },
 ): EmailQuoteSelection | null {
   if (!selection || selection.isCollapsed || selection.rangeCount === 0 || !root) return null;
   const range = selection.getRangeAt(0);
@@ -91,14 +113,42 @@ export function extractEmailQuote(
   const part = startHost.dataset.emailQuotePart === "folded" ? message.folded : message.body;
   const fullText = startHost.textContent ?? "";
   const offsets = rangeOffsetsInElement(startHost, range);
-  const sliced = offsets ? sliceWithoutSplittingSurrogates(fullText, offsets.start, offsets.end) : null;
-  const quote = normalizeQuoteText(sliced?.text ?? range.toString());
-  if (!quote) return null;
+  const sourceRaw = part ?? fullText;
+  const mapper = meta.mapSource ?? mapSourceExcerpt;
+  const sourceMap = mapper(sourceRaw);
 
-  const sourceText = (part ?? fullText).replaceAll("\r\n", "\n");
-  const exactIndex = sourceText.indexOf(quote);
-  const start = exactIndex !== -1 ? exactIndex : (sliced?.start ?? 0);
-  const end = start + quote.length;
+  let quote: string | null = null;
+  let start = 0;
+  let end = 0;
+
+  if (offsets && sourceMap.rendered === fullText) {
+    const mapped = sliceRawFromSourceMap(sourceMap, offsets.start, offsets.end);
+    if (mapped) {
+      quote = mapped.quote;
+      start = mapped.start;
+      end = mapped.end;
+    }
+  }
+
+  if (!quote) {
+    const sliced = offsets ? sliceWithoutSplittingSurrogates(fullText, offsets.start, offsets.end) : null;
+    const candidate = normalizeQuoteText(sliced?.text ?? range.toString());
+    if (!candidate) return null;
+    const exactIndex = sourceMap.source.indexOf(candidate);
+    if (exactIndex !== -1) {
+      quote = candidate;
+      start = exactIndex;
+      end = exactIndex + candidate.length;
+    } else {
+      const renderedIndex = sourceMap.rendered.indexOf(candidate);
+      const mapped =
+        renderedIndex !== -1 ? sliceRawFromSourceMap(sourceMap, renderedIndex, renderedIndex + candidate.length) : null;
+      if (!mapped) return null;
+      quote = mapped.quote;
+      start = mapped.start;
+      end = mapped.end;
+    }
+  }
 
   return {
     emailId,
@@ -123,7 +173,7 @@ export function formatReplyQuote(
       : null;
   const who = selection.sender || "they";
   const header = dateLabel ? `${dateLabel}, ${who} wrote:` : `${who} wrote:`;
-  const quotedLines = selection.quote
+  const quotedLines = sourceExcerptText(selection.quote)
     .split("\n")
     .map((line) => (line ? `> ${line}` : ">"))
     .join("\n");

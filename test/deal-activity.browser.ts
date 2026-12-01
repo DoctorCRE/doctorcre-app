@@ -1030,3 +1030,149 @@ test("Find in Activity opens exact authorized matches and returns to the same re
       });
     }
 });
+
+test("#1730 selecting text in an authorized Deal Activity email quotes exact raw text to Doc and dismisses on click-away", async (t) => {
+  const authorizedEmailId = "00000000-0000-4000-8000-00000000e101";
+  const unauthorizedEmailId = "00000000-0000-4000-8000-00000000e102";
+  const rawBody = "AT&amp;T&#39;s floor plan is attached.\n\nWest door opens at 8 AM.";
+  const detail = {
+    ...many(),
+    correspondence: [
+      {
+        kind: "email",
+        activity_id: authorizedEmailId,
+        subject: "Suite floor plan",
+        sender_name: "Example Broker",
+        happened_at: "2026-11-17T21:00:00Z",
+      },
+      {
+        kind: "email",
+        activity_id: unauthorizedEmailId,
+        subject: "Private partner mail",
+        sender_name: "Other Broker",
+        happened_at: "2026-11-16T21:00:00Z",
+      },
+    ],
+  };
+  const env = {
+    GIT_SHA: "0".repeat(40),
+    APP_ENV: "fixture",
+    ENGINE_ROUTING: { get: async () => "on" },
+    CARR: { fetch: async () => Response.json(session) },
+    ENGINE: {
+      async fetch(request: Request) {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/api/engine/deals")
+          return Response.json({ schema_version: "local-deals-board.v2", actor: "joe", deals: [detail] });
+        if (pathname === `/api/engine/deals/${dealId}`) return Response.json(detail);
+        if (pathname === `/api/engine/deals/${dealId}/emails/${authorizedEmailId}`) {
+          return Response.json({
+            thread: [
+              {
+                activity_id: authorizedEmailId,
+                sender_name: "Example Broker",
+                happened_at: "2026-11-17T21:00:00Z",
+                body: rawBody,
+                folded: null,
+                send_outcome: null,
+              },
+            ],
+          });
+        }
+        if (pathname === `/api/engine/deals/${dealId}/emails/${unauthorizedEmailId}`) {
+          return Response.json({ thread: [] });
+        }
+        return Response.json({ error: "not_found" }, { status: 404 });
+      },
+    },
+  };
+  const server = await startWorkerFixture({ assets: await appAssetSnapshot(), env });
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  t.after(() => page.close());
+  page.setDefaultTimeout(10_000);
+
+  await page.route(/\/(mcp|api\/engine\/.*)$/, async (route) => {
+    const request = route.request();
+    const body = request.postData();
+    const reply = await worker.fetch(
+      new Request(request.url(), {
+        method: request.method(),
+        headers: await request.allHeaders(),
+        ...(body === null ? {} : { body }),
+      }),
+      env,
+    );
+    await route.fulfill({
+      status: reply.status,
+      headers: Object.fromEntries(reply.headers),
+      body: Buffer.from(await reply.arrayBuffer()),
+    });
+  });
+
+  await page.goto(`${server.origin}/deals?mode=live&deal=${dealId}&tab=activity&email=${authorizedEmailId}`);
+  const pane = page.locator(".activity-pane");
+  await pane.getByText("AT&T's floor plan is attached.", { exact: true }).waitFor();
+
+  await page.evaluate(
+    ({ emailId, target }) => {
+      const el = document.querySelector(`[data-email-quote-source="${emailId}"]`);
+      if (!el) throw new Error("Missing data-email-quote-source in Deal Activity");
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let node: Text | null = null;
+      let start = -1;
+      while (walker.nextNode()) {
+        const current = walker.currentNode;
+        if (!(current instanceof Text)) continue;
+        const idx = (current.nodeValue ?? "").indexOf(target);
+        if (idx !== -1) {
+          node = current;
+          start = idx;
+          break;
+        }
+      }
+      if (!node || start === -1) throw new Error(`Substring not found: ${target}`);
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + target.length);
+      const sel = window.getSelection();
+      if (!sel) throw new Error("No selection");
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    },
+    { emailId: authorizedEmailId, target: "AT&T's floor plan" },
+  );
+
+  const toolbar = pane.getByRole("region", { name: "Selected email quote", exact: true });
+  await toolbar.waitFor();
+  const askDoc = toolbar.getByRole("link", { name: "Ask Doc about this", exact: true });
+  const href = await askDoc.getAttribute("href");
+  assert.ok(href);
+  const parsed = new URL(href, server.origin);
+  assert.equal(parsed.pathname, "/doc-chats");
+  assert.equal(parsed.searchParams.get("email"), authorizedEmailId);
+  assert.equal(parsed.searchParams.get("deal"), dealId);
+  const hash = new URLSearchParams(parsed.hash.slice(1));
+  assert.equal(hash.get("quote"), "AT&amp;T&#39;s floor plan");
+  assert.equal(rawBody.includes(hash.get("quote") ?? ""), true);
+  assert.equal(hash.get("source_href"), `/deals?deal=${dealId}&tab=activity&email=${authorizedEmailId}`);
+
+  // Clicking away dismisses the toolbar cleanly.
+  await page.evaluate(() => {
+    window.getSelection()?.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await toolbar.waitFor({ state: "detached" });
+
+  // Unauthorized email renders no quote toolbar.
+  await page
+    .locator(".deal-activity")
+    .getByRole("button", { name: /Private partner mail/ })
+    .click();
+  await pane.getByText("This email's text isn't in your mailbox.").waitFor();
+  assert.equal(await pane.locator("[data-email-quote-source]").count(), 0);
+});

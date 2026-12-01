@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { buildDocQuoteHref, type EmailQuoteSelection, extractEmailQuote } from "./home/email-quote.ts";
+import type { EmailThread } from "./home/email-thread.ts";
+import { mapConversationParagraphs, sourceExcerptText } from "./home/source-excerpt.ts";
 import { filedSendOutcomeHtml } from "./send-outcome.ts";
 
 export type ActivityPorts = {
@@ -757,4 +760,118 @@ export function openActivityFind({
   document.body.append(dialog);
   dialog.showModal();
   return () => close(false);
+}
+
+/** Wires HM11 text selection and Ask Doc quote handoff inside an authorized Deal Activity email pane. */
+export function mountActivityEmailQuote(
+  pane: HTMLElement,
+  {
+    dealId,
+    emailId,
+    subject,
+    messages,
+  }: {
+    dealId: string;
+    emailId: string;
+    subject: string | null;
+    messages: EmailThread["messages"];
+  },
+): { dispose(): void } {
+  const threadHost = pane.querySelector<HTMLElement>("[data-activity-thread]");
+  const bodyHost = pane.querySelector<HTMLElement>(".activity-pane-body");
+  if (!threadHost || !bodyHost || !messages.length) return { dispose() {} };
+
+  const reviewHref = `/deals?${new URLSearchParams({ deal: dealId, tab: "activity", email: emailId })}`;
+  let toolbar: HTMLElement | null = null;
+
+  function dismiss() {
+    toolbar?.remove();
+    toolbar = null;
+  }
+
+  function show(quote: EmailQuoteSelection) {
+    dismiss();
+    const section = document.createElement("section");
+    section.className = "activity-quote-toolbar";
+    section.setAttribute("aria-label", "Selected email quote");
+    section.addEventListener("mousedown", (event) => event.preventDefault());
+
+    const label = document.createElement("p");
+    label.className = "activity-quote-toolbar-label";
+    label.textContent = `Selected from ${quote.sender || "this email"}`;
+
+    const excerpt = document.createElement("blockquote");
+    excerpt.textContent = sourceExcerptText(quote.quote);
+
+    const actions = document.createElement("div");
+    actions.className = "activity-quote-actions";
+
+    const askLink = document.createElement("a");
+    askLink.className = "btn";
+    askLink.href = buildDocQuoteHref(quote);
+    askLink.textContent = "Ask Doc about this";
+
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "btn";
+    clear.textContent = "Clear";
+    clear.addEventListener("click", () => {
+      dismiss();
+      window.getSelection()?.removeAllRanges();
+    });
+
+    actions.append(askLink, clear);
+    section.append(label, excerpt, actions);
+    bodyHost?.append(section);
+    toolbar = section;
+  }
+
+  function extract() {
+    return extractEmailQuote(window.getSelection(), threadHost, messages, {
+      subject,
+      dealId,
+      reviewHref,
+      mapSource: mapConversationParagraphs,
+    });
+  }
+
+  const onSelectionChange = () => {
+    const extracted = extract();
+    if (extracted) {
+      show(extracted);
+      return;
+    }
+    if (toolbar?.contains(document.activeElement)) return;
+    const anchor = window.getSelection()?.anchorNode;
+    if (anchor && toolbar?.contains(anchor)) return;
+    dismiss();
+  };
+
+  const onCapture = () => {
+    const extracted = extract();
+    if (extracted) show(extracted);
+  };
+
+  const onPointerDown = (event: PointerEvent) => {
+    const target = event.target instanceof Node ? event.target : null;
+    if (!target || toolbar?.contains(target) || threadHost.contains(target)) return;
+    dismiss();
+  };
+
+  document.addEventListener("selectionchange", onSelectionChange);
+  document.addEventListener("pointerdown", onPointerDown);
+  threadHost.addEventListener("mouseup", onCapture);
+  threadHost.addEventListener("keyup", onCapture);
+  threadHost.addEventListener("touchend", onCapture);
+
+  return {
+    dispose() {
+      document.removeEventListener("selectionchange", onSelectionChange);
+      document.removeEventListener("pointerdown", onPointerDown);
+      threadHost.removeEventListener("mouseup", onCapture);
+      threadHost.removeEventListener("keyup", onCapture);
+      threadHost.removeEventListener("touchend", onCapture);
+      dismiss();
+    },
+  };
 }

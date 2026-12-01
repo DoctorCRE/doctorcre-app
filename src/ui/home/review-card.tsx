@@ -29,17 +29,21 @@ import {
   type Snapshot,
   type TaskReceipt,
 } from "./inbox";
-import { postScheduleAction, scheduleErrorText } from "./reply-schedule.ts";
+import { attachmentUnavailableMessage, postScheduleAction, scheduleErrorText } from "./reply-schedule.ts";
 import { ScheduledSendStatus, SendLaterPicker } from "./reply-schedule-panel.tsx";
 import { type Operation, reviewError } from "./review";
 import { sourceExcerptText } from "./source-excerpt.ts";
 
 async function scheduleRequest(path: string, init?: RequestInit): Promise<Response> {
   const { sessionFetch } = await import(new URL("./private-session.js", import.meta.url).href);
-  return sessionFetch(path, {
-    ...init,
-    signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(init?.signal ? [init.signal] : [])]),
-  });
+  return sessionFetch(
+    path,
+    {
+      ...init,
+      signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(init?.signal ? [init.signal] : [])]),
+    },
+    { recheckForbidden: true },
+  );
 }
 
 type Review = CardReview | EngineDraftReview;
@@ -235,13 +239,21 @@ function ReviewSource({
       }
       // Keep the active quote toolbar while focus or click is inside the toolbar itself.
       if (toolbarRef.current?.contains(document.activeElement)) return;
-      if (!selection || selection.isCollapsed) {
-        const anchor = selection?.anchorNode;
-        if (anchor && toolbarRef.current?.contains(anchor)) return;
-      }
+      const anchor = selection?.anchorNode;
+      if (anchor && toolbarRef.current?.contains(anchor)) return;
+      setSelectedQuote(null);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (!target || toolbarRef.current?.contains(target) || threadRef.current?.contains(target)) return;
+      setSelectedQuote(null);
     };
     document.addEventListener("selectionchange", readSelection);
-    return () => document.removeEventListener("selectionchange", readSelection);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("selectionchange", readSelection);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
   }, [allowQuoteActions, thread, dealId, reviewHref]);
 
   function captureSelection() {
@@ -280,9 +292,14 @@ function ReviewSource({
           </article>
         ))}
         {allowQuoteActions && selectedQuote && (
-          <section ref={toolbarRef} className="home-quote-toolbar" aria-label="Selected email quote">
+          <section
+            ref={toolbarRef}
+            className="home-quote-toolbar"
+            aria-label="Selected email quote"
+            onMouseDown={(event) => event.preventDefault()}
+          >
             <p className="home-quote-toolbar-label">Selected from {selectedQuote.sender || "this email"}</p>
-            <blockquote>{selectedQuote.quote}</blockquote>
+            <blockquote>{sourceExcerptText(selectedQuote.quote)}</blockquote>
             <div className="inbox-actions">
               {canQuoteInReply && onQuoteInReply && (
                 <button
@@ -609,7 +626,10 @@ export function ReviewCard<Item extends ReviewItem>({
     try {
       const result = await client.run(anchor.current, request);
       if (!alive.current) return;
-      if (request.verb === "submit-email-draft" || request.verb === "dismiss-email-proposal") updateDraftEdits(null);
+      if (request.verb === "submit-email-draft" || request.verb === "dismiss-email-proposal") {
+        updateDraftEdits(null);
+        setReplyQuote(null);
+      }
       if (request.verb === "submit-email-draft" || request.verb === "retry-engine-home-draft") setRefusedEvidence(null);
       const scheduledSubmit = request.verb === "submit-email-draft" && typeof request.args.scheduled_for === "string";
       await confirmed?.(result.item, result.receipt, result.snapshot, scheduledSubmit);
@@ -681,6 +701,7 @@ export function ReviewCard<Item extends ReviewItem>({
         )
           throw Object.assign(Error("The saved draft changed again."), { payload: { error: "version_conflict" } });
         updateDraftEdits(null);
+        setReplyQuote(null);
         setState({ phase: "ready", review: next });
         if (item.engine_marks) host.current?.focus();
         setMessage("Saved as a draft. Nothing was sent.");
@@ -725,6 +746,18 @@ export function ReviewCard<Item extends ReviewItem>({
         if (evidence) {
           setRefusedEvidence({ version, evidence });
           setState({ phase: "ready", review: detail });
+          setMessage("");
+          return;
+        }
+        const attachmentRefusal =
+          object(error) && object(error.payload)
+            ? attachmentUnavailableMessage(
+                error.payload,
+                detail.kind === "reply_draft" ? detail.attachments : undefined,
+              )
+            : null;
+        if (attachmentRefusal) {
+          setState({ phase: "refused", message: attachmentRefusal });
           setMessage("");
           return;
         }
@@ -828,14 +861,34 @@ export function ReviewCard<Item extends ReviewItem>({
       if (!alive.current) return;
       const hm12 = refusedReplyEvidence(error, savedDraft.draftVersion);
       if (hm12) {
-        setRefusedEvidence({ version: savedDraft.draftVersion, evidence: hm12 });
-        setState({ phase: "ready", review: savedDraft });
-        setMessage("");
+        try {
+          const nextItem: Item = await client.current(anchor.current).catch(() => anchor.current);
+          if (!alive.current) return;
+          const refreshed = await client.load(nextItem);
+          if (!alive.current) return;
+          anchor.current = nextItem;
+          const nextVersion =
+            refreshed.kind === "reply_draft" ? refreshed.reference.source_version : savedDraft.reference.source_version;
+          setRefusedEvidence(
+            refreshed.kind === "reply_draft" && refreshed.reviewEvidence
+              ? null
+              : { version: nextVersion, evidence: hm12 },
+          );
+          await confirmed?.(nextItem, undefined, undefined, true);
+          if (!alive.current) return;
+          setState({ phase: "ready", review: refreshed });
+          setMessage("");
+        } catch {
+          if (!alive.current) return;
+          setRefusedEvidence({ version: savedDraft.draftVersion, evidence: hm12 });
+          setState({ phase: "ready", review: savedDraft });
+          setMessage("A newer partner reply was recorded. Review it before sending.");
+        }
         return;
       }
       const status = object(error) && typeof error.status === "number" ? error.status : 0;
       const payload = object(error) ? error.payload : null;
-      const classified = scheduleErrorText(status, payload);
+      const classified = scheduleErrorText(status, payload, savedDraft.attachments);
       if (classified.kind === "conflict") {
         setState({ phase: "conflict", review: savedDraft, message: classified.message });
         setMessage("");
@@ -1233,6 +1286,7 @@ export function ReviewCard<Item extends ReviewItem>({
                           type="button"
                           onClick={() => {
                             updateDraftEdits(null);
+                            setReplyQuote(null);
                             host.current?.focus();
                           }}
                         >
@@ -1267,6 +1321,7 @@ export function ReviewCard<Item extends ReviewItem>({
                             type="button"
                             onClick={() => {
                               updateDraftEdits(null);
+                              setReplyQuote(null);
                               host.current?.focus();
                             }}
                           >
@@ -1374,6 +1429,7 @@ export function ReviewCard<Item extends ReviewItem>({
                 draftId={savedDraft.draftId}
                 disabled={!editable || waiting || Boolean(staleEdit) || Boolean(evidence && !evidence.activityId)}
                 request={scheduleRequest}
+                primaryApprove={false}
                 onClose={() => setScheduleOpen(false)}
                 onApprove={(preview) => {
                   const submitOp = operations.find((op) => op.verb === "submit-email-draft");
