@@ -10,6 +10,7 @@ type RequestJson = (path: string, init?: RequestInit) => Promise<unknown>;
 type Options = {
   partner: string;
   request: RequestJson;
+  visitRequest?: (path: string, init: RequestInit) => Promise<Response>;
   renderHost(url: URL): void;
   refresh(): Promise<void>;
   restoreExtent(extent: number): Promise<void>;
@@ -129,7 +130,15 @@ function askLabel(ask: PartnerAsk) {
         : "Open assigned step";
 }
 
-export function mountUpdatesPanel({ partner, request, renderHost, refresh, restoreExtent, onSessionEnd }: Options) {
+export function mountUpdatesPanel({
+  partner,
+  request,
+  visitRequest,
+  renderHost,
+  refresh,
+  restoreExtent,
+  onSessionEnd,
+}: Options) {
   const main = document.getElementById("main");
   const panel = document.getElementById("updateRecord");
   const reopen = document.getElementById("reopenUpdate");
@@ -440,6 +449,7 @@ export function mountUpdatesPanel({ partner, request, renderHost, refresh, resto
         },
       };
     },
+    ...(visitRequest ? { visitRequest } : {}),
     read: readRecord,
   });
 

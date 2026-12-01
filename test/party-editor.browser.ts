@@ -1040,7 +1040,7 @@ test("an eligible Vendor row opens the existing Park confirmation and saves its 
   await page.goto(new URL("/vendors?category=banker&relationship=parked&mode=live", page.url()).href);
   const parked = page.locator('.record-item:has(.row-name[data-relationship="parked"])').first();
   await parked.getByRole("button", { name: "Quick actions" }).click();
-  assert.deepEqual(await menu.getByRole("menuitem").allInnerTexts(), ["Copy link"]);
+  assert.deepEqual(await menu.getByRole("menuitem").allInnerTexts(), ["Open beside", "Open as page", "Copy link"]);
 });
 
 test("A vendor card can retry a failed relationship refresh after a save", async (t) => {

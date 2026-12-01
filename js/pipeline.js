@@ -1952,6 +1952,7 @@ function selectWorkspaceTab(id) {
     if ($(`workspace-${tab.id}`)) $(`workspace-${tab.id}`).hidden = !selected;
   }
   placeFreshness(id);
+  dealSinceLastVisitPanel?.setVisible(!$('recordPanel').hidden && id === 'overview');
   if (id === 'overview') void dealCatchUpPanel?.refresh();
   if (['overview', 'client-portal', 'tours'].includes(id)) void dealSkillsPanel?.refresh();
   if (id === 'plan') renderPlan(state.panelDetail);
@@ -1983,11 +1984,13 @@ function workspaceEventsHtml(detail, nextItem) {
   return `<h2>Dated events</h2><label for="timelineType">Filter by kind</label><select id="timelineType"><option value="">All types</option>${[...new Set(events.map(e => e.type))].map(type => `<option${type === timelineType ? ' selected' : ''}>${esc(type)}</option>`).join('')}</select><ol class="workspace-events">${events.map(e => `<li data-event-type="${esc(e.type)}"${timelineType && e.type !== timelineType ? ' hidden' : ''}>${e.actor ? `<b>${esc(e.actor)}</b> ` : ''}<time datetime="${esc(e.when)}">${esc(e.caption)}</time><small>${esc(e.type)}</small><p class="note-original">${linkRecordNames(e.text, detail.record_links)}</p></li>`).join('')}</ol>${events.length ? '' : '<p>No dated events recorded.</p>'}`;
 }
 let dealToursPanel, dealDocumentsPanel;
-let checklistPanel, dealCatchUpPanel, dealSkillsPanel;
+let checklistPanel, dealCatchUpPanel, dealSkillsPanel, dealFieldHistoryPanel, dealSinceLastVisitPanel;
 function disposeOverviewPanels() {
   checklistPanel?.dispose(); checklistPanel = null;
   dealCatchUpPanel?.dispose(); dealCatchUpPanel = null;
   dealSkillsPanel?.dispose(); dealSkillsPanel = null;
+  dealFieldHistoryPanel?.dispose(); dealFieldHistoryPanel = null;
+  dealSinceLastVisitPanel?.dispose(); dealSinceLastVisitPanel = null;
 }
 const focusedChecklistItem = dealId => {
   const params = new URL(location.href).searchParams;
@@ -2543,7 +2546,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     <div data-detail-read="add-critical-date" data-available="${canAddCriticalDate}">${canAddCriticalDate ? criticalDateFormHtml() : ''}</div>
     <div class="deal-freshness"><time id="detailUpdated" title="Last updated"></time><button class="btn icon-btn" type="button" data-refresh-detail aria-label="Refresh deal" title="Refresh">↻</button></div><p id="detailReadStatus" role="status"></p>
     ${fromEngine ? `<p id="detailStepStatus" role="status"></p><div class="deal-parked-line" data-detail-read="parked">${parked ? `${parkingSummary}${controlsAvailable ? `<button type="button" class="btn" data-revive="${esc(d.id)}">Revive</button>` : ''}` : ''}</div>` : ''}
-    <div data-detail-read="path">${dealPathHtml({ phases: COLUMNS, current: columnByValue(d.phase)?.slug ?? null, checklist: detail.checklist, showTodos: fromEngine, today, canMove: controlsAvailable && !parked, focusedItem: focusedChecklistItem(d.id) })}</div>${fromEngine ? `<div class="deal-overview-grid"><div class="deal-overview-primary">${stepsHtml(`${snapshotHtml}${ownStep ? '' : dealUpdateFormHtml(false)}`)}
+    <div data-detail-read="path">${dealPathHtml({ phases: COLUMNS, current: columnByValue(d.phase)?.slug ?? null, checklist: detail.checklist, showTodos: fromEngine, today, canMove: controlsAvailable && !parked, focusedItem: focusedChecklistItem(d.id) })}</div>${fromEngine ? `<div class="deal-overview-grid"><div class="deal-overview-primary">${engineMode ? '<div id="dealSinceLastVisit"></div>' : ''}${stepsHtml(`${snapshotHtml}${ownStep ? '' : dealUpdateFormHtml(false)}`)}
       <div data-detail-read="overview-note" data-can-note="${Boolean(state.selfActor)}">${renderOverviewNoteForm({ note: activityNoteDrafts.get(d.id) ?? '', canNote: Boolean(state.selfActor), ports: activityPorts })}</div></div>
       <div class="deal-overview-side">
         <div data-detail-read="latest">${renderLatestActivity(detail, { planTours, ports: activityPorts })}</div>
@@ -2555,6 +2558,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
         <div data-detail-read="vendors">${dealPeopleHtml(d, detail.participants)}</div>
         ${ownerHtml}${prospectHtml}${requirementEmailHtml(d)}
         <div class="deal-park-line" data-detail-read="parking" data-parked="${parked}" data-next-parking="${nextParking}" data-available="${controlsAvailable}">${controlsAvailable && !parked ? parkFormHtml(nextParking) : ''}</div>
+        ${detail.next_deal_saves ? '<details class="deal-side-tile deal-field-history-disclosure" id="dealFieldHistoryDetails"><summary>Earlier values &amp; restore</summary><div id="dealFieldHistory"></div></details>' : ''}
       </div></div>` : `${stepsHtml(snapshotHtml)}
     <div data-detail-read="checklist"></div>
     ${ownStep ? '' : dealUpdateFormHtml(false)}
@@ -2563,7 +2567,7 @@ function workspaceHtml(detail, engineMode = privateSession()?.engineSignIn) {
     <div data-detail-read="vendors">${renderDealVendors(d.vendors)}</div>${ownerHtml}${prospectHtml}
     <div data-detail-read="client-portal">${websiteSetup}</div>
     <div data-detail-read="updates">${renderDealUpdates(detail, Date.now(), { engineSignIn: engineMode, noteHtml: text => linkRecordNames(text, detail.record_links) })}</div>`}</section>
-    <section id="workspace-documents" role="tabpanel" aria-labelledby="tab-documents" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Documents</h2></div>${detail.next_deal_saves ? '<div id="deal-document-upload"></div>' : ''}<div data-detail-read="filed-documents">${filedDocumentsHtml(detail.documents)}</div>` : ''}</section>
+    <section id="workspace-documents" role="tabpanel" aria-labelledby="tab-documents" hidden>${fromEngine ? `<div class="workspace-tab-heading"><h2>Documents</h2></div>${detail.next_deal_saves ? '<div id="deal-document-upload"></div>' : ''}<div data-detail-read="filed-documents">${filedDocumentsHtml(detail.documents)}</div><div id="dealOfferRounds"></div>` : ''}</section>
     <section id="workspace-client-portal" role="tabpanel" aria-labelledby="tab-client-portal" hidden>${fromEngine ? `<div data-detail-read="client-website">${clientPortalHtml({ deal: d.id, url: d.client_portal_url, clientName: d.client_name })}</div>${engineMode ? '<div id="dealPortalWebsiteSkill"></div>' : ''}<div id="deal-client-copy"></div>` : ''}</section>
     <section id="workspace-tours" role="tabpanel" aria-labelledby="tab-tours" hidden>${fromEngine && engineMode && planTours ? '<div id="dealToursWebsiteSkill" hidden></div>' : ''}<div id="dealToursContent">${engineMode ? '<p>Not available yet</p>' : ''}</div></section>
     <section id="workspace-plan" role="tabpanel" aria-labelledby="tab-plan" hidden></section>
@@ -2980,6 +2984,63 @@ function paintPanel(detail) {
       website: [$('dealPortalWebsiteSkill'), property ? null : $('dealToursWebsiteSkill')].filter(Boolean),
     }, detail.deal.id, () => Boolean(state.panelDetail?.deal.client_portal_url), docRequest);
   }
+  const sinceLastVisitHost = $('dealSinceLastVisit');
+  if (sinceLastVisitHost && isEngineDealDetail(detail) && engineMode && session) {
+    let retired = false, mounted, visible = !$('recordPanel').hidden && (pendingWorkspaceTab ?? workspaceTab) === 'overview';
+    const highlightFields = fields => {
+      const active = new Set(fields);
+      for (const node of $('workspace-overview')?.querySelectorAll('[data-slv-field]') ?? []) {
+        node.toggleAttribute('data-since-last-visit-changed', active.has(node.dataset.slvField));
+      }
+    };
+    dealSinceLastVisitPanel = {
+      setVisible(next) { visible = next; mounted?.setVisible(next); },
+      dispose() { retired = true; mounted?.dispose(); mounted = null; highlightFields([]); },
+    };
+    void import('./ui-since-last-visit.generated.js').then(({ mountSinceLastVisit }) => {
+      if (retired || session.revoked) return;
+      mounted = mountSinceLastVisit(sinceLastVisitHost, {
+        recordKind: 'deal',
+        recordId: detail.deal.id,
+        mode: 'overview',
+        visible,
+        request: sessionFetch,
+        onHighlightFields: highlightFields,
+      });
+    }).catch(() => {});
+  }
+  const fieldHistoryDetails = $('dealFieldHistoryDetails');
+  const fieldHistoryHost = $('dealFieldHistory');
+  if (fieldHistoryDetails && fieldHistoryHost && isEngineDealDetail(detail) && detail.next_deal_saves) {
+    let retired = false, loading = false, mounted;
+    const marketLabels = detail.deal.market_id && detail.deal.market
+      ? { [detail.deal.market_id]: detail.deal.market }
+      : undefined;
+    const labels = { users: { joe: 'Joe', dell: 'Dell' }, ...(marketLabels ? { markets: marketLabels } : {}) };
+    const openHistory = async () => {
+      if (retired || loading || mounted || !fieldHistoryDetails.open) return;
+      loading = true;
+      try {
+        const { mountDealFieldHistory } = await import('./ui-deal-field-history.generated.js');
+        if (retired || !fieldHistoryDetails.open) return;
+        mounted = mountDealFieldHistory(fieldHistoryHost, {
+          dealId: detail.deal.id,
+          fetchImpl: sessionFetch,
+          labels,
+          onMutated() {
+            state.boardSync.requestRefresh('deal-update');
+            if (state.panelDeal === detail.deal.id) void refreshPanel({ changed: true });
+          },
+        });
+      } catch {
+        if (!retired) fieldHistoryHost.textContent = 'Field history unavailable.';
+      } finally { loading = false; }
+    };
+    fieldHistoryDetails.addEventListener('toggle', () => { if (fieldHistoryDetails.open) void openHistory(); });
+    dealFieldHistoryPanel = {
+      dispose() { retired = true; mounted?.dispose(); mounted = null; },
+    };
+  }
   loadSuggestionEmails(detail);
   mountActivityPane(detail);
   const focusedTodo = $('panelBody').querySelector('.deal-path [data-focused] > summary');
@@ -3073,29 +3134,43 @@ function paintPanel(detail) {
     confirmLeave() { return toursMounted?.confirmLeave() ?? Promise.resolve(true); },
     dispose() { toursDisposed = true; propertyRead.abort(); toursMounted?.dispose(); },
   };
-  let documentsDisposed = false, documentsLoading = false, documentsMounted;
+  let documentsDisposed = false, documentsLoading = false, documentsMounted, offerRoundsMounted;
   const fromEngine = isEngineDealDetail(detail);
-  dealDocumentsPanel = fromEngine && !detail.next_deal_saves ? null : {
+  const hasOffers = fromEngine && Array.isArray(detail.offers) && detail.offers.length > 0;
+  dealDocumentsPanel = fromEngine && !detail.next_deal_saves && !hasOffers ? null : {
     async load() {
-      if (documentsDisposed || documentsLoading || documentsMounted) return;
+      if (documentsDisposed || documentsLoading || documentsMounted || (fromEngine && !detail.next_deal_saves && offerRoundsMounted)) return;
       documentsLoading = true;
-      const root = $(fromEngine ? 'deal-document-upload' : 'workspace-documents');
-      root.textContent = fromEngine ? 'Loading upload form…' : 'Loading documents…';
+      const root = fromEngine ? $('deal-document-upload') : $('workspace-documents');
+      const offersRoot = fromEngine ? $('dealOfferRounds') : null;
+      if (root) root.textContent = fromEngine ? 'Loading upload form…' : 'Loading documents…';
       try {
-        const { mountDealDocuments, mountDealDocumentUpload } = await import('./ui-deal-documents.generated.js');
+        const { mountDealDocuments, mountDealDocumentUpload, mountDealOfferRounds } = await import('./ui-deal-documents.generated.js');
         if (documentsDisposed) return;
-        root.replaceChildren();
-        documentsMounted = fromEngine ? mountDealDocumentUpload(root, {
-          dealId: detail.deal.id,
-          documents: state.panelDetail.documents,
-          request: sessionFetch,
-          async refreshDocuments() {
-            await refreshPanel({ changed: true });
-            return documentsDisposed ? [] : state.panelDetail.documents;
-          },
-        }) : mountDealDocuments(root, { dealId: detail.deal.id, client: state.client });
+        if (root) {
+          root.replaceChildren();
+          documentsMounted = fromEngine ? mountDealDocumentUpload(root, {
+            dealId: detail.deal.id,
+            documents: state.panelDetail.documents,
+            request: sessionFetch,
+            async refreshDocuments() {
+              await refreshPanel({ changed: true });
+              return documentsDisposed ? [] : state.panelDetail.documents;
+            },
+          }) : mountDealDocuments(root, { dealId: detail.deal.id, client: state.client });
+        }
+        if (offersRoot && Array.isArray(state.panelDetail?.offers) && state.panelDetail.offers.length > 0) {
+          const documentNames = new Map((state.panelDetail.documents || []).map(doc => [doc.id, doc.name]));
+          offerRoundsMounted = mountDealOfferRounds(offersRoot, {
+            dealId: detail.deal.id,
+            dealName: dealTitle(detail.deal),
+            offers: state.panelDetail.offers,
+            documentNames,
+            onOpenDocument: documentId => openFiledDocumentText(documentId),
+          });
+        }
       } catch {
-        if (!documentsDisposed) {
+        if (!documentsDisposed && root) {
           root.textContent = fromEngine ? 'Upload form unavailable. ' : 'Documents unavailable. ';
           const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'btn';
           retry.textContent = fromEngine ? 'Retry upload form' : 'Retry documents';
@@ -3104,12 +3179,15 @@ function paintPanel(detail) {
       } finally { documentsLoading = false; }
     },
     refresh() {
-      if (fromEngine) documentsMounted?.update(state.panelDetail.documents);
+      if (fromEngine) {
+        documentsMounted?.update(state.panelDetail.documents);
+        if (Array.isArray(state.panelDetail?.offers)) offerRoundsMounted?.update(state.panelDetail.offers);
+      }
       else return documentsMounted?.refresh();
     },
     hasUnsavedChanges() { return documentsMounted?.hasUnsavedChanges?.() || false; },
     confirmLeave() { return documentsMounted?.confirmLeave?.() ?? true; },
-    dispose() { documentsDisposed = true; documentsMounted?.dispose(); },
+    dispose() { documentsDisposed = true; documentsMounted?.dispose(); offerRoundsMounted?.dispose(); },
   };
   selectWorkspaceTab(pendingWorkspaceTab ?? workspaceTab);
   mountPanelActivityAttribution();

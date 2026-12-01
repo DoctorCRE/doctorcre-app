@@ -1021,6 +1021,22 @@ async function boot() {
   const boot_ = resolveDealroomBoot(location);
   const docLink = $("docLinkSettings");
   const session = privateSession();
+  const dateReminders = $("dateReminderSettings");
+  if (dateReminders && session && document.documentElement.dataset.partnerSignIn === "engine") {
+    void session.verify().then(async (identity) => {
+      if (session.revoked || !session.engineSignIn) return;
+      const { mountDateReminderSettings } = await import("./ui-date-reminder-settings.generated.js");
+      if (session.revoked || !session.engineSignIn) return;
+      const partnerName = identity?.actor?.slug === "joe" ? "Joe" : identity?.actor?.slug === "dell" ? "Dell" : undefined;
+      const view = mountDateReminderSettings(dateReminders, {
+        request: (path, init) => session.fetch(path, init, { recheckForbidden: init?.method === "POST" }),
+        ...(partnerName ? { partnerName } : {}),
+      });
+      window.addEventListener("doctorcre-session-invalidated", view.dispose, { once: true });
+    }).catch(() => {
+      if (!session.revoked && session.engineSignIn) dateReminders.textContent = "Couldn't load date reminder settings.";
+    });
+  }
   const signIns = $("signIns");
   if (signIns && session && document.documentElement.dataset.partnerSignIn === "engine") {
     void import("./ui-sign-ins.generated.js").then(({ mountSignIns }) => {
@@ -1079,6 +1095,7 @@ async function boot() {
         if (!session.revoked) recordPanel = mountUpdatesPanel({
           partner: identity.actor.slug,
           request: engineRequest,
+          visitRequest: sessionFetch,
           renderHost: syncScope,
           restoreExtent: extent => {
             const task = takeFeed({ restoreExtent: extent });

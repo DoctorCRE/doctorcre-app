@@ -5,12 +5,6 @@ import { build } from "esbuild";
 import type { Page } from "playwright";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
-import type {
-  DateReminderRequest,
-  DateReminderSettingsHandle,
-  DateReminderSettingsOptions,
-  mountDateReminderSettings,
-} from "../src/ui/date-reminder-settings.tsx";
 import { chromium } from "./browser-harness.mjs";
 
 const PREFERENCES_PATH = "/api/engine/preferences/contract-date-warnings";
@@ -115,12 +109,24 @@ async function mountHostPage(
     <h1 class="sr-only">Settings</h1>
     <div id="dateReminderSettings"></div>
   </main>
+  <script type="module" src="/ui-date-reminder-settings-boot.js"></script>
 </body>
 </html>`,
     }),
   );
   await page.route("**/ui-date-reminder-settings.test.js", (route) =>
     route.fulfill({ contentType: "application/javascript", body: bundle }),
+  );
+  await page.route("**/ui-date-reminder-settings-boot.js", (route) =>
+    route.fulfill({
+      contentType: "application/javascript",
+      body: `import { mountDateReminderSettings } from "/ui-date-reminder-settings.test.js";
+const root = document.querySelector("#dateReminderSettings");
+if (!root) throw Error("Missing mount container");
+const request = (path, init) => fetch(path, init);
+const partnerName = ${JSON.stringify(options.partnerName ?? null)};
+window.reminderSettingsHandle = mountDateReminderSettings(root, partnerName ? { request, partnerName } : { request });`,
+    }),
   );
   await page.route(`**${PREFERENCES_PATH}`, async (route) => {
     const request = route.request();
@@ -132,20 +138,7 @@ async function mountHostPage(
   });
 
   await page.goto(`${server.origin}/date-reminders-host.html`);
-  await page.evaluate(
-    async ({ partnerName, moduleUrl }) => {
-      const mod: {
-        mountDateReminderSettings: typeof mountDateReminderSettings;
-      } = await import(moduleUrl);
-      const root = document.querySelector("#dateReminderSettings");
-      if (!root) throw Error("Missing mount container");
-      const request: DateReminderRequest = (path, init) => fetch(path, init);
-      const opts: DateReminderSettingsOptions = partnerName ? { request, partnerName } : { request };
-      const handle: DateReminderSettingsHandle = mod.mountDateReminderSettings(root, opts);
-      Reflect.set(window, "reminderSettingsHandle", handle);
-    },
-    { partnerName: options.partnerName, moduleUrl: `${server.origin}/ui-date-reminder-settings.test.js` },
-  );
+  await page.waitForFunction(() => Boolean(Reflect.get(window, "reminderSettingsHandle")));
   return page;
 }
 

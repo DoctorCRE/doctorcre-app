@@ -87,6 +87,7 @@ const dom = {
   panelActions: document.querySelector("#recordActions"),
   panelMore: document.querySelector("#recordMore"),
   panelStatus: document.querySelector("#recordStatus"),
+  panelSinceLastVisit: document.querySelector("#recordSinceLastVisit"),
   panelBody: document.querySelector("#recordBody"),
   panelClose: document.querySelector("#recordClose"),
   navClients: document.querySelector("#navClients"),
@@ -1443,11 +1444,60 @@ async function loadRole(id, ruling = null) {
 }
 
 let vendorSharedNote;
+let panelSinceLastVisit = null;
+let panelSinceLastVisitGen = 0;
+
+function disposeSinceLastVisit() {
+  ++panelSinceLastVisitGen;
+  panelSinceLastVisit?.handle?.dispose();
+  panelSinceLastVisit = null;
+  if (dom.panelSinceLastVisit) {
+    dom.panelSinceLastVisit.replaceChildren();
+    dom.panelSinceLastVisit.hidden = true;
+  }
+}
+
+function syncSinceLastVisit(recordId) {
+  const host = dom.panelSinceLastVisit;
+  const session = privateSession();
+  if (!host || !session?.engineSignIn || session.revoked || view.signedOut || dom.panel?.hidden || !UUID.test(recordId ?? "")) {
+    disposeSinceLastVisit();
+    return;
+  }
+  const recordKind = view.dataset === "vendors" ? "vendor" : "client";
+  const mode = view.recordView === "page" ? "overview" : "beside";
+  const key = `${recordKind}:${recordId}`;
+  if (panelSinceLastVisit?.key === key) {
+    panelSinceLastVisit.handle?.update({ mode, visible: !dom.panel.hidden });
+    return;
+  }
+  disposeSinceLastVisit();
+  const gen = ++panelSinceLastVisitGen;
+  panelSinceLastVisit = { key, handle: null };
+  void import("./ui-since-last-visit.generated.js").then(({ mountSinceLastVisit }) => {
+    if (gen !== panelSinceLastVisitGen || session.revoked || view.signedOut || dom.panel?.hidden || view.recordId !== recordId) return;
+    host.hidden = false;
+    panelSinceLastVisit = {
+      key,
+      handle: mountSinceLastVisit(host, {
+        recordKind,
+        recordId,
+        mode,
+        visible: !dom.panel.hidden,
+        request: sessionFetch,
+      }),
+    };
+  }).catch(() => {});
+}
+
+window.addEventListener("doctorcre-session-invalidated", disposeSinceLastVisit);
+
 function renderRecordPanel() {
   if (!dom.panel) return;
   const { record, dataset } = view;
   if (!view.signedOut) capturePanelState();
   if (!view.recordId) {
+    disposeSinceLastVisit();
     clearCardSection();
     closePanelMenu();
     dom.panelTitle?.classList.remove("full");
@@ -1468,6 +1518,7 @@ function renderRecordPanel() {
   paintPanelHead();
   // A known sign-out empties the panel before anything else can render from it.
   if (view.signedOut) {
+    disposeSinceLastVisit();
     if (dom.panelTitle) dom.panelTitle.textContent = "Your session has ended";
     if (dom.panelBody) {
       dom.panelBody.innerHTML = `<p class="attention-copy">${escapeHtml(refusalCopy("AUTHENTICATION_REQUIRED"))}</p><a class="action primary-action" href="/auth/login?return_to=${encodeURIComponent(currentHref())}">Sign in</a>`;
@@ -1475,11 +1526,13 @@ function renderRecordPanel() {
     return;
   }
   if (record.status === "loading") {
+    disposeSinceLastVisit();
     if (dom.panelTitle) dom.panelTitle.textContent = "Opening…";
     if (dom.panelBody) dom.panelBody.innerHTML = '<p class="attention-copy">Opening this record.</p><div class="skeleton-line"></div><div class="skeleton-line short"></div>';
     return;
   }
   if (record.status !== "ready" || !record.payload) {
+    disposeSinceLastVisit();
     const unavailableTitle = record.code === "RECORD_NOT_FOUND"
       ? "Not here"
       : record.code === "AUTHORIZATION_REFUSED" || record.code === "TENANT_SCOPE_REFUSED"
@@ -1563,6 +1616,7 @@ function renderRecordPanel() {
     const note = dom.panelBody.querySelector(".client-note > p");
     if (note) note.nextElementSibling.hidden = !note.nextElementSibling.open && note.scrollHeight <= note.clientHeight;
   }
+  syncSinceLastVisit(view.recordId);
 }
 
 function clientActivityList(rows) {

@@ -778,6 +778,50 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
 
 
   let sharedNote;
+  let leadSinceLastVisit = null;
+  let leadSinceLastVisitGen = 0;
+  function disposeLeadSinceLastVisit() {
+    ++leadSinceLastVisitGen;
+    leadSinceLastVisit?.handle?.dispose();
+    leadSinceLastVisit = null;
+    const host = $("leadSinceLastVisit");
+    if (host) {
+      host.replaceChildren();
+      host.hidden = true;
+    }
+  }
+  function syncLeadSinceLastVisit(detail) {
+    const host = $("leadSinceLastVisit");
+    const partyId = detail?.party_id;
+    const open = Boolean($("leadDetail")?.open);
+    if (!host || !open || doc.documentElement.dataset.partnerSignIn !== "engine" || !UUID.test(partyId ?? "")) {
+      disposeLeadSinceLastVisit();
+      return;
+    }
+    const mode = detailMode === "page" ? "overview" : "beside";
+    if (leadSinceLastVisit?.id === partyId) {
+      leadSinceLastVisit.handle?.update({ mode, visible: open });
+      return;
+    }
+    disposeLeadSinceLastVisit();
+    const gen = ++leadSinceLastVisitGen;
+    leadSinceLastVisit = { id: partyId, handle: null };
+    void import("./ui-since-last-visit.generated.js").then(({ mountSinceLastVisit }) => {
+      if (gen !== leadSinceLastVisitGen || !$("leadDetail")?.open || state.detail?.party_id !== partyId) return;
+      host.hidden = false;
+      leadSinceLastVisit = {
+        id: partyId,
+        handle: mountSinceLastVisit(host, {
+          recordKind: "lead",
+          recordId: partyId,
+          mode,
+          visible: Boolean($("leadDetail")?.open),
+          request: sessionFetch,
+        }),
+      };
+    }).catch(() => {});
+  }
+  win.addEventListener("doctorcre-session-invalidated", disposeLeadSinceLastVisit);
   function paintDetail(detail, intent = null) {
     const active = doc.activeElement;
     const focusedEntry = active?.matches("summary") ? active.closest("#detailBody details")?.dataset.entryKey : null;
@@ -874,6 +918,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     if (focusedAction?.container === "detailBody") restoreFocus(focusedAction);
     else focused?.focus({ preventScroll: true });
     $("leadDetail").scrollTop = scroll;
+    syncLeadSinceLastVisit(detail);
     paintCommandFeedback();
   }
   function appendHistory(detail, nextDetail, kind) {
@@ -1354,7 +1399,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       detailMode = null;
       delete $("leadDetail").dataset.view;
       delete doc.body.dataset.leadView;
-      setCopyLinkStatus(""); clearGuidance(); ++state.detailEpoch; if (state.detailId) state.resumeDetail = null; state.detailId = null; state.detail = null;
+      setCopyLinkStatus(""); clearGuidance(); disposeLeadSinceLastVisit(); ++state.detailEpoch; if (state.detailId) state.resumeDetail = null; state.detailId = null; state.detail = null;
       if (closedId && !closingSilently && closedMode !== "page") {
         reopenLastRecord?.remember({ id: closedId, trigger: closedTrigger }, "leads");
       }

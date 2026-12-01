@@ -264,6 +264,7 @@ export function mountCalendarList({ partner, request, updated, formatDay, onHist
       return { control: controlOf(row), row, heading };
     },
     editor: () => ({ kind: "clean" }),
+    visitRequest: request,
     async read(selection, { signal }): Promise<PanelRead> {
       const { parent, source, item } = selection;
       if (item || !source || !sourceKinds.safeParse(source.kind).success || !z.guid().safeParse(source.id).success)
