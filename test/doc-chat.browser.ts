@@ -2824,6 +2824,7 @@ test("Enter sends a Doc question once and Shift+Enter starts a new line", async 
   );
   assert.equal(composingEnterKept, true);
 
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
   await composer.evaluate((field) => {
     for (let press = 0; press < 2; press++)
       field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
@@ -7065,10 +7066,61 @@ test("Cmd+Enter sends and focuses an empty Doc composer", async (t) => {
   await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
   const composer = page.getByRole("textbox", { name: "Question for Doc" });
   await composer.fill("A shortcut question");
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
   await composer.press("Meta+Enter");
   await expect(composer).toHaveValue("", { timeout: 2000 });
   await expect(composer).toBeFocused();
   await expect(page.getByText("A shortcut question", { exact: true })).toBeVisible();
+});
+
+test("Cmd+Enter waits until Doc link readiness enables Send", async (t) => {
+  let sentCount = 0;
+  let linkRequested = () => {};
+  const linkPending = new Promise<void>((resolve) => {
+    linkRequested = resolve;
+  });
+  let releaseLink = () => {};
+  const linkGate = new Promise<void>((resolve) => {
+    releaseLink = resolve;
+  });
+  t.after(() => releaseLink());
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/engine/doc/conversations")
+      return Response.json({ conversations: [conversation], next_before: null });
+    if (path === `/api/engine/doc/conversations/${id}`) return Response.json({ conversation, turns: [] });
+    if (path === "/api/engine/doc/link") {
+      linkRequested();
+      await linkGate;
+      return Response.json({ status: "ready", backend: "claude" });
+    }
+    if (path === "/api/engine/doc/turns") {
+      sentCount++;
+      const { question: asked, idempotency_key } = await request.json();
+      return Response.json({
+        conversation_id: id,
+        turn: { ...answeredTurn, id, question: asked, idempotency_key },
+      });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  const composer = page.getByRole("textbox", { name: "Question for Doc" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await composer.fill("A shortcut question");
+  await linkPending;
+  await expect(send).toBeDisabled();
+  await composer.press("Meta+Enter");
+  await expect(composer).toHaveValue("A shortcut question");
+  assert.equal(sentCount, 0);
+
+  releaseLink();
+  await expect(send).toBeEnabled();
+  await composer.press("Meta+Enter");
+  await expect(composer).toHaveValue("", { timeout: 2000 });
+  await expect(composer).toBeFocused();
+  await expect(page.getByText("A shortcut question", { exact: true })).toBeVisible();
+  assert.equal(sentCount, 1);
 });
 
 const areaSource = { label: "Example suite record", href: `/deals?deal=${id}` };
