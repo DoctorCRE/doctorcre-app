@@ -1523,6 +1523,10 @@ function renderRecordPanel() {
   if (dom.panelBody) {
     // docs/screens/vendors.md orders the card: Relationships follows Conversations.
     const stepHost = dom.panelBody.querySelector("[data-party-step]");
+    // Keep a mounted note form across async panel redraws (party editor, vendor role).
+    const restoreNote = dom.panelBody.dataset.recordId === payload.record.id && vendorSharedNote?.id === payload.record.id
+      ? vendorSharedNote.preserve(dom.panelBody)
+      : null;
     const stepSlot = partySavesOn() && document.documentElement.hasAttribute("data-home-today-from-engine")
       ? '<section class="record-section" data-step-slot></section>' : "";
     dom.panelBody.innerHTML = `${stepSlot}${dataset === 'vendors' ? vendorOutreachHtml(payload.record) + vendorContactsHtml(payload.record) + conversationsHtml(payload.record) + '<section id="cardSectionSlot"></section>' + partnershipHtml(payload.record) + (partySavesOn() && sharedNotesOn() ? `<section class="record-section"><h3>Shared note</h3>${sharedNoteForm}</section>` : "") : '<section id="cardSectionSlot"></section>'}<div class="detail-columns">${sections}</div>${dataset === "clients" ? clientNote(payload.record) : ""}${referenceDetails}${activityHtml(payload.record.id)}<p class="observed">${escapeHtml(updatedLabel(payload.source?.observed_at, BUSINESS_TIME_ZONE))}</p>`;
@@ -1535,7 +1539,8 @@ function renderRecordPanel() {
       else mountPartyStep(step, payload.record.id, formatCalendarDate);
     }
     const form = dom.panelBody.querySelector("form.activity-note");
-    if (form) {
+    if (form && restoreNote) restoreNote(form);
+    else if (form) {
       form.hidden = true;
       const record = payload.record;
       void privateSession()?.verify().then(({ actor }) => {
