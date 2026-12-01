@@ -654,15 +654,15 @@ details.home-today-row > :not(summary) {
 
 /* Action Queue & Your Moves controls inside redesigned Home. */
 .home-queue-filters { display: flex; gap: var(--space-1); flex-wrap: wrap; min-width: 0; margin: 0; padding: 0; border: 0; }
-.home-executive .inbox-row > .inbox-actions { margin-inline-start: auto; }
+.home-redesigned .inbox-row > .inbox-actions { margin-inline-start: auto; }
 @media (hover: hover) {
-  .home-executive .home-slice[aria-label="Action Queue"] .inbox-row:not(:hover, :focus-within) > .inbox-actions {
+  .home-redesigned .home-slice[aria-label="Action Queue"] .inbox-row:not(:hover, :focus-within) > .inbox-actions {
     opacity: 0;
   }
 }
-.home-executive .inbox-row > .inbox-copy h3 { min-width: 0; }
-.home-executive .home-done::before { border-radius: var(--radius-1); }
-.home-executive .home-done > input {
+.home-redesigned .inbox-row > .inbox-copy h3 { min-width: 0; }
+.home-redesigned .home-done::before { border-radius: var(--radius-1); }
+.home-redesigned .home-done > input {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -671,7 +671,7 @@ details.home-today-row > :not(summary) {
   opacity: 0;
   cursor: pointer;
 }
-.home-executive .home-done:has(:focus-visible) {
+.home-redesigned .home-done:has(:focus-visible) {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
@@ -695,19 +695,20 @@ details.home-today-row > :not(summary) {
 .home-deal-record .shared-record-panel-body a { align-content: center; min-height: var(--touch); }
 .home-deal-record :is(.home-email-thread p, blockquote) { white-space: pre-wrap; }
 
-/* Centered Focus Modal dialog. */
+/* Centered Focus Modal dialog; inset padding keeps the dialog clear of #appShell's rail. */
 .home-focus-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1100;
+  z-index: 1150;
   background: var(--scrim);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--space-4);
+  padding: var(--space-4) var(--space-4) calc(var(--layout-bottom, 0px) + var(--space-4))
+    calc(var(--layout-rail, 0px) + var(--space-4));
 }
 .home-focus-modal {
-  width: min(940px, calc(100vw - 2 * var(--space-4)));
+  width: min(940px, 100%);
   max-height: min(84dvh, 760px);
   background: var(--surface-1);
   border: 1px solid var(--hairline-strong);
@@ -768,6 +769,17 @@ details.home-today-row > :not(summary) {
   padding: var(--space-2) var(--space-4);
   border-bottom: 1px solid var(--hairline);
 }
+.home-focus-modal .inbox-notice {
+  position: static;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--hairline);
+  border-radius: 0;
+  box-shadow: none;
+  flex: none;
+  max-height: 28dvh;
+  background: var(--surface-2);
+}
 .home-focus-filter-row {
   display: flex;
   align-items: center;
@@ -783,6 +795,17 @@ details.home-today-row > :not(summary) {
   overflow: hidden;
 }
 .home-focus-split.single { grid-template-columns: minmax(0, 1fr); }
+.home-focus-split.stacked {
+  grid-template-columns: minmax(0, 1fr);
+  position: relative;
+}
+.home-focus-split.stacked:has(.home-focus-detail) .home-focus-list {
+  display: none;
+}
+.home-focus-split.stacked .home-focus-detail {
+  border-left: 0;
+  padding: var(--space-3);
+}
 .home-focus-list {
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -792,16 +815,53 @@ details.home-today-row > :not(summary) {
   gap: 2px;
 }
 .home-focus-list .inbox-row {
+  gap: 0 var(--space-3);
   margin: 0;
   padding: var(--space-2);
   border: 1px solid transparent;
   border-radius: var(--radius-2);
   background: transparent;
+  align-items: center;
+  flex-wrap: wrap;
+  transition: background-color var(--duration-press);
 }
 .home-focus-list .inbox-row:hover { background: var(--surface-2); }
 .home-focus-list .inbox-row[data-selected="true"] {
   background: var(--surface-2);
   border-color: var(--hairline-strong);
+}
+.home-focus-list .inbox-row > .inbox-copy { flex: 1 1 0; min-width: 0; }
+.home-focus-list .inbox-row > .inbox-copy h3 {
+  margin: 0;
+  font-size: var(--font-size-2);
+  font-weight: 500;
+  line-height: 1.4;
+}
+.home-focus-list .inbox-row > .inbox-copy :is(h3:not(:has(> a)), h3 > a, .inbox-why) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
+.home-focus-list .inbox-row > .inbox-copy > .inbox-why { font-size: var(--font-size-1); line-height: 1.4; }
+.home-focus-list .inbox-row > .inbox-copy > .inbox-why:empty { display: none; }
+.home-focus-list .inbox-row > .inbox-actions {
+  flex: none;
+  width: auto;
+  margin: 0;
+  margin-inline-start: auto;
+  gap: var(--space-1);
+}
+.inbox-shell .home-focus-list .inbox-row > .inbox-actions button {
+  min-height: var(--touch);
+  padding: 0 var(--space-3);
+  font-size: var(--font-size-1);
+}
+@media (max-width: 999px), (hover: none) {
+  .home-focus-list .inbox-row > .inbox-copy h3 a { min-height: var(--touch); }
 }
 .home-focus-detail {
   overflow-y: auto;
@@ -967,11 +1027,11 @@ details.home-today-row > :not(summary) {
     grid-template-columns: minmax(0, 1fr);
   }
   .home-executive .home-dates-list li > a { min-height: max(44px, var(--touch)); }
-  .home-executive .inbox-row > .inbox-actions { flex-basis: 100%; }
+  .home-redesigned .inbox-row > .inbox-actions { flex-basis: 100%; }
   .home-executive .home-waiting-tile .inbox-row.home-waiting-card {
     flex-wrap: wrap;
   }
-  .home-executive .home-done,
+  .home-redesigned .home-done,
   .home-executive .home-attention li > button { min-width: 44px; min-height: 44px; }
   .inbox-shell .home-deal-record:not(:modal) { inset-block: 0; inset-inline-end: 0; }
 }
@@ -997,17 +1057,6 @@ details.home-today-row > :not(summary) {
     height: 100%;
     border-radius: 0;
     border: 0;
-  }
-  .home-focus-split {
-    grid-template-columns: minmax(0, 1fr);
-    position: relative;
-  }
-  .home-focus-split:has(.home-focus-detail) .home-focus-list {
-    display: none;
-  }
-  .home-focus-detail {
-    border-left: 0;
-    padding: var(--space-3);
   }
   .home-kbd { display: none; }
 }

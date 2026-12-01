@@ -6,6 +6,7 @@ import {
   dealsKpiSubtext,
   filterMoves,
   formatFullCentralDate,
+  isReplyQueueItem,
   movesKpiSubtext,
   movesSummary,
   queueBreakdown,
@@ -54,6 +55,43 @@ test("queueTagForItem classifies replies, partner asks, failed deliveries, filin
     label: "Reply",
     tone: "danger",
   });
+  assert.deepEqual(
+    queueTagForItem(
+      baseItem({
+        kind_label: "Update",
+        fallback_reply_draft: { id: "d1", version: "1", status: "approved" },
+      }),
+      "Dell",
+    ),
+    { label: "Draft ready", tone: "reply" },
+  );
+  assert.equal(
+    isReplyQueueItem(
+      baseItem({ kind_label: "Update", fallback_reply_draft: { id: "d1", version: "1", status: "failed" } }),
+    ),
+    true,
+  );
+  assert.deepEqual(
+    queueTagForItem(
+      baseItem({
+        kind_label: "Update",
+        fallback_reply_draft: { id: "d1", version: "1", status: "failed" },
+      }),
+      "Dell",
+    ),
+    { label: "Reply", tone: "danger" },
+  );
+  assert.deepEqual(
+    queueTagForItem(
+      baseItem({
+        source_state: "failed",
+        kind_label: "Update",
+        partnerAsk: { id: "p2" },
+      }),
+      "Dell",
+    ),
+    { label: "From Dell", tone: "partner" },
+  );
   assert.deepEqual(
     queueTagForItem(baseItem({ kind_label: "Suggestion", title: "Confirm deal for Maya's email" }), "Dell"),
     { label: "File email", tone: "file" },
@@ -107,9 +145,11 @@ test("movesSummary and filterMoves separate late, today, no date, and >14d folde
 });
 
 test("attentionBreakdown and dealsKpiSubtext omit zeroes cleanly", () => {
-  assert.equal(attentionBreakdown(6, 2), "2 missing next step · 4 quiet deals");
-  assert.equal(attentionBreakdown(1, 0), "1 quiet deal");
+  assert.equal(attentionBreakdown(6, 2), "2 missing next step · 4 need attention");
+  assert.equal(attentionBreakdown(2, 1), "1 missing next step · 1 needs attention");
+  assert.equal(attentionBreakdown(1, 0), "1 needs attention");
   assert.equal(attentionBreakdown(0, 0), "");
-  assert.equal(dealsKpiSubtext(4, 3), "4 parked · 3 quiet or missing step");
+  assert.equal(dealsKpiSubtext(4, 3), "4 parked · 3 need attention");
+  assert.equal(dealsKpiSubtext(0, 1), "1 needs attention");
   assert.equal(dealsKpiSubtext(0, 0), "Open Deals board");
 });

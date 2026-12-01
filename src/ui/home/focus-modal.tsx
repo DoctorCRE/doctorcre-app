@@ -1,8 +1,31 @@
 import { type ReactNode, useEffect, useId, useRef } from "react";
 
+const TABBABLE_SELECTOR = [
+  "a[href]",
+  "area[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "summary",
+  "[tabindex]:not([tabindex='-1'])",
+  "[contenteditable='true']",
+].join(", ");
+
+function tabbableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)).filter((el) => {
+    if (el.closest("[inert], [hidden], [aria-hidden='true']")) return false;
+    if (el.tabIndex < 0) return false;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    return el.getClientRects().length > 0;
+  });
+}
+
 export function FocusModal({
   title,
   countLabel,
+  notice,
   filters,
   list,
   detail,
@@ -10,9 +33,11 @@ export function FocusModal({
   footerRight,
   close,
   closeDisabled = false,
+  stacked = false,
 }: {
   title: string;
   countLabel?: string | undefined;
+  notice?: ReactNode;
   filters?: ReactNode;
   list: ReactNode;
   detail?: ReactNode;
@@ -20,6 +45,7 @@ export function FocusModal({
   footerRight?: ReactNode;
   close: () => void;
   closeDisabled?: boolean;
+  stacked?: boolean;
 }) {
   const titleId = useId();
   const backdropRef = useRef<HTMLDivElement>(null);
@@ -54,6 +80,32 @@ export function FocusModal({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab") {
+        // Yield to a native modal dialog or an active side-panel dialog stacked above the Focus Modal.
+        const openDialog = document.querySelector("dialog[open]");
+        if (openDialog && (openDialog.matches(":modal") || openDialog.contains(document.activeElement))) return;
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const tabbable = tabbableElements(dialog);
+        const first = tabbable[0];
+        const last = tabbable[tabbable.length - 1];
+        if (!first || !last) {
+          event.preventDefault();
+          dialog.focus({ preventScroll: true });
+          return;
+        }
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (event.shiftKey) {
+          if (!active || active === first || active === dialog || !dialog.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || active === dialog || !dialog.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (event.key !== "Escape" || event.defaultPrevented || closeDisabled || document.querySelector("dialog[open]")) {
         return;
       }
@@ -63,6 +115,8 @@ export function FocusModal({
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [close, closeDisabled]);
+
+  const splitClass = `home-focus-split${detail ? "" : " single"}${stacked ? " stacked" : ""}`;
 
   return (
     <div ref={backdropRef} className="home-focus-backdrop">
@@ -89,8 +143,9 @@ export function FocusModal({
             Close <kbd className="home-kbd">Esc</kbd>
           </button>
         </header>
+        {notice}
         {filters && <div className="home-focus-filters">{filters}</div>}
-        <div className={detail ? "home-focus-split" : "home-focus-split single"}>
+        <div className={splitClass}>
           <div className="home-focus-list">{list}</div>
           {detail && <div className="home-focus-detail">{detail}</div>}
         </div>

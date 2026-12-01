@@ -1,6 +1,6 @@
 export type FocusModalKind = "queue" | "moves" | "attention" | "schedule" | "dates" | "waiting";
 export type MovesFilter = "all" | "late" | "today" | "no_date";
-export type AttentionFilter = "all" | "missing" | "quiet";
+export type AttentionFilter = "all" | "missing" | "attention";
 type QueueTagTone = "reply" | "partner" | "file" | "doc" | "danger";
 export type QueueTag = Readonly<{ label: string; tone: QueueTagTone }>;
 
@@ -8,11 +8,13 @@ export interface BentoInboxItem {
   readonly item_id: string;
   readonly title: string;
   readonly source_state: string;
+  readonly source_version?: unknown;
   readonly kind_label: string;
   readonly due_on: string | null;
   readonly days_late?: number | null | undefined;
   readonly partnerAsk?: unknown;
   readonly reply_draft_id?: unknown;
+  readonly fallback_reply_draft?: unknown;
   readonly send_outcome?: unknown;
 }
 
@@ -33,31 +35,48 @@ export function formatFullCentralDate(today: string): string {
   return Number.isFinite(parsed) ? fullCentralDate.format(new Date(parsed)) : today;
 }
 
-function hasFailedOutcome(item: BentoInboxItem): boolean {
-  const outcome = item.send_outcome;
-  return (
-    typeof outcome === "object" &&
-    outcome !== null &&
-    Object.getOwnPropertyDescriptor(outcome, "outcome")?.value === "failed"
-  );
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function hasReplyDraft(item: BentoInboxItem): boolean {
-  return (
-    item.kind_label === "Reply draft" ||
-    item.item_id.startsWith("reply_draft:") ||
-    (typeof item.reply_draft_id === "string" && item.reply_draft_id.trim() !== "")
-  );
+function fallbackReplyDraft(item: BentoInboxItem): Record<string, unknown> | null {
+  const fallback = item.fallback_reply_draft;
+  if (
+    isRecord(fallback) &&
+    typeof fallback.id === "string" &&
+    typeof fallback.version === "string" &&
+    ["approved", "failed", "sent"].includes(String(fallback.status))
+  ) {
+    return fallback;
+  }
+  return null;
+}
+
+function hasFailedOutcome(item: BentoInboxItem): boolean {
+  if (isRecord(item.send_outcome) && item.send_outcome.outcome === "failed") return true;
+  const fallback = fallbackReplyDraft(item);
+  if (!fallback) return false;
+  if (fallback.status === "failed") return true;
+  return isRecord(fallback.send_outcome) && fallback.send_outcome.outcome === "failed";
+}
+
+export function isReplyQueueItem(item: BentoInboxItem): boolean {
+  if (item.partnerAsk) return false;
+  if (item.kind_label === "Reply draft") return true;
+  if (typeof item.reply_draft_id === "string" && item.reply_draft_id.trim() !== "" && item.source_version !== "") {
+    return true;
+  }
+  return fallbackReplyDraft(item) !== null;
 }
 
 export function queueTagForItem(item: BentoInboxItem, partner: string): QueueTag {
-  if (item.source_state === "failed" || hasFailedOutcome(item)) {
-    return { label: "Reply", tone: "danger" };
-  }
   if (item.partnerAsk) {
     return { label: `From ${partner}`, tone: "partner" };
   }
-  if (hasReplyDraft(item)) {
+  if (isReplyQueueItem(item)) {
+    if (item.source_state === "failed" || hasFailedOutcome(item)) {
+      return { label: "Reply", tone: "danger" };
+    }
     return { label: "Draft ready", tone: "reply" };
   }
   if (/file\b|confirm deal|choose the deal|choose vendor/i.test(item.title)) {
@@ -134,16 +153,16 @@ export function movesKpiSubtext(summary: ReturnType<typeof movesSummary>): strin
 
 export function attentionBreakdown(attentionCount: number, missingNextStep: number): string {
   const missing = Math.min(missingNextStep, attentionCount);
-  const quiet = Math.max(0, attentionCount - missing);
+  const other = Math.max(0, attentionCount - missing);
   const parts: string[] = [];
   if (missing) parts.push(`${missing} missing next step`);
-  if (quiet) parts.push(`${quiet} quiet ${quiet === 1 ? "deal" : "deals"}`);
+  if (other) parts.push(`${other} ${other === 1 ? "needs" : "need"} attention`);
   return parts.join(" · ");
 }
 
 export function dealsKpiSubtext(parked: number, attentionCount: number): string {
   const parts: string[] = [];
   if (parked) parts.push(`${parked} parked`);
-  if (attentionCount) parts.push(`${attentionCount} quiet or missing step`);
+  if (attentionCount) parts.push(`${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention`);
   return parts.length ? parts.join(" · ") : "Open Deals board";
 }

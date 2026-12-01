@@ -2951,7 +2951,7 @@ for (const width of [390, 900, 1440]) for (const theme of ['light', 'dark']) tes
   const added = { ...step(32, 'Confirm the site visit'), card_id: 'suite:new' };
   state.items = [added, ...state.items.filter(item => item !== tasks[0]).reverse()];
   await page.clock.fastForward(60_000);
-  await page.waitForFunction(() => true);
+  await page.locator(`.home-moves-tile [data-inbox-row="${tasks[0].item_id}"]`).waitFor({ state: 'detached' });
   assert.equal(state.dashboardReads, reads + 1);
   assert.equal(await message.inputValue(), 'Unsaved edit for the floor plan.');
   assert.equal(await message.evaluate(node => node === document.activeElement), true);
@@ -2967,6 +2967,16 @@ for (const width of [390, 900, 1440]) for (const theme of ['light', 'dark']) tes
   await reminders.getByRole('link', { name: tasks[1].title }).waitFor();
   assert.equal(await reminders.getByRole('link', { name: tasks[1].title }).evaluate(node => node === document.activeElement), true,
     'with Inbox empty, focus moves to the first card on Home');
+  assert.equal(await reminders.getByRole('link', { name: tasks[0].title, exact: true }).count(), 0);
+  assert.deepEqual(await reminders.locator('article > .inbox-copy h3 a').allTextContents(),
+    tasks.slice(1, 5).map(item => item.title));
+  await reminders.getByRole('button', { name: 'View all 10 →' }).click();
+  const movesModal = page.getByRole('dialog', { name: 'Your Moves' });
+  await movesModal.waitFor();
+  assert.deepEqual(await movesModal.locator('article > .inbox-copy h3 a').allTextContents(),
+    [...tasks.slice(1), added].map(item => item.title));
+  await page.keyboard.press('Escape');
+  await movesModal.waitFor({ state: 'hidden' });
   const readCount = state.dashboardReads;
   for (const property of ['hidden', 'offline']) {
     await page.evaluate(property => {

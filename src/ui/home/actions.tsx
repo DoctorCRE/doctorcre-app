@@ -1,6 +1,5 @@
 import { type ReactNode, useRef } from "react";
-import { formatFullCentralDate, type MovesFilter } from "./bento.ts";
-import { draftReference } from "./engine-review";
+import { formatFullCentralDate, isReplyQueueItem, type MovesFilter } from "./bento.ts";
 import type { InboxItem } from "./inbox";
 
 export function HomeActions({
@@ -71,7 +70,7 @@ export type QueueFilter = "all" | "reply" | "partner" | "doc";
 export function inQueue(item: InboxItem, filter: QueueFilter) {
   if (filter === "all") return true;
   if (item.partnerAsk) return filter === "partner";
-  if (item.kind_label === "Reply draft" || draftReference(item)) return filter === "reply";
+  if (isReplyQueueItem(item)) return filter === "reply";
   return filter === "doc" && item.dashboard_tile !== "waiting";
 }
 

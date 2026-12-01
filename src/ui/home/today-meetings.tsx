@@ -111,30 +111,40 @@ function MeetingLine({ row: { meeting }, now, isNext }: { row: MeetingRow; now: 
   );
 }
 
+/** Preserves answered ended meetings across refreshes for the same actor so tile and Focus Modal agree. */
+export function useMeetingRows(data: MeetingRead | undefined, today: string): MeetingRow[] {
+  const [view, setView] = useState<{
+    data: MeetingRead | undefined;
+    today: string;
+    revision: number;
+    rows: MeetingRow[];
+  }>(() => ({ data, today, revision: 0, rows: data ? meetingRows(data, today, 0, []) : [] }));
+  if (view.data !== data || view.today !== today) {
+    const revision = view.revision + 1;
+    const previous = data && view.data?.actor === data.actor ? view.rows : [];
+    const rows = data ? meetingRows(data, today, revision, previous) : [];
+    setView({ data, today, revision, rows });
+    return rows;
+  }
+  return view.rows;
+}
+
 /** The day's tours, then its meetings in time order, auto-sized with a line at the current time. */
 export function TodayMeetings({
-  data,
+  rows,
   today,
   toursData,
   toursPending,
   toursError,
   onOpenModal,
 }: {
-  data: MeetingRead;
+  rows: readonly MeetingRow[];
   today: string;
   toursData: readonly TodayTour[] | undefined;
   toursPending: boolean;
   toursError: boolean;
   onOpenModal?: ((opener: HTMLElement) => void) | undefined;
 }) {
-  const [view, setView] = useState(() => ({ data, today, revision: 0, rows: meetingRows(data, today, 0, []) }));
-  if (view.data !== data || view.today !== today) {
-    const revision = view.revision + 1;
-    const previous = view.data.actor === data.actor ? view.rows : [];
-    setView({ data, today, revision, rows: meetingRows(data, today, revision, previous) });
-  }
-  const rows = view.rows;
-
   const [, setClock] = useState(0);
   const now = Date.now();
   const redraw = nextChange(rows, now);

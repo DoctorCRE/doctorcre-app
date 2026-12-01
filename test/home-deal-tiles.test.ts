@@ -112,8 +112,18 @@ test("Home lists the deals the engine says need attention, with the board's reas
       deal("b", { attention: true }),
       deal("c", { attention: { reason: " ", since: "2026-11-02" } }),
       deal("d"),
+      deal("e", {
+        attention: { reason: "A suggestion has waited 2 days.", since: "2026-11-01" },
+        next_step_required: true,
+        open_actions: [],
+      }),
     ],
   };
-  assert.deepEqual(dealsAtAGlance(board, rules).attention, [{ id: "a", name: "Example a", reason }]);
+  const glance = dealsAtAGlance(board, rules);
+  assert.deepEqual(glance.attention, [
+    { id: "a", name: "Example a", reason, missingNextStep: false },
+    { id: "e", name: "Example e", reason: "A suggestion has waited 2 days.", missingNextStep: true },
+  ]);
+  assert.equal(glance.missingNextStep, 1);
   assert.equal(rules.attentionReason(deal("b", { attention: true })), null, "a stored flag is not attention");
 });

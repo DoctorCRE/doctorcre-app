@@ -45,10 +45,6 @@ export function useHomeDeals(enabled: boolean, today: string) {
   });
 }
 
-export function isMissingNextStepReason(reason: string): boolean {
-  return /no next step/i.test(reason);
-}
-
 export function DealBreakdown({ data, unavailable }: { data: HomeDealsData | undefined; unavailable: boolean }) {
   const review = data?.review;
   const counts =
@@ -279,7 +275,7 @@ export function DealsAttention({
         {preview.length > 0 && (
           <ul className="home-deals-attention">
             {preview.map((deal) => {
-              const missing = isMissingNextStepReason(deal.reason);
+              const missing = deal.missingNextStep;
               return (
                 <li key={deal.id}>
                   <button
@@ -296,7 +292,7 @@ export function DealsAttention({
                   >
                     <span className="home-deal-row-top">
                       <span className="home-deal-name">{deal.name}</span>
-                      <span className="home-deal-badge">{missing ? "Missing step" : "Quiet"}</span>
+                      <span className="home-deal-badge">{missing ? "Missing step" : "Needs attention"}</span>
                     </span>
                     <span className="home-deal-reason">{deal.reason}</span>
                   </button>

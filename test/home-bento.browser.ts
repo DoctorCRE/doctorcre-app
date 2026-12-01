@@ -199,6 +199,7 @@ type OpenOptions = {
   meetings?: unknown[];
   leadCounts?: unknown;
   onMark?: (body: Record<string, unknown>) => void;
+  failMark?: (body: Record<string, unknown>) => number | null;
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -366,6 +367,10 @@ async function openBentoHome(t: TestContext, options: OpenOptions): Promise<Page
   await page.route("**/api/engine/home/marks", async (route) => {
     const body = asRecord(route.request().postDataJSON());
     options.onMark?.(body);
+    const failStatus = options.failMark?.(body) ?? null;
+    if (failStatus) {
+      return route.fulfill({ status: failStatus, json: { error: "temporary_failure" } });
+    }
     if (body.action === "unsnooze" && typeof body.item_id === "string") {
       const woken = waitingState.find((entry) => entry.item_id === body.item_id);
       waitingState = waitingState.filter((entry) => entry.item_id !== body.item_id);
@@ -428,6 +433,10 @@ async function openBentoHome(t: TestContext, options: OpenOptions): Promise<Page
       };
     } else if (name === "save-engine-home-mark") {
       options.onMark?.(args);
+      const failStatus = options.failMark?.(args) ?? null;
+      if (failStatus) {
+        return route.fulfill({ status: failStatus, json: { error: "temporary_failure" } });
+      }
       const woken = waitingState.find((entry) => entry.item_id === args.item_id);
       if (args.action === "unsnooze" && typeof args.item_id === "string") {
         waitingState = waitingState.filter((entry) => entry.item_id !== args.item_id);
@@ -719,3 +728,347 @@ for (const theme of ["light", "dark"] as const) {
     await attentionDialog.waitFor({ state: "hidden" });
   });
 }
+
+test("Your Moves Focus Modal matches Home Bento checkbox and row styling without double checkboxes", async (t) => {
+  const page = await openBentoHome(t, { width: 1440, height: 900 });
+  const movesTile = page.getByRole("region", { name: "Your Moves", exact: true });
+  const tileStyle = await movesTile
+    .locator("[data-inbox-row]")
+    .first()
+    .evaluate((row) => {
+      const label = row.querySelector<HTMLElement>(".home-done");
+      const input = label?.querySelector<HTMLInputElement>("input");
+      const heading = row.querySelector<HTMLElement>(".inbox-copy h3");
+      if (!label || !input || !heading) return null;
+      const inputStyle = getComputedStyle(input);
+      const beforeStyle = getComputedStyle(label, "::before");
+      const headingStyle = getComputedStyle(heading);
+      return {
+        inputOpacity: inputStyle.opacity,
+        inputPosition: inputStyle.position,
+        beforeBorderRadius: beforeStyle.borderRadius,
+        headingFontSize: headingStyle.fontSize,
+      };
+    });
+  assert.ok(tileStyle, "expected Home Your Moves preview row");
+
+  await movesTile.getByRole("button", { name: /View all 7/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Your Moves" });
+  await dialog.waitFor();
+
+  const modalRow = dialog.locator("[data-inbox-row]").first();
+  const modalStyle = await modalRow.evaluate((row) => {
+    const label = row.querySelector<HTMLElement>(".home-done");
+    const input = label?.querySelector<HTMLInputElement>("input");
+    const heading = row.querySelector<HTMLElement>(".inbox-copy h3");
+    if (!label || !input || !heading) return null;
+    const inputStyle = getComputedStyle(input);
+    const beforeStyle = getComputedStyle(label, "::before");
+    const headingStyle = getComputedStyle(heading);
+    return {
+      inputOpacity: inputStyle.opacity,
+      inputPosition: inputStyle.position,
+      beforeBorderRadius: beforeStyle.borderRadius,
+      headingFontSize: headingStyle.fontSize,
+    };
+  });
+  assert.deepEqual(modalStyle, tileStyle, "Focus Modal rows must match preview tile checkbox and heading styles");
+
+  const checkbox = modalRow.getByRole("checkbox", { name: "Mark done" });
+  await checkbox.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  const focusRing = await modalRow.locator(".home-done").evaluate((el) => getComputedStyle(el).outlineStyle);
+  assert.notEqual(focusRing, "none", "focused checkbox inside Focus Modal must show focus-visible ring");
+});
+
+test("Failed-save alerts and Retry/Dismiss stay visible and clickable inside an open Focus Modal", async (t) => {
+  let failNext = true;
+  let attempts = 0;
+  const page = await openBentoHome(t, {
+    width: 1440,
+    height: 900,
+    failMark: () => {
+      attempts++;
+      return failNext ? 500 : null;
+    },
+  });
+
+  const queueTile = page.getByRole("region", { name: "Action Queue", exact: true });
+  await queueTile.getByRole("button", { name: /Review all 6/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Action Queue" });
+  await dialog.waitFor();
+
+  await dialog.locator(".home-focus-detail").getByRole("button", { name: "Snooze", exact: true }).click();
+  const snoozeDialog = page.getByRole("dialog", { name: "Snooze cards" });
+  await snoozeDialog.waitFor();
+  await snoozeDialog.getByRole("button", { name: /^Tomorrow/ }).click();
+
+  const alert = dialog.locator(".inbox-notice");
+  await alert.waitFor();
+  const retry = alert.getByRole("button", { name: "Retry same request", exact: true });
+  const dismiss = alert.getByRole("button", { name: "Dismiss and refresh", exact: true });
+  await retry.waitFor();
+  await dismiss.waitFor();
+
+  const hitCheck = await retry.evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return {
+      insideNotice: Boolean(top?.closest(".inbox-notice")),
+      topClass: top?.className ?? "",
+      dismissDisabled:
+        button.parentElement?.querySelector<HTMLButtonElement>("button:nth-of-type(2)")?.disabled ?? true,
+    };
+  });
+  assert.equal(hitCheck.insideNotice, true, `Retry button covered by ${hitCheck.topClass}`);
+  assert.equal(hitCheck.dismissDisabled, false, "Dismiss and refresh must be enabled inside Focus Modal");
+
+  failNext = false;
+  await retry.click();
+  await retry.waitFor({ state: "detached" });
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  assert.equal(attempts, 2);
+
+  failNext = true;
+  await dialog.locator(".home-focus-detail").getByRole("button", { name: "Snooze", exact: true }).click();
+  await snoozeDialog.waitFor();
+  await snoozeDialog.getByRole("button", { name: /^Tomorrow/ }).click();
+  await dismiss.waitFor();
+  await dismiss.click();
+  await retry.waitFor({ state: "detached" });
+  await alert.getByText(/Request dismissed/i).waitFor();
+});
+
+test("Clicking a Home preview item after filtering or unfolding keeps it visible in Focus Modal with Next", async (t) => {
+  const page = await openBentoHome(t, { width: 1440, height: 900 });
+
+  const queueTile = page.getByRole("region", { name: "Action Queue", exact: true });
+  await queueTile.getByRole("button", { name: /Review all 6/ }).click();
+  const queueDialog = page.getByRole("dialog", { name: "Action Queue" });
+  await queueDialog.waitFor();
+  await queueDialog.getByRole("button", { name: "Replies", exact: true }).click();
+  assert.equal(await queueDialog.locator("[data-inbox-row]").count(), 2);
+  await page.keyboard.press("Escape");
+  await queueDialog.waitFor({ state: "hidden" });
+
+  await queueTile.getByRole("link", { name: "Confirm deal for Sam Example's intro email" }).click();
+  await queueDialog.waitFor();
+  const clickedRow = queueDialog.locator("[data-inbox-row]", {
+    hasText: "Confirm deal for Sam Example's intro email",
+  });
+  await clickedRow.waitFor();
+  assert.equal(await clickedRow.getAttribute("data-selected"), "true");
+  const detail = queueDialog.getByRole("region", { name: "Details for Confirm deal for Sam Example's intro email" });
+  await detail.waitFor();
+  await detail.getByText(/^\d+ of 6$/).waitFor();
+  await detail.getByRole("button", { name: "Next", exact: true }).click();
+  await queueDialog.getByRole("region", { name: "Details for Step may be done: Send parking study" }).waitFor();
+  await page.keyboard.press("Escape");
+  await queueDialog.waitFor({ state: "hidden" });
+
+  const movesTile = page.getByRole("region", { name: "Your Moves", exact: true });
+  await movesTile.getByRole("button", { name: /View all 7/ }).click();
+  const movesDialog = page.getByRole("dialog", { name: "Your Moves" });
+  await movesDialog.waitFor();
+  await movesDialog.getByRole("button", { name: "Today", exact: true }).click();
+  assert.equal(await movesDialog.locator("[data-inbox-row]").count(), 2);
+  await page.keyboard.press("Escape");
+  await movesDialog.waitFor({ state: "hidden" });
+
+  await movesTile.getByRole("link", { name: "Review architect test-fit for Suite 300" }).click();
+  await movesDialog.waitFor();
+  const overdueRow = movesDialog.locator("[data-inbox-row]", {
+    hasText: "Review architect test-fit for Suite 300",
+  });
+  await overdueRow.waitFor();
+  assert.equal(await overdueRow.getAttribute("data-selected"), "true");
+  await page.keyboard.press("Escape");
+  await movesDialog.waitFor({ state: "hidden" });
+
+  await movesTile.getByRole("button", { name: /1 more than two weeks late/ }).click();
+  await movesTile.getByRole("link", { name: "Follow up on older signage question" }).click();
+  await movesDialog.waitFor();
+  const foldedRow = movesDialog.locator("[data-inbox-row]", {
+    hasText: "Follow up on older signage question",
+  });
+  await foldedRow.waitFor();
+  assert.equal(await foldedRow.getAttribute("data-selected"), "true");
+  const foldedDetail = movesDialog.getByRole("region", { name: "Details for Follow up on older signage question" });
+  await foldedDetail.waitFor();
+  await foldedDetail.getByText(/^\d+ of 7$/).waitFor();
+  await foldedDetail.getByRole("button", { name: "Next", exact: true }).waitFor();
+});
+
+test("Focus Modal traps Tab and Shift+Tab inside the dialog and restores focus on close", async (t) => {
+  const page = await openBentoHome(t, { width: 1440, height: 900 });
+  const trigger = page.getByRole("region", { name: "Deals Needing Attention", exact: true }).getByRole("button", {
+    name: "Open all ↗",
+    exact: true,
+  });
+  await trigger.click();
+
+  const dialog = page.getByRole("dialog", { name: "Deals Needing Attention" });
+  await dialog.waitFor();
+
+  const closeButton = dialog.getByRole("button", { name: "Close focus window", exact: true });
+  await closeButton.focus();
+  await page.keyboard.press("Shift+Tab");
+  const afterShiftTab = await page.evaluate(() => {
+    const active = document.activeElement;
+    const modal = document.querySelector(".home-focus-modal");
+    return {
+      insideModal: Boolean(active && modal?.contains(active)),
+      tag: active?.tagName,
+      text: active?.textContent?.trim(),
+    };
+  });
+  assert.equal(afterShiftTab.insideModal, true, `Shift+Tab escaped modal to ${JSON.stringify(afterShiftTab)}`);
+
+  await page.keyboard.press("Tab");
+  const afterWrapTab = await page.evaluate(() => {
+    const active = document.activeElement;
+    const modal = document.querySelector(".home-focus-modal");
+    return {
+      insideModal: Boolean(active && modal?.contains(active)),
+      ariaLabel: active?.getAttribute("aria-label"),
+    };
+  });
+  assert.equal(afterWrapTab.insideModal, true, "Tab from last modal control must wrap inside modal");
+  assert.equal(afterWrapTab.ariaLabel, "Close focus window");
+
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
+});
+
+test("Deals Needing Attention labels non-quiet reasons accurately and matches Missing next step counts with modal filter", async (t) => {
+  const page = await openBentoHome(t, {
+    width: 1440,
+    height: 900,
+    deals: [
+      makeDeal(1, "Research", {
+        attention: { reason: "A suggestion has waited 2 days." },
+        next_step_required: true,
+        open_actions: [],
+      }),
+      makeDeal(2, "Legal", {
+        attention: { reason: "A next step is late." },
+        next_step_required: false,
+      }),
+    ],
+  });
+
+  const kpi = page.getByRole("region", { name: "Home summary" }).getByRole("button", { name: /Active Deals/ });
+  const kpiText = (await kpi.textContent()) ?? "";
+  assert.equal(/quiet/i.test(kpiText), false, `Active Deals KPI should not mislabel as quiet: ${kpiText}`);
+
+  const attentionTile = page.getByRole("region", { name: "Deals Needing Attention", exact: true });
+  const footText = (await attentionTile.locator(".home-tile-foot").textContent()) ?? "";
+  assert.match(footText, /1 missing next step/);
+  assert.equal(/quiet/i.test(footText), false, `Footer should not mislabel as quiet: ${footText}`);
+
+  const badges = await attentionTile.locator(".home-deal-badge").allTextContents();
+  assert.deepEqual(badges, ["Missing step", "Needs attention"]);
+
+  await attentionTile.getByRole("button", { name: "Open all ↗", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Deals Needing Attention" });
+  await dialog.waitFor();
+
+  await dialog.getByRole("button", { name: "Missing next step", exact: true }).click();
+  assert.deepEqual(await dialog.locator(".home-modal-attention-list .home-deal-name").allTextContents(), [
+    "Example Deal 1",
+  ]);
+
+  await dialog.getByRole("button", { name: "Needs attention", exact: true }).click();
+  assert.deepEqual(await dialog.locator(".home-modal-attention-list .home-deal-name").allTextContents(), [
+    "Example Deal 2",
+  ]);
+  const kicker = (await dialog.locator(".home-detail-kicker").textContent()) ?? "";
+  assert.equal(kicker, "Needs attention");
+});
+
+test("Stacked 900px Focus Modal hides list while detail is open instead of rendering Back beside a split list", async (t) => {
+  const page = await openBentoHome(t, { width: 900, height: 700 });
+  const attention = page.getByRole("region", { name: "Deals Needing Attention", exact: true });
+  await attention.getByRole("button", { name: "Open all ↗", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Deals Needing Attention" });
+  await dialog.waitFor();
+
+  const dealButton = dialog.getByRole("button", { name: /Example Deal 1/ });
+  assert.equal(await dealButton.isVisible(), true);
+  await dealButton.click();
+
+  const back = dialog.getByRole("button", { name: "Back", exact: true });
+  await back.waitFor();
+  assert.equal(await dialog.locator(".home-focus-list").isVisible(), false);
+  await back.click();
+  assert.equal(await dialog.locator(".home-focus-list").isVisible(), true);
+});
+
+test("Schedule Focus Modal retains answered ended meetings after Outlook drops them, matching Schedule tile", async (t) => {
+  const page = await openBentoHome(t, { width: 1440, height: 900 });
+  let reads = 0;
+  await page.route("**/api/engine/home/today", (route) => {
+    reads++;
+    const items =
+      reads === 1
+        ? [
+            {
+              key: "a1b2c3d4e5f60708",
+              title: "Answered Morning Sync",
+              start: "2026-11-30T15:00:00Z",
+              end: "2026-11-30T15:30:00Z",
+            },
+            {
+              key: "1122334455667788",
+              title: "Afternoon Site Walk",
+              start: "2026-11-30T18:00:00Z",
+              end: "2026-11-30T18:30:00Z",
+            },
+          ]
+        : [
+            {
+              key: "1122334455667788",
+              title: "Afternoon Site Walk",
+              start: "2026-11-30T18:00:00Z",
+              end: "2026-11-30T18:30:00Z",
+            },
+          ];
+    const follow_up_reviews =
+      reads === 1
+        ? [
+            {
+              key: "a1b2c3d4e5f60708",
+              state: "needs_review",
+              title: "Answered Morning Sync",
+              start: "2026-11-30T15:00:00Z",
+              end: "2026-11-30T15:30:00Z",
+              prompt: "Did it happen?",
+            },
+          ]
+        : [];
+    return route.fulfill({
+      json: {
+        ok: true,
+        schema_version: "home-today.v1",
+        today,
+        viewer: "joe",
+        meetings: { state: "ready", observed_at: "2026-11-30T16:50:00Z", items, follow_up_reviews },
+      },
+    });
+  });
+
+  await page.clock.fastForward(61_000);
+  const scheduleTile = page.getByRole("region", { name: "Today's Schedule", exact: true });
+  await scheduleTile.locator(".home-today-title", { hasText: "Answered Morning Sync" }).waitFor();
+  await page.clock.fastForward(61_000);
+  await scheduleTile.locator(".home-today-title", { hasText: "Afternoon Site Walk" }).waitFor();
+  await scheduleTile.locator(".home-today-title", { hasText: "Answered Morning Sync" }).waitFor();
+
+  await scheduleTile.getByRole("button", { name: "Full day ↗", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Today's Schedule" });
+  await dialog.waitFor();
+  await dialog.getByRole("button", { name: /Answered Morning Sync/ }).waitFor();
+  await dialog.getByRole("button", { name: /Afternoon Site Walk/ }).waitFor();
+});
