@@ -57,6 +57,8 @@
     "@types/node": "26.6.6",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "@ui-sdk/core": "0.1.0-beta.23",
+    "@ui-sdk/react": "0.1.0-beta.23",
     "ai": "7.0.142",
     "ajv": "8.17.1",
     "axe-core": "4.14.0",

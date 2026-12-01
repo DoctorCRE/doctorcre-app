@@ -50,7 +50,9 @@ test("the check keeps Knip unconditional, dependencies exact and Node 26 mandato
   for (const section of [pkg.dependencies, pkg.devDependencies]) {
     if (section === undefined) continue;
     assert.ok(typeof section === "object" && section !== null);
-    for (const version of Object.values(section)) assert.match(String(version), /^\d+\.\d+\.\d+$/);
+    for (const version of Object.values(section)) {
+      assert.match(String(version), /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/);
+    }
   }
   assert.equal("lint" in pkg.scripts, false);
 });
