@@ -378,7 +378,7 @@ for (const viewport of [
     const page = await openHome(t, remote.cards, remote, viewport);
     const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
     if (viewport.width === 390) {
-      await inbox.getByRole("button", { name: "See all 6" }).waitFor();
+      await inbox.getByRole("button", { name: /Review all 6/ }).waitFor();
       assert.equal(await inbox.getByRole("link", { name: replyTitle, exact: true }).count(), 0);
     }
     const exact = `/inbox/card/${encodeURIComponent(draftCard(3).item_id)}?mode=live`;
@@ -470,20 +470,23 @@ for (const [width, height] of [
       const waiting = page.getByRole("region", { name: "In motion and waiting", exact: true });
       await t.test("Wake stays visible with the queue folded", async () => {
         assert.ok(await waiting.getByRole("button", { name: "Wake", exact: true }).isVisible());
-        const activeCount =
-          (await queue.locator("[data-inbox-row]").count()) - (await waiting.locator("[data-inbox-row]").count());
-        assert.equal(activeCount, width === 390 ? 3 : 6);
+        const activeCount = await queue.locator("[data-inbox-row]").count();
+        assert.equal(activeCount, 4);
       });
       await queue.getByRole("link", { name: replyTitle, exact: true }).click();
       await pane(page, replyTitle).getByRole("button", { name: "Send reply", exact: true }).click();
       const next = pane(page, "Review sample plan 1");
       await next.getByRole("button", { name: /^(Close review|Back)$/ }).click();
       await next.waitFor({ state: "detached" });
-      await queue.getByRole("button", { name: "Doc", exact: true }).click();
       const pending = waiting.getByRole("article").filter({ hasText: replyTitle });
       await pending.getByText("Pending", { exact: true }).waitFor();
       assert.ok(await waiting.getByRole("button", { name: "Wake", exact: true }).isVisible());
-      await queue.getByRole("button", { name: "All", exact: true }).click();
+      await queue.getByRole("button", { name: /Review all/ }).click();
+      const modal = page.getByRole("dialog", { name: "Action Queue" });
+      await modal.getByRole("button", { name: "Doc", exact: true }).click();
+      await modal.getByRole("button", { name: "All", exact: true }).click();
+      await page.keyboard.press("Escape");
+      await modal.waitFor({ state: "hidden" });
       assert.ok(await pending.getByText("Pending", { exact: true }).isVisible());
     });
 
@@ -508,8 +511,10 @@ for (const [width, height] of [
       const queue = page.getByRole("region", { name: "Action Queue", exact: true });
       const moves = page.getByRole("region", { name: "Your Moves", exact: true });
       assert.equal(await moves.getByRole("link", { name: replyTitle, exact: true }).count(), 0);
-      await queue.getByRole("button", { name: "Replies", exact: true }).click();
-      await queue.getByRole("link", { name: replyTitle, exact: true }).click();
+      await queue.getByRole("button", { name: "Open all ↗", exact: true }).click();
+      const modal = page.getByRole("dialog", { name: "Action Queue" });
+      await modal.getByRole("button", { name: "Replies", exact: true }).click();
+      await modal.getByRole("link", { name: replyTitle, exact: true }).click();
       await pane(page, replyTitle).getByRole("button", { name: "Send again", exact: true }).waitFor();
     });
   }
