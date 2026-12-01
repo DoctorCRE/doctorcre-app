@@ -1,7 +1,26 @@
+import { useId, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type { DocumentTextClient } from "./deal-document-text";
 import { DocumentTextViewer } from "./deal-document-text-viewer";
+import {
+  buildCounterofferEmail,
+  buildCounterofferNote,
+  type CounterofferEmailPayload,
+  type CounterofferNotePayload,
+  compareCounterofferScenario,
+  type FiledOfferRound,
+  formatEstimateValue,
+  formatOfferClaimLabel,
+  formatSignedDelta,
+  formatTermValue,
+  groupAndCompareOfferRounds,
+  type OfferScenarioInputs,
+  parseDealOfferRounds,
+  parseOptionalNumberInput,
+  scenarioInputsFromOffer,
+  TERM_FIELD_ROWS,
+} from "./offer-rounds.ts";
 
 export { mountDealDocumentUpload } from "./deal-document-upload.tsx";
 
@@ -24,11 +43,691 @@ type Client = Partial<DocumentTextClient> & {
     options: { signal: AbortSignal },
   ): Promise<unknown>;
 };
+
+export type OfferHandoffOptions = {
+  dealName?: string;
+  propertyLabels?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+  squareFeet?: number | null;
+  commissionRatePct?: number | null;
+  onSaveDealNote?: (payload: CounterofferNotePayload) => void | Promise<void>;
+  onDraftCounterEmail?: (payload: CounterofferEmailPayload) => void | Promise<void>;
+  onOpenDocument?: (documentId: string, version: number) => void;
+};
+
+type MountDealDocumentsOptions = OfferHandoffOptions & {
+  dealId: string;
+  client: Client;
+  offers?: readonly unknown[];
+};
+
+type MountDealOfferRoundsOptions = OfferHandoffOptions & {
+  dealId: string;
+  offers: readonly unknown[];
+  documentNames?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+};
+
+type ScenarioDraftField = keyof OfferScenarioInputs;
+type ScenarioDraftStrings = Record<ScenarioDraftField, string>;
+
+const SCENARIO_FIELD_SPECS: readonly {
+  readonly key: ScenarioDraftField;
+  readonly label: string;
+  readonly integer?: boolean;
+  readonly positiveOnly?: boolean;
+}[] = [
+  { key: "rent_per_sf_yr", label: "Base rent ($/SF/yr)" },
+  { key: "nnn_per_sf_yr", label: "Est. NNN ($/SF/yr)" },
+  { key: "term_months", label: "Term (months)", integer: true },
+  { key: "ti_per_sf", label: "TI allowance ($/SF)" },
+  { key: "free_rent_months", label: "Free rent (months)" },
+  { key: "escalation_pct", label: "Annual escalation (%)" },
+  { key: "square_feet", label: "Square feet (SF)", positiveOnly: true },
+  { key: "commission_rate_pct", label: "Commission rate (%)" },
+];
+
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const PAGE_SIZE = 50,
   MAX_DOCUMENTS = 500;
+
+function toStringMap(
+  input: ReadonlyMap<string, string> | Readonly<Record<string, string>> | undefined,
+): ReadonlyMap<string, string> {
+  if (!input) return new Map();
+  if (input instanceof Map) return input;
+  return new Map(Object.entries(input).map(([key, value]) => [key.toLowerCase(), value]));
+}
+
+function formatOfferDate(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return iso;
+  return new Date(parsed).toLocaleDateString("en-US", {
+    timeZone: "America/Chicago",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function draftStringsFromInputs(inputs: OfferScenarioInputs): ScenarioDraftStrings {
+  const toText = (value: number | null) => (value === null ? "" : String(value));
+  return {
+    rent_per_sf_yr: toText(inputs.rent_per_sf_yr),
+    nnn_per_sf_yr: toText(inputs.nnn_per_sf_yr),
+    term_months: toText(inputs.term_months),
+    ti_per_sf: toText(inputs.ti_per_sf),
+    free_rent_months: toText(inputs.free_rent_months),
+    escalation_pct: toText(inputs.escalation_pct),
+    square_feet: toText(inputs.square_feet),
+    commission_rate_pct: toText(inputs.commission_rate_pct),
+  };
+}
+
+function parseDraftStrings(draft: ScenarioDraftStrings): {
+  readonly inputs: OfferScenarioInputs;
+  readonly errors: Partial<Record<ScenarioDraftField, string>>;
+} {
+  const errors: Partial<Record<ScenarioDraftField, string>> = {};
+  const read = (
+    key: ScenarioDraftField,
+    options?: { readonly integer?: boolean; readonly positiveOnly?: boolean },
+  ): number | null => {
+    const result = parseOptionalNumberInput(draft[key], options);
+    if (!result.ok) {
+      errors[key] = result.message;
+      return null;
+    }
+    return result.value;
+  };
+  const inputs: OfferScenarioInputs = {
+    rent_per_sf_yr: read("rent_per_sf_yr"),
+    nnn_per_sf_yr: read("nnn_per_sf_yr"),
+    term_months: read("term_months", { integer: true }),
+    ti_per_sf: read("ti_per_sf"),
+    free_rent_months: read("free_rent_months"),
+    escalation_pct: read("escalation_pct"),
+    square_feet: read("square_feet", { positiveOnly: true }),
+    commission_rate_pct: read("commission_rate_pct"),
+  };
+  return { inputs, errors };
+}
+
+type CounterofferModelerProps = {
+  baseOffer: FiledOfferRound;
+  propertyLabel: string;
+  dealName?: string;
+  documentNames: ReadonlyMap<string, string>;
+  squareFeet?: number | null;
+  commissionRatePct?: number | null;
+  onSaveDealNote?: (payload: CounterofferNotePayload) => void | Promise<void>;
+  onDraftCounterEmail?: (payload: CounterofferEmailPayload) => void | Promise<void>;
+  onClose(): void;
+};
+
+function CounterofferModeler({
+  baseOffer,
+  propertyLabel,
+  dealName,
+  documentNames,
+  squareFeet,
+  commissionRatePct,
+  onSaveDealNote,
+  onDraftCounterEmail,
+  onClose,
+}: CounterofferModelerProps) {
+  const idPrefix = useId();
+  const defaults = useMemo(
+    () => ({
+      squareFeet: squareFeet ?? null,
+      commissionRatePct: commissionRatePct ?? null,
+    }),
+    [squareFeet, commissionRatePct],
+  );
+  const [draft, setDraft] = useState<ScenarioDraftStrings>(() =>
+    draftStringsFromInputs(scenarioInputsFromOffer(baseOffer, defaults)),
+  );
+  const [handoffStatus, setHandoffStatus] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
+  const [draftingEmail, setDraftingEmail] = useState(false);
+  const [notePreview, setNotePreview] = useState<CounterofferNotePayload | null>(null);
+  const [emailPreview, setEmailPreview] = useState<CounterofferEmailPayload | null>(null);
+
+  const { inputs, errors } = useMemo(() => parseDraftStrings(draft), [draft]);
+  const hasErrors = Object.keys(errors).length > 0;
+  const comparison = useMemo(
+    () => compareCounterofferScenario(baseOffer, inputs, defaults),
+    [baseOffer, inputs, defaults],
+  );
+  const formatOptions = useMemo(
+    () => ({
+      ...(dealName ? { dealName } : {}),
+      propertyLabel,
+      documentNames,
+    }),
+    [dealName, propertyLabel, documentNames],
+  );
+
+  async function copyText(text: string, label: string) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        setHandoffStatus(`${label} copied. Filed Round ${baseOffer.round} is unchanged.`);
+      } else {
+        setHandoffStatus(`${label} ready below. Copy it from the box. Filed Round ${baseOffer.round} is unchanged.`);
+      }
+    } catch {
+      setHandoffStatus(`${label} ready below. Copy it from the box. Filed Round ${baseOffer.round} is unchanged.`);
+    }
+  }
+
+  async function handleSaveNote() {
+    if (hasErrors || savingNote) return;
+    const payload = buildCounterofferNote(comparison, formatOptions);
+    if (!onSaveDealNote) {
+      setNotePreview(payload);
+      setHandoffStatus(`Proposed counteroffer note ready to copy. Filed Round ${baseOffer.round} is unchanged.`);
+      return;
+    }
+    setSavingNote(true);
+    setHandoffStatus("Saving deal note…");
+    try {
+      await onSaveDealNote(payload);
+      setNotePreview(payload);
+      setHandoffStatus(`Saved proposed counteroffer as a deal note. Filed Round ${baseOffer.round} is unchanged.`);
+    } catch {
+      setNotePreview(payload);
+      setHandoffStatus("Could not save the deal note. Your working terms are kept below.");
+    } finally {
+      setSavingNote(false);
+    }
+  }
+
+  async function handleDraftEmail() {
+    if (hasErrors || draftingEmail) return;
+    const payload = buildCounterofferEmail(comparison, formatOptions);
+    setEmailPreview(payload);
+    if (!onDraftCounterEmail) {
+      setHandoffStatus(
+        `Unsent counter email draft ready below. Nothing was sent. Filed Round ${baseOffer.round} is unchanged.`,
+      );
+      return;
+    }
+    setDraftingEmail(true);
+    setHandoffStatus("Preparing counter email draft…");
+    try {
+      await onDraftCounterEmail(payload);
+      setHandoffStatus(
+        `Counter email draft prepared for review. Nothing was sent. Filed Round ${baseOffer.round} is unchanged.`,
+      );
+    } catch {
+      setHandoffStatus("Could not hand off the draft automatically. The unsent draft is ready to copy below.");
+    } finally {
+      setDraftingEmail(false);
+    }
+  }
+
+  return (
+    <section className="offer-counter-modeler" aria-label="Try counteroffer terms">
+      <div className="offer-counter-head">
+        <div>
+          <h3>Try counteroffer terms</h3>
+          <p>
+            Working copy from filed Round {baseOffer.round} ({propertyLabel}). Leave any input blank to keep it unknown;
+            filed Round {baseOffer.round} never changes.
+          </p>
+        </div>
+        <div className="offer-counter-controls">
+          <button
+            className="btn btn-quiet"
+            type="button"
+            onClick={() => {
+              setDraft(draftStringsFromInputs(scenarioInputsFromOffer(baseOffer, defaults)));
+              setNotePreview(null);
+              setEmailPreview(null);
+              setHandoffStatus(`Reset working copy to filed Round ${baseOffer.round}.`);
+            }}
+          >
+            Reset to Round {baseOffer.round}
+          </button>
+          <button className="btn" type="button" onClick={onClose}>
+            Close modeler
+          </button>
+        </div>
+      </div>
+
+      <div className="offer-counter-grid">
+        {SCENARIO_FIELD_SPECS.map((field) => {
+          const inputId = `${idPrefix}-${field.key}`;
+          const error = errors[field.key];
+          return (
+            <div className="offer-counter-field" key={field.key}>
+              <label htmlFor={inputId}>{field.label}</label>
+              <input
+                id={inputId}
+                type="text"
+                inputMode="decimal"
+                placeholder="Not stated"
+                value={draft[field.key]}
+                aria-invalid={error ? "true" : undefined}
+                onChange={(event) => {
+                  const nextValue = event.target.value;
+                  setDraft((current) => ({ ...current, [field.key]: nextValue }));
+                }}
+              />
+              {error && (
+                <p className="offer-field-error" role="alert">
+                  {error}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="offer-estimate-scroll">
+        <table className="offer-estimate-table">
+          <thead>
+            <tr>
+              <th scope="col">Estimate</th>
+              <th scope="col">Filed Round {baseOffer.round}</th>
+              <th scope="col">Proposed counter</th>
+              <th scope="col">Difference</th>
+            </tr>
+          </thead>
+          <tbody>
+            {comparison.rows.map((row) => (
+              <tr key={row.key} data-estimate={row.key} data-unknown={row.proposed.value === null ? "true" : "false"}>
+                <th scope="row">{row.label}</th>
+                <td>
+                  {formatEstimateValue(row.base, row.unit)}
+                  {row.base.value === null && (
+                    <span className="offer-missing-hint">Needs {row.base.missing.join(", ")}</span>
+                  )}
+                </td>
+                <td>
+                  {formatEstimateValue(row.proposed, row.unit)}
+                  {row.proposed.value === null && (
+                    <span className="offer-missing-hint">Needs {row.proposed.missing.join(", ")}</span>
+                  )}
+                </td>
+                <td>
+                  {row.delta === null
+                    ? "—"
+                    : Math.abs(row.delta) < 1e-9
+                      ? "No change"
+                      : formatSignedDelta(row.delta, row.unit)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <details className="offer-formulas">
+        <summary>Formulas and assumptions</summary>
+        <ul>
+          {comparison.rows.map((row) => (
+            <li key={row.key}>
+              <strong>{row.label}:</strong> {row.proposed.formula}.
+            </li>
+          ))}
+        </ul>
+      </details>
+
+      <div className="offer-handoff-actions">
+        <button
+          className="btn btn-primary"
+          type="button"
+          disabled={hasErrors || savingNote}
+          onClick={() => void handleSaveNote()}
+        >
+          Save as deal note
+        </button>
+        <button
+          className="btn"
+          type="button"
+          disabled={hasErrors || draftingEmail}
+          onClick={() => void handleDraftEmail()}
+        >
+          Draft counter email
+        </button>
+      </div>
+
+      {handoffStatus && (
+        <p className="offer-handoff-status" role="status" aria-live="polite">
+          {handoffStatus}
+        </p>
+      )}
+
+      {notePreview && (
+        <section className="offer-draft-preview" aria-label="Counteroffer note summary">
+          <h4>Proposed counteroffer note</h4>
+          <p>Clearly marked as proposed terms. Filed Round {baseOffer.round} is unchanged.</p>
+          <pre>{notePreview.text}</pre>
+          <div className="offer-handoff-actions">
+            <button className="btn" type="button" onClick={() => void copyText(notePreview.text, "Counteroffer note")}>
+              Copy note
+            </button>
+            <button className="btn btn-quiet" type="button" onClick={() => setNotePreview(null)}>
+              Hide note preview
+            </button>
+          </div>
+        </section>
+      )}
+
+      {emailPreview && (
+        <section className="offer-draft-preview" aria-label="Counteroffer email draft">
+          <h4>Counter email draft (unsent)</h4>
+          <p>Review recipients and terms before sending. Nothing is sent from Documents.</p>
+          <p>
+            <strong>Subject:</strong> {emailPreview.subject}
+          </p>
+          <pre>{emailPreview.body}</pre>
+          <div className="offer-handoff-actions">
+            <button
+              className="btn"
+              type="button"
+              onClick={() => void copyText(`Subject: ${emailPreview.subject}\n\n${emailPreview.body}`, "Email draft")}
+            >
+              Copy email draft
+            </button>
+            <button className="btn btn-quiet" type="button" onClick={() => setEmailPreview(null)}>
+              Close draft
+            </button>
+          </div>
+        </section>
+      )}
+    </section>
+  );
+}
+
+export type OfferRoundsPanelProps = OfferHandoffOptions & {
+  dealId: string;
+  offers: readonly unknown[];
+  documentNames?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+  showEmpty?: boolean;
+};
+
+export function OfferRoundsPanel({
+  dealId,
+  offers,
+  dealName,
+  propertyLabels,
+  documentNames,
+  squareFeet,
+  commissionRatePct,
+  onSaveDealNote,
+  onDraftCounterEmail,
+  onOpenDocument,
+  showEmpty = false,
+}: OfferRoundsPanelProps) {
+  const labelMap = useMemo(() => toStringMap(propertyLabels), [propertyLabels]);
+  const docNameMap = useMemo(() => toStringMap(documentNames), [documentNames]);
+  const groups = useMemo(() => {
+    const parsed = parseDealOfferRounds(offers, dealId);
+    return groupAndCompareOfferRounds(parsed, dealId, labelMap);
+  }, [offers, dealId, labelMap]);
+
+  const [selectedOfferId, setSelectedOfferId] = useState<string | null>(null);
+  const selectedContext = useMemo(() => {
+    if (!selectedOfferId) return null;
+    for (const group of groups) {
+      const match = group.rounds.find((entry) => entry.offer.id === selectedOfferId);
+      if (match) return { offer: match.offer, propertyLabel: group.propertyLabel };
+    }
+    return null;
+  }, [groups, selectedOfferId]);
+
+  if (!groups.length) {
+    if (!showEmpty) return null;
+    return (
+      <section className="offer-rounds" aria-label="Filed offer rounds">
+        <div className="offer-rounds-header">
+          <h2>Filed offer rounds</h2>
+          <p>No offer rounds filed for this deal.</p>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="offer-rounds" aria-label="Filed offer rounds">
+      <div className="offer-rounds-header">
+        <h2>Filed offer rounds</h2>
+        <p>
+          Ordered rounds grouped by property. Changes compare consecutive rounds on the same property only; recorded
+          zeros stay distinct from blank terms.
+        </p>
+      </div>
+
+      {groups.map((group) => (
+        <article className="offer-property-group" key={group.propertyId} data-offer-property={group.propertyId}>
+          <header className="offer-property-header">
+            <h3>{group.propertyLabel}</h3>
+            <p className="offer-property-meta">
+              {group.rounds.length === 1 ? "1 filed round" : `${group.rounds.length} filed rounds`}
+            </p>
+          </header>
+
+          <div className="offer-rounds-scroll">
+            <div className="offer-rounds-columns">
+              {group.rounds.map((entry) => {
+                const { offer } = entry;
+                const isSelected = selectedOfferId === offer.id;
+                return (
+                  <article
+                    className="offer-round-column"
+                    key={offer.id}
+                    data-offer-round={offer.round}
+                    data-selected={isSelected ? "true" : "false"}
+                  >
+                    <header className="offer-round-head">
+                      <div className="offer-round-title-row">
+                        <h4>Round {offer.round}</h4>
+                        <span className="offer-status-pill">{entry.statusLabel}</span>
+                      </div>
+                      <p className="offer-round-meta">
+                        {entry.senderDisplay}
+                        {entry.senderDisplay !== entry.roleDisplay ? ` · ${entry.roleDisplay}` : ""}
+                      </p>
+                      <p className="offer-round-meta">
+                        <time dateTime={offer.offered_at}>{formatOfferDate(offer.offered_at)}</time>
+                        {offer.answers_round !== null ? ` · Answers Round ${offer.answers_round}` : ""}
+                        {entry.previousRoundNumber !== null && entry.changedFieldCount > 0
+                          ? ` · ${entry.changedFieldCount} ${entry.changedFieldCount === 1 ? "change" : "changes"} vs Round ${entry.previousRoundNumber}`
+                          : ""}
+                      </p>
+                    </header>
+
+                    <dl className="offer-terms-list">
+                      {TERM_FIELD_ROWS.map((field) => {
+                        const formatted = formatTermValue(field.key, offer);
+                        const change = entry.changes[field.key];
+                        const isChanged =
+                          change.kind === "changed" || change.kind === "added" || change.kind === "cleared";
+                        const isUnknown = formatted === "—";
+                        return (
+                          <div
+                            className="offer-term-row"
+                            key={field.key}
+                            data-term-field={field.key}
+                            data-term-changed={isChanged ? "true" : "false"}
+                          >
+                            <dt>{field.label}</dt>
+                            <dd>
+                              <span className="offer-term-value" data-unknown={isUnknown ? "true" : "false"}>
+                                {isUnknown ? (
+                                  <>
+                                    <span aria-hidden="true">{formatted}</span>
+                                    <span className="sr-only">Not stated</span>
+                                  </>
+                                ) : (
+                                  formatted
+                                )}
+                              </span>
+                              {isChanged && (
+                                <span
+                                  className="offer-change-badge"
+                                  data-change-kind={change.kind}
+                                  title={
+                                    entry.previousRoundNumber !== null
+                                      ? `Changed from Round ${entry.previousRoundNumber}`
+                                      : undefined
+                                  }
+                                >
+                                  {change.detail}
+                                </span>
+                              )}
+                            </dd>
+                          </div>
+                        );
+                      })}
+                    </dl>
+
+                    <div className="offer-subsection">
+                      <h5>Linked files</h5>
+                      {offer.documents.length ? (
+                        <ul className="offer-doc-links">
+                          {offer.documents.map((doc) => {
+                            const name = docNameMap.get(doc.document_id) ?? "Document";
+                            return (
+                              <li key={`${doc.document_id}:${doc.version}`}>
+                                <button
+                                  className="btn btn-quiet offer-doc-btn"
+                                  type="button"
+                                  onClick={() => onOpenDocument?.(doc.document_id, doc.version)}
+                                >
+                                  {name} · v{doc.version}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : (
+                        <p className="offer-round-meta">No files linked.</p>
+                      )}
+                    </div>
+
+                    <div className="offer-subsection">
+                      <h5>Claims</h5>
+                      {offer.claims.length ? (
+                        <ul className="offer-claims-list">
+                          {offer.claims.map((claim) => (
+                            <li className="offer-claim-card" key={claim.claim_type}>
+                              <div className="offer-claim-header">
+                                <strong>{formatOfferClaimLabel(claim)}</strong>
+                                {claim.floor_rent_per_sf_yr !== null && (
+                                  <span>
+                                    Floor: $
+                                    {claim.floor_rent_per_sf_yr.toLocaleString("en-US", {
+                                      minimumFractionDigits: 2,
+                                      maximumFractionDigits: 2,
+                                    })}
+                                    /SF/yr
+                                  </span>
+                                )}
+                              </div>
+                              {claim.quote && <p className="offer-claim-quote">“{claim.quote}”</p>}
+                              {claim.note && <p className="offer-claim-note">{claim.note}</p>}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="offer-round-meta">No claims recorded.</p>
+                      )}
+                    </div>
+
+                    <button
+                      className="btn offer-try-btn"
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedOfferId(isSelected ? null : offer.id)}
+                    >
+                      Try terms from Round {offer.round}
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        </article>
+      ))}
+
+      {selectedContext && (
+        <CounterofferModeler
+          key={selectedContext.offer.id}
+          baseOffer={selectedContext.offer}
+          propertyLabel={selectedContext.propertyLabel}
+          {...(dealName ? { dealName } : {})}
+          documentNames={docNameMap}
+          {...(squareFeet !== undefined ? { squareFeet } : {})}
+          {...(commissionRatePct !== undefined ? { commissionRatePct } : {})}
+          {...(onSaveDealNote ? { onSaveDealNote } : {})}
+          {...(onDraftCounterEmail ? { onDraftCounterEmail } : {})}
+          onClose={() => setSelectedOfferId(null)}
+        />
+      )}
+    </section>
+  );
+}
+
+export function mountDealOfferRounds(element: Element, options: MountDealOfferRoundsOptions) {
+  if (!uuid.test(options.dealId)) throw Error("Invalid deal");
+  const root = createRoot(element);
+  let currentOptions = options;
+  let disposed = false;
+  let expired = false;
+  const view = element.ownerDocument.defaultView;
+
+  function render() {
+    if (disposed) return;
+    flushSync(() =>
+      root.render(
+        expired ? null : (
+          <OfferRoundsPanel
+            dealId={currentOptions.dealId}
+            offers={currentOptions.offers}
+            showEmpty
+            {...(currentOptions.dealName ? { dealName: currentOptions.dealName } : {})}
+            {...(currentOptions.propertyLabels ? { propertyLabels: currentOptions.propertyLabels } : {})}
+            {...(currentOptions.documentNames ? { documentNames: currentOptions.documentNames } : {})}
+            {...(currentOptions.squareFeet !== undefined ? { squareFeet: currentOptions.squareFeet } : {})}
+            {...(currentOptions.commissionRatePct !== undefined
+              ? { commissionRatePct: currentOptions.commissionRatePct }
+              : {})}
+            {...(currentOptions.onSaveDealNote ? { onSaveDealNote: currentOptions.onSaveDealNote } : {})}
+            {...(currentOptions.onDraftCounterEmail ? { onDraftCounterEmail: currentOptions.onDraftCounterEmail } : {})}
+            {...(currentOptions.onOpenDocument ? { onOpenDocument: currentOptions.onOpenDocument } : {})}
+          />
+        ),
+      ),
+    );
+  }
+
+  function expire() {
+    expired = true;
+    render();
+  }
+
+  view?.addEventListener("doctorcre-session-invalidated", expire);
+  render();
+
+  return {
+    update(nextOffers: readonly unknown[]) {
+      if (disposed || expired) return;
+      currentOptions = { ...currentOptions, offers: nextOffers };
+      render();
+    },
+    dispose() {
+      disposed = true;
+      expired = true;
+      view?.removeEventListener("doctorcre-session-invalidated", expire);
+      root.unmount();
+    },
+  };
+}
+
 function parsePage(value: unknown): Page {
   if (
     !record(value) ||
@@ -70,12 +769,27 @@ function parsePage(value: unknown): Page {
   return { documents, next: typeof value.next_cursor === "string" ? value.next_cursor : null };
 }
 
-export function mountDealDocuments(element: Element, { dealId, client }: { dealId: string; client: Client }) {
+export function mountDealDocuments(
+  element: Element,
+  {
+    dealId,
+    client,
+    offers: initialOffers,
+    dealName,
+    propertyLabels,
+    squareFeet,
+    commissionRatePct,
+    onSaveDealNote,
+    onDraftCounterEmail,
+    onOpenDocument,
+  }: MountDealDocumentsOptions,
+) {
   if (!uuid.test(dealId)) throw Error("Invalid deal");
   const root = createRoot(element);
   let state: State = { kind: "loading", page: { documents: [], next: null }, cursor: null },
     disposed = false,
     generation = 0;
+  let offers: readonly unknown[] = initialOffers ?? [];
   let opened: Document | null = null;
   let openedButton: HTMLButtonElement | null = null;
   let search = "",
@@ -90,6 +804,7 @@ export function mountDealDocuments(element: Element, { dealId, client }: { dealI
   const view = element.ownerDocument.defaultView;
   function expire() {
     opened = null;
+    offers = [];
     ++generation;
     controller.abort();
     clearSelection();
@@ -114,6 +829,18 @@ export function mountDealDocuments(element: Element, { dealId, client }: { dealI
           (selection.kind === "all" || doc.document_type === selection.value),
       ) || [];
     const busy = state.kind === "loading" || state.kind === "more";
+    const documentNames = new Map((page?.documents ?? []).map((doc) => [doc.id.toLowerCase(), doc.display_name]));
+    const handleOpenOfferDocument = (documentId: string, version: number) => {
+      if (onOpenDocument) {
+        onOpenDocument(documentId, version);
+        return;
+      }
+      const match = page?.documents.find((doc) => doc.id.toLowerCase() === documentId.toLowerCase());
+      if (match) {
+        opened = match;
+        render();
+      }
+    };
     flushSync(() =>
       root.render(
         <section className="deal-documents" aria-label="Deal documents">
@@ -279,6 +1006,20 @@ export function mountDealDocuments(element: Element, { dealId, client }: { dealI
             ) : (
               <p>Showing the first {MAX_DOCUMENTS} documents. Refresh to start again.</p>
             ))}
+          {state.kind !== "expired" && offers.length > 0 && (
+            <OfferRoundsPanel
+              dealId={dealId}
+              offers={offers}
+              documentNames={documentNames}
+              {...(dealName ? { dealName } : {})}
+              {...(propertyLabels ? { propertyLabels } : {})}
+              {...(squareFeet !== undefined ? { squareFeet } : {})}
+              {...(commissionRatePct !== undefined ? { commissionRatePct } : {})}
+              {...(onSaveDealNote ? { onSaveDealNote } : {})}
+              {...(onDraftCounterEmail ? { onDraftCounterEmail } : {})}
+              onOpenDocument={handleOpenOfferDocument}
+            />
+          )}
         </section>,
       ),
     );
@@ -332,8 +1073,14 @@ export function mountDealDocuments(element: Element, { dealId, client }: { dealI
   void refresh();
   return {
     refresh,
+    updateOffers(nextOffers: readonly unknown[]) {
+      if (disposed || state.kind === "expired") return;
+      offers = nextOffers;
+      render();
+    },
     dispose() {
       opened = null;
+      offers = [];
       disposed = true;
       clearSelection();
       cursors.clear();
