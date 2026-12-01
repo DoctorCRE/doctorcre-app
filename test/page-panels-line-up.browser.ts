@@ -63,12 +63,19 @@ const binding = createHash("sha256")
   .digest("hex");
 let assets: ReturnType<typeof appAssetSnapshot> | undefined;
 
-async function open(t: TestContext, path: string, width: number, saved: Record<string, string> = {}) {
+async function open(
+  t: TestContext,
+  path: string,
+  width: number,
+  saved: Record<string, string> = {},
+  { height = 800, theme }: { height?: number; theme?: "light" | "dark" } = {},
+) {
   assets ??= appAssetSnapshot();
   const server = await startWorkerFixture({
     assets: await assets,
     env: {
       PARTNER_SIGN_IN: "engine",
+      WORKSPACE_COMMAND_CENTER_READ_ENABLED: "true",
       ENGINE_ROUTING: { get: async () => "on" },
       PARTNER_APP: {
         async fetch(request: Request) {
@@ -84,18 +91,28 @@ async function open(t: TestContext, path: string, width: number, saved: Record<s
   });
   t.after(() => server.close());
   const browser = await chromium.launch();
-  const context = await browser.newContext({ viewport: { width, height: 800 } });
+  const context = await browser.newContext({ viewport: { width, height } });
   t.after(() => context.close());
   await context.addInitScript(
     (saved) => {
       for (const [key, value] of Object.entries(saved)) localStorage.setItem(key, value);
+      const seen: string[] = [];
+      Reflect.set(globalThis, "__firstTodaySeen", seen);
+      new MutationObserver(() => {
+        const value = document.documentElement?.getAttribute("data-first-today");
+        if (value !== null && value !== undefined) seen.push(value);
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-first-today"] });
     },
-    { "doctorcre-session-binding-v1": binding, ...saved },
+    {
+      "doctorcre-session-binding-v1": binding,
+      ...(theme ? { "doctorcre.visual-preferences": JSON.stringify({ theme, walkthroughSeen: { joe: true } }) } : {}),
+      ...saved,
+    },
   );
   const page = await context.newPage();
   await page.goto(`${server.origin}${path}${path.includes("?") ? "&" : "?"}mode=live`);
   await page.locator("#appLayout").waitFor();
-  return { page };
+  return { page, origin: server.origin };
 }
 
 const todayState = (page: Page) => page.locator("#appLayout").getAttribute("data-today");
@@ -119,7 +136,18 @@ const clipped = (page: Page) =>
     return [...controls, ...strips];
   });
 const noSidewaysScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-const pagesWithToday = ["/leads", "/doc-chats", "/status", "/deals", "/deals?view=national"];
+const drawnPagesWithoutToday = [
+  "/deals",
+  "/deals?view=national",
+  "/deals?view=review",
+  "/clients",
+  "/leads",
+  "/vendors",
+  "/updates",
+  "/settings",
+  "/doc-chats",
+];
+const pagesWithToday = ["/relationships", "/status"];
 
 for (const width of [360, 390])
   test(`each Deals page's name shows whole in the phone top bar at ${width}px`, async (t) => {
@@ -134,62 +162,143 @@ for (const width of [360, 390])
     }
   });
 
+for (const [width, height] of [
+  [1280, 640],
+  [1440, 900],
+  [390, 844],
+  [1920, 1080],
+] as const) {
+  test(`drawn pages omit generic Today even with an old saved preference at ${width}x${height} in light and dark`, async (t) => {
+    assets ??= appAssetSnapshot();
+    const server = await startWorkerFixture({
+      assets: await assets,
+      env: {
+        PARTNER_SIGN_IN: "engine",
+        WORKSPACE_COMMAND_CENTER_READ_ENABLED: "true",
+        ENGINE_ROUTING: { get: async () => "on" },
+        PARTNER_APP: {
+          async fetch(request: Request) {
+            const route = new URL(request.url).pathname;
+            if (route === "/auth/session") return Response.json({ actor: { slug: "joe" }, csrf_token: "synthetic" });
+            if (route === "/api/engine/home/today") return Response.json(today);
+            if (route === "/api/engine/doc/conversations")
+              return Response.json({ conversations: [], next_before: null });
+            if (route.endsWith("/prospects")) return Response.json(prospects);
+            return Response.json(board);
+          },
+        },
+      },
+    });
+    t.after(() => server.close());
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    for (const theme of ["light", "dark"] as const) {
+      const context = await browser.newContext({ viewport: { width, height } });
+      await context.addInitScript(
+        ({ binding, theme, paths }) => {
+          localStorage.setItem("doctorcre-session-binding-v1", binding);
+          localStorage.setItem(
+            "doctorcre.visual-preferences",
+            JSON.stringify({ theme, walkthroughSeen: { joe: true } }),
+          );
+          for (const path of paths) localStorage.setItem(`doctorcre:today:${path}`, "open");
+        },
+        { binding, theme, paths: drawnPagesWithoutToday },
+      );
+      const page = await context.newPage();
+      for (const path of drawnPagesWithoutToday) {
+        await page.goto(`${server.origin}${path}${path.includes("?") ? "&" : "?"}mode=live`);
+        await page.locator("#appLayout").waitFor();
+        assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+        assert.equal(await page.locator("#appTodayToggle").count(), 0, `${path} has no Today toggle`);
+        assert.equal(
+          await page.getByRole("complementary", { name: "Today", exact: true }).count(),
+          0,
+          `${path} has no Today landmark`,
+        );
+        assert.equal(await page.locator("#appToday").isVisible(), false, `${path} hides #appToday`);
+        await page.evaluate(() => document.dispatchEvent(new Event("doctorcre:open-today")));
+        assert.equal(await page.locator("#appToday").isVisible(), false, `${path} ignores doctorcre:open-today`);
+        assert.equal(await todayState(page), "closed", `${path} keeps data-today closed`);
+        assert.equal(await noSidewaysScroll(page), true, `${path} does not scroll sideways`);
+      }
+      await context.close();
+    }
+  });
+}
+
+test("desktop workspace mounts on drawn pages without generic Today, and legacy Recent changes opens its Deal dialog", async (t) => {
+  const { page } = await open(t, "/deals?ui=react", 1440, { "doctorcre:today:/deals": "open" }, { height: 900 });
+  await page.locator("#appLayout.is-react-workspace").waitFor({ timeout: 5000 });
+  assert.equal(await page.locator("#appTodayToggle").count(), 0);
+  assert.equal(await page.locator("#appToday").isVisible(), false);
+
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(),
+    env: {
+      ENGINE_ROUTING: { get: async () => null },
+      CARR: { fetch: async () => Response.json({ actor: { slug: "joe" }, csrf_token: "synthetic" }) },
+    },
+  });
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const legacyPage = await browser.newPage({ viewport: { width: 1280, height: 640 } });
+  await legacyPage.addInitScript(() => localStorage.setItem("doctorcre:today:/deals", "open"));
+  await legacyPage.goto(`${server.origin}/deals?mode=fixture`);
+  await legacyPage.locator("#receiptsOpen").waitFor();
+  assert.equal(await legacyPage.locator("#appTodayToggle").count(), 0);
+  assert.equal(await legacyPage.locator("#appToday").isVisible(), false);
+  await legacyPage.locator("#receiptsOpen").click();
+  const dialog = legacyPage.getByRole("dialog", { name: "Recent changes", exact: true });
+  await dialog.waitFor();
+  assert.equal(await legacyPage.locator("#appToday").isVisible(), false, "Recent changes never reopens Today");
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await dialog.isVisible(), false);
+});
+
 for (const width of [1280, 1440]) {
-  test(`Today starts closed on every page and remembers each page's choice at ${width}px`, async (t) => {
+  test(`Relationships and non-drawn pages keep Today closed by default and remember each page's choice at ${width}px`, async (t) => {
     for (const path of pagesWithToday) {
       const { page } = await open(t, path, width);
       assert.equal(await todayState(page), "closed", `Today starts closed on ${path}`);
       assert.equal(await noSidewaysScroll(page), true, `${path} does not scroll sideways`);
     }
-    const leads = await open(t, "/leads", width, { "doctorcre:today:/leads": "open" });
-    assert.equal(await todayState(leads.page), "open", "Leads remembers its own open Today");
-    await leads.page.getByRole("button", { name: "Today sidebar", exact: true }).click();
-    assert.equal(await leads.page.evaluate(() => localStorage.getItem("doctorcre:today:/leads")), "closed");
-    const status = await open(t, "/status", width, { "doctorcre:today:/leads": "open" });
+    const relationships = await open(t, "/relationships", width, { "doctorcre:today:/relationships": "open" });
+    assert.equal(await todayState(relationships.page), "open", "Relationships remembers its own open Today");
+    await relationships.page.getByRole("button", { name: "Today sidebar", exact: true }).click();
+    assert.equal(
+      await relationships.page.evaluate(() => localStorage.getItem("doctorcre:today:/relationships")),
+      "closed",
+    );
+    const status = await open(t, "/status", width, { "doctorcre:today:/relationships": "open" });
     assert.equal(await todayState(status.page), "closed", "another page keeps its own choice");
   });
 
-  test(`Today on Local Deals, National Accounts and Monday review is each page's own at ${width}px`, async (t) => {
-    const national = await open(t, "/deals?view=national", width);
-    await national.page.getByRole("button", { name: "Today sidebar", exact: true }).click();
-    assert.equal(await todayState(national.page), "open");
-    const saved = await national.page.evaluate(() => Object.fromEntries(Object.entries(localStorage)));
-    const board = await open(t, "/deals", width, saved);
-    assert.equal(
-      await todayState(board.page),
-      "closed",
-      "opening Today on National Accounts leaves the board's closed",
-    );
-    const review = await open(t, "/deals?view=review", width, { ...saved, "doctorcre:today:/deals": "open" });
-    assert.equal(await todayState(review.page), "closed", "Monday review keeps its own choice");
-    const again = await open(t, "/deals?view=national", width, saved);
-    assert.equal(await todayState(again.page), "open", "National Accounts remembers its own open Today");
+  test(`the Deals top bar shows every control whole without generic Today at ${width}px`, async (t) => {
+    for (const path of ["/deals", "/deals?view=national"]) {
+      const { page } = await open(t, path, width, { [`doctorcre:today:${path}`]: "open" });
+      await page.getByRole("link", { name: "National Accounts" }).waitFor();
+      if (path === "/deals") await page.getByRole("button", { name: "Parked", exact: true }).waitFor();
+      assert.equal(await todayState(page), "closed");
+      assert.equal(await page.locator("#appTodayToggle").count(), 0);
+      assert.deepEqual(await clipped(page), [], `${path} shows every control whole`);
+      await mkdir(shots, { recursive: true });
+      await page.screenshot({
+        path: `${shots}/deals-top-bar-${path.slice(7) || "local"}-${width}.png`,
+      });
+      if (path !== "/deals") continue;
+      const space = await page.getByRole("link", { name: "National Accounts" }).evaluate((link) => {
+        const words = link.querySelector(".wide-only")?.firstChild;
+        if (!words?.textContent?.startsWith(" ")) throw Error("no space before Accounts");
+        const range = document.createRange();
+        range.setStart(words, 0);
+        range.setEnd(words, 1);
+        return range.getBoundingClientRect().width;
+      });
+      assert.ok(space > 0, "the link reads National Accounts with its space");
+    }
   });
-
-  for (const today of ["open", "closed"])
-    test(`the Deals top bar shows every control whole with Today ${today} at ${width}px`, async (t) => {
-      for (const path of ["/deals", "/deals?view=national"]) {
-        const { page } = await open(t, path, width, { [`doctorcre:today:${path}`]: today });
-        await page.getByRole("link", { name: "National Accounts" }).waitFor();
-        if (path === "/deals") await page.getByRole("button", { name: "Parked", exact: true }).waitFor();
-        assert.equal(await todayState(page), today);
-        assert.deepEqual(await clipped(page), [], `${path} shows every control whole`);
-        await mkdir(shots, { recursive: true });
-        await page.screenshot({
-          path: `${shots}/deals-top-bar-${path.slice(7) || "local"}-${width}-today-${today}.png`,
-        });
-        if (path !== "/deals") continue;
-        const space = await page.getByRole("link", { name: "National Accounts" }).evaluate((link) => {
-          const words = link.querySelector(".wide-only")?.firstChild;
-          if (!words?.textContent?.startsWith(" ")) throw Error("no space before Accounts");
-          const range = document.createRange();
-          range.setStart(words, 0);
-          range.setEnd(words, 1);
-          return range.getBoundingClientRect().width;
-        });
-        assert.ok(space > 0, "the link reads National Accounts with its space");
-      }
-    });
 
   test(`National Accounts names itself once at ${width}px`, async (t) => {
     const { page } = await open(t, "/deals?view=national", width);
@@ -203,8 +312,8 @@ for (const width of [1280, 1440]) {
     assert.equal(await page.getByRole("heading", { level: 1, name: "National Accounts" }).count(), 1);
   });
 
-  test(`Today's partner filters sit on one row at ${width}px`, async (t) => {
-    const { page } = await open(t, "/leads", width, { "doctorcre:today:/leads": "open" });
+  test(`Today's partner filters sit on one row on Relationships at ${width}px`, async (t) => {
+    const { page } = await open(t, "/relationships", width, { "doctorcre:today:/relationships": "open" });
     const owners = page.getByRole("group", { name: "Reminders for" });
     await owners.getByRole("button", { name: "Dell" }).waitFor();
     // A computer with a mouse shows a classic scrollbar, which takes about 15px of a long Today panel.
@@ -293,3 +402,14 @@ for (const width of [1280, 1440]) {
     await page.screenshot({ path: `${shots}/ask-doc-${width}.png` });
   });
 }
+
+test("drawn pages never flash data-first-today during boot with stale preferences", async (t) => {
+  for (const path of ["/deals", "/clients"]) {
+    const { page } = await open(t, path, 1280, { [`doctorcre:today:${path}`]: "open" });
+    const seen = await page.evaluate(() => {
+      const recorded: unknown = Reflect.get(globalThis, "__firstTodaySeen");
+      return Array.isArray(recorded) ? recorded : [];
+    });
+    assert.deepEqual(seen, [], `${path} never sets data-first-today during boot`);
+  }
+});

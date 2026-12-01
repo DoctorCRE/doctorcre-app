@@ -504,7 +504,7 @@ test('detail reads recover without losing an update draft', async t => {
  assert.deepEqual(errors,[]);
 });
 
-test('S8 the move toast clears Today and phone navigation', async t => {
+test('S8 the move toast stays inside the viewport and clears phone navigation without generic Today', async t => {
   for (const width of [1440, 1000, 390]) await t.test(String(width), async t => {
     const { page } = await open(t, { width });
     const overlap = (a, b) => !!a && !!b && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
@@ -514,26 +514,19 @@ test('S8 the move toast clears Today and phone navigation', async t => {
       const box = node => { if (!node) return null; const r = node.getBoundingClientRect(); return r.width && r.height && getComputedStyle(node).visibility !== 'hidden' && getComputedStyle(node).display !== 'none' ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null; };
       return { toast: box(toast), today: box(document.querySelector('#appToday')), phoneNav: innerWidth <= 760 ? box(document.querySelector('#appShell')) : null };
     });
-    await page.locator('#appTodayToggle').click();
-    await page.locator('#appToday').evaluate(n => n.getAnimations().forEach(a => a.finish()));
-    let r = await rects();
-    if (width === 390) assert.ok(r.today?.left < 390, 'Today is open in the viewport');
-    if (width !== 390) assert.ok(r.toast, 'toast renders');
-    assert.equal(overlap(r.toast, r.today), false, `${width}: toast clears Today`);
+    assert.equal(await page.locator('#appTodayToggle').count(), 0);
+    const r = await rects();
+    assert.ok(r.toast, 'toast renders');
+    assert.equal(r.today, null, 'Deals has no visible generic Today');
     assert.equal(overlap(r.toast, r.phoneNav), false, `${width}: toast clears phone navigation`);
     if (width === 1440) {
-      await page.locator('#appTodayToggle').click();
-      r = await rects();
-      assert.ok(r.toast.right > 1440 - 120, 'with Today closed the toast returns to the right edge');
+      assert.ok(r.toast.right > 1440 - 120, 'without Today the toast sits at the right edge');
     }
   });
 });
 
 for (const theme of ['dark', 'light']) {
   const moveDeal = async page => {
-    await page.locator('#appTodayToggle').evaluate(node => {
-      if (node.getAttribute('aria-expanded') === 'true') node.click();
-    });
     const card = page.locator('.kanban-column [data-id="d14"]');
     await card.focus();
     await page.keyboard.press('Enter');
@@ -632,21 +625,22 @@ for (const theme of ['dark', 'light']) {
     assert.deepEqual(errors, []);
   });
 
-  test(`phone ${theme} Today hides floating feedback and contains receipt text`, async t => {
+  test(`phone ${theme} Recent changes dialog keeps receipt text contained without generic Today`, async t => {
     const { page, errors } = await open(t, { width: 390, height: 844, reducedMotion: 'reduce' });
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
     await moveDeal(page);
     await page.clock.runFor(1401);
-    await page.locator('#appTodayToggle').click();
-    assert.equal(await page.locator('.toast').count(), 1);
-    assert.equal(await page.locator('.toast').isVisible(), false);
-    assert.equal(await page.locator('.receipt-dock').isVisible(), false, 'floating command receipt cannot cover Today');
-    assert.equal(await page.locator('#receiptsList [data-undo]').count(), 0, 'Today history has no persistent Undo');
-    await page.getByRole('button', {name:'Close Today',exact:true}).click();
+    await page.locator('#receiptsOpen').click();
+    const dialog = page.locator('#receiptsDialog');
+    await dialog.waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#appToday').isVisible(), false, 'Recent changes never opens generic Today');
+    assert.equal(await page.locator('#receiptsList [data-undo]').count(), 0, 'Recent changes history has no persistent Undo');
+    await page.locator('#receiptsClose').click();
     await page.locator('.toast [data-undo]').click();
-    await page.locator('#appTodayToggle').click();
     await waitForAsync(page, async () => (await import('/js/pipeline.js')).state.deals.get('d14').phase === 'Negotiation');
     await page.clock.runFor(1401);
+    await page.locator('#receiptsOpen').click();
+    await dialog.waitFor({ state: 'visible' });
     const clipping = await page.locator('#receiptsList .receipt').evaluateAll(rows => rows.flatMap(row => {
       const bounds = row.getBoundingClientRect();
       return [...row.querySelectorAll('.receipt-line, .receipt-meta, .receipt-actions, .receipt-message, .receipt-badge, .receipt-deal')]
@@ -1214,17 +1208,17 @@ test('parked deals sit in the closed Parked lane at every width, the headline co
   });
 });
 
-test('the Deals heading shows one update time and a refresh that also updates Today', async t => {
+test('the Deals heading shows one update time and a refresh that updates the timestamp', async t => {
   const { page, errors } = await open(t, { width: 1440 });
   const band = await page.locator('.dealroom-heading').evaluate(node => {
     const visible = [...node.querySelectorAll('button, time, .as-of')].filter(n => n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden');
     return { refresh: visible.filter(n => n.textContent.trim() === '↻').length, clocks: visible.filter(n => /\d:\d\d/.test(n.textContent)).length };
   });
   assert.deepEqual(band, { refresh: 1, clocks: 1 });
-  const before = await page.locator('#appSyncTime').getAttribute('datetime');
-  await page.clock.fastForward(2_000);
+  const before = await page.locator('#boardAsOf').textContent();
+  await page.clock.fastForward(61_000);
   await page.locator('#retryRead').click();
-  await page.waitForFunction(before => document.querySelector('#appSyncTime').getAttribute('datetime') !== before, before);
+  await page.waitForFunction(before => document.querySelector('#boardAsOf')?.textContent !== before, before);
   assert.deepEqual(errors, []);
 });
 

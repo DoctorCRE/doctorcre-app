@@ -113,10 +113,11 @@ for (const [width, height] of [
         .evaluate((node, end) => node.scrollTo({ left: end ? node.scrollWidth : 0, behavior: "instant" }), end);
       const { lanes, columns } = await screen(page);
       const shown = lanes.filter((lane) => lane.right > columns.left + 1 && lane.left < columns.right - 1);
+      const minWidth = shown.length === stages.length ? 204 : 280;
       assert.ok(
         shown.length >= 3 &&
           shown.every(
-            (lane) => lane.left >= columns.left - 0.5 && lane.right <= columns.right + 0.5 && lane.width >= 280,
+            (lane) => lane.left >= columns.left - 0.5 && lane.right <= columns.right + 0.5 && lane.width >= minWidth,
           ),
         `every lane on screen is whole and readable: ${JSON.stringify({ end, columns, lanes })}`,
       );
@@ -332,7 +333,7 @@ test("Leads asks for leads without waiting for the identity check", async (t) =>
 });
 
 test("Leads names the stages off to the right and scrolls one lane per click", async (t) => {
-  const { browser, page } = await openBoard(1440, 900);
+  const { browser, page } = await openBoard(1024, 800);
   t.after(() => browser.close());
   const ahead = page.locator('[data-lane-step="1"]');
   const back = page.locator('[data-lane-step="-1"]');
@@ -379,6 +380,10 @@ for (const width of [1024, 1280, 1440])
         };
       });
     const start = await overlaps();
+    if (width >= 1440) {
+      assert.deepEqual(start, { cues: 0, hits: [] }, "all six stages fit without cues at 1440");
+      return;
+    }
     assert.deepEqual(start, { cues: 1, hits: [] }, "the more-stages cue sits clear of the board");
     await page.locator('[data-lane-step="1"]').click();
     await page.locator('[data-lane-step="-1"]').waitFor();

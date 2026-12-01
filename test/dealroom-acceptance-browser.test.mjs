@@ -1843,10 +1843,8 @@ for (const [width, height, today] of nationalLayouts) {
     assert.equal(fit.pageScrolls, false, 'the page itself does not scroll');
     assert.ok(fit.mainTop <= 112, `the deals start under one toolbar row, not at ${fit.mainTop}px`);
     assert.equal(fit.topBarClipped, false, 'the account name and the views fit the top bar');
-    if (today === 'open') {
-      assert.deepEqual(fit.topBar, ['Open deals', 'Closed deals'], 'the views sit in the top bar');
-      assert.deepEqual(fit.todayStamp, ['Updated 12:00 PM'], 'Today says when it updated, once');
-    } else assert.deepEqual(fit.topBar, ['Open deals', 'Closed deals', 'Updated 12:00 PM'], 'the views and the update time sit in the top bar');
+    assert.deepEqual(fit.topBar, ['Open deals', 'Closed deals', 'Updated 12:00 PM'], 'the views and the update time sit in the top bar');
+    assert.deepEqual(fit.todayStamp, [], 'saved Today preference does not reopen generic Today on National Accounts');
     assert.equal(await row.locator('[data-operating-state]').evaluate(node => getComputedStyle(node).opacity), '0', 'the row stays quiet');
   });
 }

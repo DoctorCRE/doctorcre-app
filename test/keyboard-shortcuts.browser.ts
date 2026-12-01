@@ -630,14 +630,13 @@ test("ArrowDown and ArrowUp stay with the More list, the account menu and an ope
   await keepsArrows(page.locator("#shortcutReviewButton"), "an open Home item");
 });
 
-test("ArrowDown and ArrowUp stay with the Today drawer on the Deals board", async (t) => {
-  const page = await open(t, "/deals?mode=live", {
+test("ArrowDown and ArrowUp stay with the Today drawer on Relationships", async (t) => {
+  const page = await open(t, "/relationships?mode=live", {
     before: async (page) => {
-      await withProspects(page);
-      await page.addInitScript(() => localStorage.setItem("doctorcre:today:/deals", "open"));
+      await page.addInitScript(() => localStorage.setItem("doctorcre:today:/relationships", "open"));
     },
   });
-  await page.locator("#kanban [data-column] .kanban-card").first().waitFor();
+  await page.locator("#appToday").waitFor({ state: "visible" });
   await keepsArrows(page.locator("#appToday button, #appToday a").locator("visible=true").first(), "the Today drawer");
 });
 

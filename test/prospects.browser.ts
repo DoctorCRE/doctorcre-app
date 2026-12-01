@@ -353,13 +353,13 @@ test("partners see and manage prospects from Deals", async (t) => {
       if (width === 1440) {
         await page.setViewportSize({ width: 1280, height: 900 });
         const kanban = page.locator("#kanban");
-        await page.locator("#appTodayToggle").click();
-        assert.equal(await page.locator("#appToday").isVisible(), true);
+        assert.equal(await page.locator("#appTodayToggle").count(), 0);
+        assert.equal(await page.locator("#appToday").isVisible(), false);
         const columnsKeepWidth = () =>
           kanban
             .locator(".kanban-column[data-column]")
             .evaluateAll((columns) => columns.every((column) => column.getBoundingClientRect().width >= 119.5));
-        assert.equal(await columnsKeepWidth(), true, "columns keep their minimum width beside Today at 1280px");
+        assert.equal(await columnsKeepWidth(), true, "columns keep their minimum width at 1280px");
         const longName = "Example Electroencephalographyassociates";
         deals.push(
           ...["pending", "research", "site_selection", "negotiation", "legal", "due_diligence", "closing"].flatMap(

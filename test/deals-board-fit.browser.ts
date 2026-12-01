@@ -143,7 +143,7 @@ const sidewaysFit = (page: Page) =>
     page: document.documentElement.scrollWidth <= innerWidth,
   }));
 
-test("an open Today panel stays open and the board scrolls sideways inside itself", async (t) => {
+test("a saved Today preference stays ignored on Deals and the board fits without sideways scroll", async (t) => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -152,10 +152,9 @@ test("an open Today panel stays open and the board scrolls sideways inside itsel
   const page = await context.newPage();
   const server = await openBoard(page);
   t.after(() => server.close());
-  assert.equal(await todayState(page), "open", "the partner's own choice is remembered");
+  assert.equal(await todayState(page), "closed", "saved generic Today preference is ignored on Deals");
+  assert.equal(await page.locator("#appTodayToggle").count(), 0, "Deals omits the generic Today toggle");
   assert.equal((await sidewaysFit(page)).page, true, "the page itself never scrolls sideways");
-  await page.locator("#appTodayToggle").click();
-  assert.equal(await page.evaluate(() => localStorage.getItem("doctorcre:today:/deals")), "closed");
 });
 
 test("the Deals board keeps deals in reach on a phone and fits one screen on laptops", async (t) => {

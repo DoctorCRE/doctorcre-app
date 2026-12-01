@@ -34,6 +34,17 @@ async function openLeads(t: test.TestContext, width: number) {
   return page;
 }
 
+async function openRelationships(t: test.TestContext, width: number) {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width, height: 800 }, reducedMotion: "reduce" });
+  await routeLeads(page, { getBoard: shoutedBoard });
+  await page.route("**/api/engine/home/today**", () => {});
+  await page.goto("http://localhost/relationships");
+  await page.locator("#appLayout").waitFor();
+  return page;
+}
+
 async function openToday(page: Page) {
   const toggle = page.locator("#appTodayToggle");
   if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
@@ -54,7 +65,7 @@ for (const width of [1280, 1440]) {
   });
 
   test(`Today waits on a quiet skeleton, not loading text, at ${width}`, async (t) => {
-    const page = await openLeads(t, width);
+    const page = await openRelationships(t, width);
     await openToday(page);
     await page.locator("#appTodayOwners").waitFor({ state: "attached" });
     for (const slot of ["#appScheduleSlot", "#appTodayNext"]) {
@@ -93,7 +104,7 @@ for (const width of [1280, 1440]) {
   });
 
   test(`Today marks only its two loading slots busy at ${width}`, async (t) => {
-    const page = await openLeads(t, width);
+    const page = await openRelationships(t, width);
     await openToday(page);
     await page.locator("#appTodayOwners").waitFor({ state: "attached" });
     const busy = await page.locator("#appToday [aria-busy]").evaluateAll((nodes) => nodes.map((node) => node.id));

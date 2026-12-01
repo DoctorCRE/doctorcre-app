@@ -85,7 +85,7 @@
 
     <div class="board-header">
       <div id="boardHeading" class="dealroom-heading">
-        <div class="deal-heading-actions"><button class="btn" type="button" id="receiptsOpen" aria-controls="appToday">Recent changes <span id="receiptsCount">0</span></button><a class="btn" id="mondayReviewLink" href="/deals?view=review" hidden>Monday review</a></div>
+        <div class="deal-heading-actions"><button class="btn" type="button" id="receiptsOpen" aria-haspopup="dialog" aria-controls="receiptsDialog">Recent changes <span id="receiptsCount">0</span></button><a class="btn" id="mondayReviewLink" href="/deals?view=review" hidden>Monday review</a></div>
         <div data-layout-slot="status" class="hero-meta">
           <span id="deploymentBadge" class="small"></span>
           <span id="syncStatus"><span class="as-of" id="boardAsOf"></span></span>
@@ -224,7 +224,15 @@
     </form>
   </dialog>
 
-  <ul data-layout-slot="moves" class="receipt-list" id="receiptsList"></ul>
+  <dialog id="receiptsDialog" class="dialog" aria-labelledby="receiptsDialogTitle">
+    <header>
+      <h2 id="receiptsDialogTitle">Recent changes</h2>
+      <button class="btn icon-btn" type="button" id="receiptsClose" aria-label="Close">×</button>
+    </header>
+    <div class="dialog-body">
+      <ul class="receipt-list" id="receiptsList"></ul>
+    </div>
+  </dialog>
 
   <div id="receiptDock" class="receipt-dock" role="region" aria-label="Command feedback"></div>
 

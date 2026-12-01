@@ -28,14 +28,24 @@ const legacyVerbs = new Set([
   "undo-email-thread-filing",
 ]);
 const id = "00000000-0000-4000-8000-000000000001";
+const drawnPagesWithoutToday = new Set([
+  "/",
+  "/client-portal",
+  "/calendar",
+  "/deals",
+  "/clients",
+  "/leads",
+  "/vendors",
+  "/updates",
+  "/settings",
+  "/doc-chats",
+  "/doc/conversations/:conversation_id/turns/:msg_id",
+]);
 const pages = [
   ...Object.keys(routeContract.routes)
-    .filter((path) => !["/", "/client-portal", "/calendar"].includes(path))
+    .filter((path) => !drawnPagesWithoutToday.has(path))
     .map((path) => path.replace(":boardId", "carr-v5").replace(/:\w+/g, id)),
   "/?view=charts",
-  "/deals?view=national",
-  "/deals?view=review",
-  "/deals?view=dropped-prospect",
   "/tours/day.html",
   "/tours/route-editor.html",
 ];
@@ -244,10 +254,14 @@ test("Today opens the record when a reminder is missing from the Home grid", asy
   assert.equal(await today.getByText("Check in with the supplier", { exact: true }).count(), 1);
 });
 
-test("Today keeps lead reminders on Leads", async (t) => {
-  const { today } = await open(t, "/leads");
+test("Today leaves lead reminders off Relationships and omits generic Today on drawn pages", async (t) => {
+  const { today } = await open(t, "/relationships");
   await today.getByText("Send sample floor plan", { exact: true }).waitFor();
   assert.equal(await today.getByText("Call the example lead", { exact: true }).count(), 0);
+  const leads = await open(t, "/leads");
+  assert.equal(await leads.page.locator("#appTodayToggle").count(), 0);
+  assert.equal(await leads.page.locator("#appToday").isVisible(), false);
+  assert.deepEqual(leads.readToday, []);
 });
 
 for (const path of pages)
@@ -275,15 +289,17 @@ for (const path of pages)
     assert.deepEqual(legacy, []);
   });
 
-test("Today leaves an ended deal's reminder out on Deals", async (t) => {
-  const deals = await open(t, "/deals?view=national");
-  await deals.today.getByText("Send sample floor plan", { exact: true }).waitFor();
-  assert.equal(await deals.today.getByText("Check the former office", { exact: true }).count(), 0);
-  assert.equal(await deals.today.getByText("Joe · 4 days late", { exact: true }).count(), 0);
+test("Deals views omit generic Today even with saved preferences", async (t) => {
+  for (const path of ["/deals", "/deals?view=national", "/deals?view=review", "/deals?view=dropped-prospect"]) {
+    const deals = await open(t, path);
+    assert.equal(await deals.page.locator("#appTodayToggle").count(), 0, `${path} has no Today toggle`);
+    assert.equal(await deals.page.locator("#appToday").isVisible(), false, `${path} hides #appToday`);
+    assert.deepEqual(deals.readToday, [], `${path} skips the Today read`);
+  }
 });
 
 test("Today rejects a reminder with a malformed ended-deal marker", async (t) => {
-  const { today } = await open(t, "/deals?view=national", { malformedEndedReminder: true });
+  const { today } = await open(t, "/relationships", { malformedEndedReminder: true });
   await today.getByText("Example site visit", { exact: true }).waitFor();
   assert.equal(await today.getByText("Couldn't load dated reminders.", { exact: true }).count(), 1);
   assert.equal(await today.getByText("Check the former office", { exact: true }).count(), 0);
@@ -416,5 +432,45 @@ for (const width of [1440, 390]) {
     assert.equal(await page.locator("#receiptsTitle").evaluate((title) => title === document.activeElement), true);
     assert.equal(await receipts.evaluate((panel) => Boolean(panel.closest("#appMainSlot"))), true);
     assert.equal(await receipts.evaluate((panel) => panel.getBoundingClientRect().top < innerHeight), true);
+  });
+}
+
+for (const [path, settled, isRefreshRequest] of [
+  [
+    "/deals",
+    "#boardAsOf",
+    (url: URL, body: { params?: { name?: string } } | null) =>
+      url.pathname === "/mcp" && body?.params?.name === "deal-room-board",
+  ],
+  ["/leads", "#boardUpdated", (url: URL) => url.pathname === "/api/system-work/session"],
+] as const) {
+  test(`Phone account menu refresh works on drawn ${path} without generic Today`, async (t) => {
+    const { page, readToday } = await open(t, path, { width: 390 });
+    await page.locator(settled, { hasText: /Updated|unavailable/i }).waitFor();
+    assert.equal(await page.locator("#appTodayToggle").count(), 0);
+    assert.equal(await page.locator("#appToday").isVisible(), false);
+    assert.equal(await page.locator("#appToday").evaluate((rail) => rail.childElementCount), 0);
+    assert.deepEqual(readToday, []);
+
+    const refreshed = page.waitForRequest(
+      (request) => {
+        const url = new URL(request.url());
+        const body = request.method() === "POST" ? request.postDataJSON() : null;
+        return isRefreshRequest(url, body);
+      },
+      { timeout: 5000 },
+    );
+    await page.locator("#selfAvatar").click();
+    const menuRefresh = page.locator("#accountMenu #appSyncRefresh");
+    await menuRefresh.waitFor({ state: "visible", timeout: 3000 });
+    assert.equal(await menuRefresh.getAttribute("aria-label"), "Refresh workspace");
+    await menuRefresh.click();
+    await refreshed;
+
+    assert.equal(await page.locator("#accountMenu").isHidden(), true);
+    assert.equal(await page.locator("#selfAvatar").evaluate((node) => node === document.activeElement), true);
+    assert.equal(await page.locator("#appToday").isVisible(), false);
+    assert.equal(await page.locator("#appToday").evaluate((rail) => rail.childElementCount), 0);
+    assert.deepEqual(readToday, []);
   });
 }

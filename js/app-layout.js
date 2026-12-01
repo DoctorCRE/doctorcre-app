@@ -4,6 +4,21 @@ import { mountAutoRefresh } from './auto-refresh.mjs';
 
 const waiting = '<span class="skeleton-line"></span><span class="skeleton-line short"></span>';
 const time = value => { const date = new Date(value || ''); return Number.isFinite(date.valueOf()) ? date.toLocaleTimeString([], { hour:'numeric', minute:'2-digit', hour12:true }) : '—'; };
+const DRAWN_NO_TODAY_PATHS = new Set([
+  '/deals',
+  '/clients',
+  '/leads',
+  '/vendors',
+  '/updates',
+  '/notifications',
+  '/settings',
+  '/doc-chats',
+]);
+function hasGenericToday(pathname, search, hasCalendarPanel) {
+  if (hasCalendarPanel) return false;
+  if (pathname === '/' && new URLSearchParams(search).get('view') !== 'charts') return false;
+  return !DRAWN_NO_TODAY_PATHS.has(pathname) && !pathname.startsWith('/doc/conversations/');
+}
 
 function createAppLayout(root, title = '') {
   const todayContent = `<section class="calendar-panel" aria-label="Meetings"><h3>Meetings</h3><div id="appScheduleSlot" role="status" aria-busy="true">${waiting}</div><div id="appMeetingReviews" hidden></div></section>
@@ -29,6 +44,8 @@ export function mountAppLayout(root, host, pathname) {
   const win = root.defaultView || globalThis.window;
   const pageKey = pathname === '/deals' ? '/deals' : pathname;
   const calendarPanel = pathname === '/calendar' && root.getElementById('dayPanel');
+  const genericToday = hasGenericToday(pathname, win.location.search, Boolean(calendarPanel));
+  if (!genericToday) delete root.documentElement.dataset.firstToday;
   const title = pathname === '/' ? 'Home' : pathname === '/vendors' ? 'Vendors' : pathname === '/clients' ? 'Clients' : pathname === '/deals' ? 'Local Deals' : root.title.split('·')[0].trim() || root.querySelector('main h1, .page-kicker')?.textContent.trim();
   const engineToday = root.documentElement.hasAttribute('data-home-today-from-engine');
   const layout = createAppLayout(root, title);
@@ -45,7 +62,7 @@ export function mountAppLayout(root, host, pathname) {
     tabs: pageViews,
     actions: pageViews,
     sidebar: layout.querySelector('#appToolsSlot'),
-    moves: !engineToday && layout.querySelector('#appToday'),
+    moves: !engineToday && genericToday && layout.querySelector('#appToday'),
   };
   for (const node of [...root.querySelectorAll('[data-layout-slot]')]) {
     const slot = node.dataset.layoutSlot;
@@ -114,23 +131,30 @@ export function mountAppLayout(root, host, pathname) {
   try {
     const saved = win.localStorage.getItem(`doctorcre:sidebar:${pageKey}`);
     if (!engineToday && saved !== null) sidebar = saved === 'open';
-    const savedToday = win.localStorage.getItem(todayKey);
-    if (savedToday !== null) today = savedToday !== 'closed';
+    if (genericToday) {
+      const savedToday = win.localStorage.getItem(todayKey);
+      if (savedToday !== null) today = savedToday !== 'closed';
+    }
   } catch {}
   const sidebarToggle = layout.querySelector('#appSidebarToggle'), todayToggle = layout.querySelector('#appTodayToggle');
+  const todayPanel = layout.querySelector('#appToday');
   sidebarToggle.hidden = engineToday;
-  if (calendarPanel) {
+  if (!genericToday) {
     today = false;
     todayToggle.remove();
-    layout.querySelector('[data-layout-close="today"]').remove();
+    // Keep the empty hidden host so the flagged desktop workspace still mounts without touching app-shell.js.
+    todayPanel.replaceChildren();
+    todayPanel.removeAttribute('aria-labelledby');
+    todayPanel.hidden = true;
   }
   const paint = () => {
     layout.dataset.sidebar = sidebar ? 'open' : 'closed'; layout.dataset.today = today ? 'open' : 'closed'; layout.dataset.drawer = drawer || '';
     const leftOpen = phone.matches ? drawer === 'sidebar' : sidebar;
-    const rightOpen = phone.matches ? drawer === 'today' : today;
+    const rightOpen = genericToday && (phone.matches ? drawer === 'today' : today);
     layout.querySelector('#appSidebar').inert = !leftOpen;
-    layout.querySelector('#appToday').inert = !rightOpen;
-    sidebarToggle.setAttribute('aria-expanded', String(leftOpen)); todayToggle.setAttribute('aria-expanded', String(rightOpen));
+    todayPanel.inert = !rightOpen;
+    sidebarToggle.setAttribute('aria-expanded', String(leftOpen));
+    if (genericToday) todayToggle.setAttribute('aria-expanded', String(rightOpen));
     layout.querySelectorAll('[data-layout-close]').forEach(button => button.setAttribute('aria-expanded', String(button.dataset.layoutClose === 'sidebar' ? leftOpen : rightOpen)));
     layout.querySelector('#appDrawerScrim').hidden = !phone.matches || !drawer;
     if (phone.matches && drawer) {
@@ -145,6 +169,7 @@ export function mountAppLayout(root, host, pathname) {
     }
   };
   const openRegion = (region, opener = root.activeElement) => {
+    if (region === 'today' && !genericToday) return;
     if (phone.matches) {
       drawerOpener = opener;
       drawer = region;
@@ -154,6 +179,7 @@ export function mountAppLayout(root, host, pathname) {
     if (phone.matches) layout.querySelector(`#${region === 'sidebar' ? 'appSidebar' : 'appToday'} button`).focus();
   };
   const toggle = region => {
+    if (region === 'today' && !genericToday) return;
     if (phone.matches) { if (drawer === region) closeDrawer(); else openRegion(region); return; }
     else if (region === 'sidebar') { sidebar = !sidebar; try { win.localStorage.setItem(`doctorcre:sidebar:${pageKey}`, sidebar ? 'open' : 'closed'); } catch {} }
     else { today = !today; try { win.localStorage.setItem(todayKey, today ? 'open' : 'closed'); } catch {} }
@@ -167,7 +193,8 @@ export function mountAppLayout(root, host, pathname) {
     drawerOpener = null;
   };
   layout.querySelector('#agendaButton')?.addEventListener('click', () => { if (phone.matches) closeDrawer(); });
-  sidebarToggle.onclick = () => toggle('sidebar'); todayToggle.onclick = () => toggle('today');
+  sidebarToggle.onclick = () => toggle('sidebar');
+  if (genericToday) todayToggle.onclick = () => toggle('today');
   layout.querySelector('#appDrawerScrim').onclick = closeDrawer;
   layout.querySelectorAll('[data-layout-close]').forEach(button => button.onclick = () => phone.matches ? closeDrawer() : toggle(button.dataset.layoutClose));
   root.addEventListener('keydown', event => {
@@ -185,8 +212,8 @@ export function mountAppLayout(root, host, pathname) {
   phone.addEventListener('change', () => { drawer = null; paint(); });
   paint();
   root.addEventListener('doctorcre:open-today', () => {
-    if (engineToday && pageMoves) pageMoves.scrollIntoView({ block: 'start' });
-    else openRegion('today');
+    if ((engineToday || !genericToday) && pageMoves) pageMoves.scrollIntoView({ block: 'start' });
+    else if (genericToday) openRegion('today');
   });
   // Page tab controllers retain selection and lazy reads. Give groups without
   // their own roving focus the same left/right keyboard affordance.
@@ -208,17 +235,21 @@ export function mountAppLayout(root, host, pathname) {
     event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (i + (event.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length;
     items[next]?.focus();
   });
-  if (calendarPanel && engineToday) {
-    tabbar.remove();
-    return;
-  }
-  if (pathname === '/' && new URLSearchParams(win.location.search).get('view') !== 'charts') {
-    today = false;
-    paint();
-    todayToggle.remove();
-    layout.querySelector('#appToday').hidden = true;
-    return;
-  }
+  if (calendarPanel && engineToday) tabbar.remove();
+  let fanOut = false;
+  let refreshToday = null;
+  const refreshButton = root.createElement('button');
+  refreshButton.id = 'appSyncRefresh';
+  refreshButton.type = 'button';
+  refreshButton.setAttribute('aria-label', 'Refresh workspace');
+  refreshButton.textContent = '↻';
+  (root.getElementById('accountWorkspaceControls') || layout.querySelector('.app-layout-sidebar-head')).append(refreshButton);
+  refreshButton.onclick = () => {
+    refreshToday?.();
+    fanOut = true;
+    try { root.querySelectorAll('[data-layout-refresh]').forEach(button => button.click()); } finally { fanOut = false; }
+  };
+  if (!genericToday) return;
   const boot = resolveDealroomBoot(globalThis.location);
   let client;
   const homeToday = import('./ui-home-today.generated.js')
@@ -229,7 +260,7 @@ export function mountAppLayout(root, host, pathname) {
       const deals = scopedDeals(await client.getBoard({ workspace: 'all', signal }), 'team');
       if (!deals) throw new Error('Could not load meeting deals');
       return deals;
-    }, { hideEndedDealReminders: pathname === '/deals', waiting })).catch(() => {
+    }, { waiting })).catch(() => {
       for (const [slot, message] of [['#appScheduleSlot', "Couldn't load meetings."], ['#appTodayNext', "Couldn't load dated reminders."]]) {
         layout.querySelector(slot).textContent = message;
         layout.querySelector(slot).setAttribute('aria-busy', 'false');
@@ -273,18 +304,8 @@ export function mountAppLayout(root, host, pathname) {
   };
   win.addEventListener('offline', failedRead);
   const auto = mountAutoRefresh({ document:root, window:win, refresh, onResume:loadingRead, onError:failedRead });
-  layout.querySelector('#appTodayRetry').onclick = () => auto.refresh();
-  let fanOut = false;
-  const refreshButton = root.createElement('button');
-  refreshButton.id = 'appSyncRefresh';
-  refreshButton.type = 'button';
-  refreshButton.setAttribute('aria-label', 'Refresh workspace');
-  refreshButton.textContent = '↻';
-  (root.getElementById('accountWorkspaceControls') || layout.querySelector('.app-layout-sidebar-head')).append(refreshButton);
-  refreshButton.onclick = () => {
-    auto.refresh(); fanOut = true;
-    try { root.querySelectorAll('[data-layout-refresh]').forEach(button => button.click()); } finally { fanOut = false; }
-  };
+  refreshToday = () => auto.refresh();
+  layout.querySelector('#appTodayRetry').onclick = refreshToday;
   pageRefresh?.addEventListener('click', () => { if (!fanOut) auto.refresh(); });
   void homeToday.then(() => auto.refresh());
   const invalidateSession = () => {

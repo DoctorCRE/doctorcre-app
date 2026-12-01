@@ -696,9 +696,7 @@ test("Updates lists the partner's engine updates with the unread count", async (
   await page.getByRole("button", { name: "More", exact: true }).click();
   sent.length = 0;
   verbs.length = 0;
-  const today = page.waitForRequest("**/api/engine/home/today");
   await page.getByRole("link", { name: "Updates", exact: true }).click();
-  await today;
   await page.getByRole("heading", { name: unread.title }).waitFor({ timeout: 2500 });
   assert.equal(await page.locator("#unreadLine").textContent(), "1 unread");
   assert.equal(await page.getByText(unread.why, { exact: true }).count(), 1);
@@ -709,7 +707,6 @@ test("Updates lists the partner's engine updates with the unread count", async (
   await page.getByText("No recent activity", { exact: true }).waitFor();
   assert.equal(await page.locator("#prefForm").count(), 0, "settings live on their own page");
   assert.deepEqual([...new Set(sent.map(({ key }) => key))].sort(), [
-    "GET /api/engine/home/today",
     "GET /api/engine/preferences",
     "GET /api/engine/updates",
     "GET /api/engine/updates/changes",

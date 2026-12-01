@@ -815,7 +815,7 @@ for (const lookup of ["stalled", "unknown", "on"]) {
       const today = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/engine/home/today", {
         timeout: 5000,
       });
-      assert.ok((await page.goto(server.origin + "/deals?mode=live", { timeout: 5000 }))?.ok());
+      assert.ok((await page.goto(server.origin + "/invoices?mode=live", { timeout: 5000 }))?.ok());
       assert.ok((await today).ok());
       assert.deepEqual(routingReads, []);
     }
@@ -1458,7 +1458,7 @@ test("the engine deal page makes no legacy requests", async (t) => {
   await page.goto(server.origin + dealPage);
   const room = page.getByRole("main", { name: "Deal Workspace" });
   await page.getByRole("heading", { name: dealName }).waitFor({ timeout: 4000 });
-  await room.getByRole("region", { name: "Latest activity" }).waitFor({ timeout: 4000 });
+  await room.getByRole("region", { name: "Communication" }).waitFor({ timeout: 4000 });
   await room.getByRole("tab", { name: "Tours", exact: true }).click();
   await room
     .getByRole("tabpanel", { name: "Tours" })
@@ -2426,7 +2426,7 @@ function carrAttributionButton(page: Page, update: string) {
 
 // A history entry opens beside Activity, where its deal attribution is offered.
 async function attributionButton(page: Page, update: string) {
-  await page.getByRole("region", { name: "Latest activity" }).getByRole("button", { name: update }).click();
+  await page.getByRole("region", { name: "Communication" }).getByRole("button", { name: update }).click();
   return page.locator(".activity-pane").getByRole("button", { name: "Show deal attribution" });
 }
 

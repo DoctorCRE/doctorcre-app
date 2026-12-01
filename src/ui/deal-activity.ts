@@ -30,6 +30,8 @@ type ActivityItem = {
   when: string;
   who: string;
   title: string;
+  /** Authorized saved email summary for Overview Communication; falls back to `title` when absent. */
+  summary?: string;
   /** The whole text the open item shows: its first line heads it, the rest is its body. */
   text: string;
   /** A filed email, opened as its conversation. */
@@ -44,7 +46,9 @@ type ActivityItem = {
 };
 
 type ItemFacts = Pick<ActivityItem, "id" | "filter" | "who" | "title"> &
-  Partial<Pick<ActivityItem, "text" | "email" | "sendMark" | "properties" | "activity">> & { when: unknown };
+  Partial<Pick<ActivityItem, "summary" | "text" | "email" | "sendMark" | "properties" | "activity">> & {
+    when: unknown;
+  };
 
 const CALLS = new Set(["call", "meeting", "tour"]);
 const ENDED_STEPS = new Map([
@@ -215,12 +219,16 @@ export function activityItems(
       true,
     );
   }
+  const seenCorrespondence = new Set<string>();
   for (const entry of correspondence) {
     const kind = text(entry.kind);
     const meeting = kind === "meeting";
     if (!meeting && kind !== "email") continue;
     const id = text(entry.activity_id) ?? "";
+    if (id && seenCorrespondence.has(id)) continue;
+    if (id) seenCorrespondence.add(id);
     const title = meeting ? text(entry.title)?.trim() || "Untitled meeting" : ports.emailSubject(entry.subject);
+    const summary = oneLine((meeting ? activitySummaries.get(id) || text(entry.summary) : text(entry.summary)) ?? "");
     const visited = planTours && meeting ? rows(entry.properties).flatMap(propertyLine) : [];
     push(
       items,
@@ -234,6 +242,7 @@ export function activityItems(
             : ""
           : text(entry.sender_name) || text(entry.sender) || "Unknown sender",
         title,
+        ...(summary ? { summary } : {}),
         ...activityOf(id),
         ...(meeting
           ? { text: [title, activitySummaries.get(id)].filter(Boolean).join("\n") }
@@ -244,9 +253,11 @@ export function activityItems(
       ports,
     );
   }
+  const seenActivities = new Set<string>();
   for (const activity of activities) {
     const id = text(activity.id) ?? "";
-    if (id && (correspondenceIds.has(id) || noteIds.has(id))) continue;
+    if (id && (correspondenceIds.has(id) || noteIds.has(id) || seenActivities.has(id))) continue;
+    if (id) seenActivities.add(id);
     const raw = ports.noteText(activity.summary).trim() || ports.noteText(activity.detail);
     const email = text(activity.kind) === "email";
     const sender = text(activity.sender_name)?.trim() || text(activity.sender)?.trim() || null;
@@ -445,23 +456,37 @@ export function renderDealActivity(
   return { html, filter: selected, open: opened?.key ?? null };
 }
 
-/** Overview's Latest activity: the note box, then the newest eight items, each opening on Activity. */
-export function renderLatestActivity(
-  detail: unknown,
-  options: { planTours?: boolean; now?: Date; note?: string; canNote?: boolean; ports: ActivityPorts },
-): string {
+/** Overview's note box in main, kept separate from the Communication list on the right. */
+export function renderOverviewNoteForm(options: {
+  note?: string;
+  canNote?: boolean;
+  ports: Pick<ActivityPorts, "escapeText">;
+}): string {
   const esc = options.ports.escapeText;
   const canNote = options.canNote ?? true;
+  return `<form id="overviewNoteForm" class="activity-note deal-overview-note"><label class="sr-only" for="overviewNote">Deal note</label><textarea id="overviewNote" name="text" rows="1" maxlength="10000" placeholder="Add a note" data-detail-focus="overview-note"${canNote ? "" : " disabled"}>${esc(options.note ?? "")}</textarea><p id="overviewNoteStatus" role="status"></p></form>`;
+}
+
+/** Overview's Communication list: the newest eight deduplicated items, each opening on Activity. */
+export function renderLatestActivity(
+  detail: unknown,
+  options: { planTours?: boolean; now?: Date; failed?: boolean; ports: ActivityPorts },
+): string {
+  const esc = options.ports.escapeText;
+  const source = record(detail);
+  const known = !options.failed && Array.isArray(source?.correspondence);
   const rows = activityItems(detail, options)
     .slice(0, 8)
     .map((item) => {
       const meta = [item.who, item.caption].filter(Boolean).map(esc).join(" · ");
-      return `<li class="activity-row"><button type="button" class="activity-open" data-latest-activity="${esc(item.key)}"><span class="activity-title">${esc(item.title)}</span><span class="activity-meta">${meta}</span></button></li>`;
+      return `<li class="activity-row"><button type="button" class="activity-open" data-latest-activity="${esc(item.key)}"><span class="activity-title">${esc(item.summary || item.title)}</span><span class="activity-meta">${meta}</span></button></li>`;
     })
     .join("");
-  return `<section class="deal-latest" aria-labelledby="deal-latest-heading"><header><h2 id="deal-latest-heading">Latest activity</h2><button type="button" class="btn btn-quiet" data-all-activity>All activity</button></header>
-    <form id="overviewNoteForm" class="activity-note"><label class="sr-only" for="overviewNote">Deal note</label><textarea id="overviewNote" name="text" rows="1" maxlength="10000" placeholder="Add a note" data-detail-focus="overview-note"${canNote ? "" : " disabled"}>${esc(options.note ?? "")}</textarea><p id="overviewNoteStatus" role="status"></p></form>
-    ${rows ? `<ol>${rows}</ol>` : "<p>Nothing recorded yet.</p>"}</section>`;
+  const failed = known
+    ? ""
+    : '<div class="deal-comm-failed"><p role="status">Communication couldn’t be loaded.</p><button type="button" class="btn" data-refresh-detail>Retry</button></div>';
+  const body = rows ? `${failed}<ol>${rows}</ol>` : failed || "<p>No activity yet</p>";
+  return `<section class="deal-latest" aria-labelledby="deal-latest-heading"><header><h2 id="deal-latest-heading">Communication</h2><button type="button" class="btn btn-quiet" data-all-activity>All activity</button></header>${body}</section>`;
 }
 
 function openItemHtml(

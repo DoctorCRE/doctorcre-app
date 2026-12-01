@@ -204,12 +204,9 @@ for (const width of [768, 1280, 1440]) for (const theme of ['light', 'dark']) {
       if (previous) assert.ok(stage.y - previous.bottom <= 20, `stage gap is ${stage.y - previous.bottom}px at ${width}px`);
     }
     if (width === 768) {
-      assert.equal(layout.todayHidden, true, 'Today collapses for a mouse at tablet width');
+      assert.equal(layout.todayHidden, true, 'Today stays hidden on Leads');
       assert.equal(await page.locator('.hot-section').count(), 0, 'territory is the only supporting section');
-      await page.locator('#appTodayToggle').click();
-      assert.equal(await page.locator('#appToday').evaluate(node => node.inert), false, 'Today remains reachable');
-      await page.keyboard.press('Escape');
-      assert.equal(await page.locator('#appToday').evaluate(node => node.inert), true);
+      assert.equal(await page.locator('#appTodayToggle').count(), 0, 'Leads omits generic Today');
     }
   });
 }

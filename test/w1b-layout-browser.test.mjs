@@ -56,7 +56,7 @@ async function open(t,{holdPipelineBoot=false,width=1440,height=960,hasTouch=fal
     const remaining=()=>Math.max(1,deadline-performance.now());
     try{
       await page.goto('http://localhost'+path,{timeout:remaining()});
-      const ready=path==='/'?'#homeRoot[data-home-ready]':'#appSyncTime[datetime]';
+      const ready=path==='/'?'#homeRoot[data-home-ready]':path.startsWith('/leads')||path.startsWith('/deals')?'#appLayout':'#appSyncTime[datetime]';
       await page.locator(ready).waitFor({state:'attached',timeout:remaining()});
       if(path.startsWith('/leads')) await page.locator('.lead-card').first().waitFor({timeout:remaining()});
       if(path.startsWith('/deals?view=board')) await page.locator('.kanban-card[data-id="d14"]').waitFor({timeout:remaining()});
@@ -123,11 +123,13 @@ test('phone rail is a bottom bar; drawers close by Escape and scrim with focus r
  await page.locator('#appSidebarToggle').click();assert.equal(await page.locator('#appLayout').getAttribute('data-drawer'),'sidebar');
  await page.keyboard.press('Shift+Tab');assert.ok(await page.locator('#appSidebar').evaluate(n=>n.contains(document.activeElement)));
  await page.keyboard.press('Escape');assert.equal(await page.locator('#appSidebarToggle').evaluate(n=>n===document.activeElement),true);
- await page.locator('#appTodayToggle').click();assert.equal(await page.locator('#appTodayToggle').getAttribute('aria-expanded'),'true');
- await page.locator('#appDrawerScrim').click({position:{x:5,y:5}});assert.equal(await page.locator('#appLayout').getAttribute('data-drawer'),'');
+ assert.equal(await page.locator('#appTodayToggle').count(),0);
  await page.getByLabel('More',{exact:true}).click();assert.equal(await page.getByLabel('Relationships',{exact:true}).isVisible(),true);await page.keyboard.press('Escape');
  assert.equal(await page.getByLabel('More',{exact:true}).getAttribute('aria-expanded'),'false');
  await fits(page,'phone drawers and menus');
+ await goto('/relationships');
+ await page.locator('#appTodayToggle').click();assert.equal(await page.locator('#appTodayToggle').getAttribute('aria-expanded'),'true');
+ await page.locator('#appDrawerScrim').click({position:{x:5,y:5}});assert.equal(await page.locator('#appLayout').getAttribute('data-drawer'),'');
  const reduced=await page.locator('#appToday,.app-layout-item,.app-shell-flow').evaluateAll(nodes=>nodes.map(n=>({transition:getComputedStyle(n).transitionDuration,animation:getComputedStyle(n).animationName})));
  assert.ok(reduced.every(s=>s.transition==='0s'&&s.animation==='none'));assert.deepEqual(errors,[]);
 });
@@ -151,11 +153,13 @@ test('Local Deals opens a wide popup and refreshes its original note',async t=>{
 test('blocked localStorage, automatic Today refresh, and wide item details stay usable',async t=>{
  const{page,goto,errors}=await open(t,{deniedStorage:true,clock:true});await goto('/deals');
  await page.locator('#appSidebarToggle').click();
- if (await page.locator('#appTodayToggle').getAttribute('aria-expanded') === 'false') await page.locator('#appTodayToggle').click();
+ assert.equal(await page.locator('#appTodayToggle').count(),0);
  await page.locator('.kanban-card[data-id="d14"] .card-open').click();
  await page.waitForFunction(()=>!document.querySelector('#recordPanel')?.hidden);assert.equal(await page.locator('#recordPanel').evaluate(n=>{const parent=getComputedStyle(n.parentElement);return n.offsetWidth===n.parentElement.clientWidth-parseFloat(parent.paddingLeft)-parseFloat(parent.paddingRight);}),true);
- const before=await page.locator('#appSyncTime').getAttribute('datetime');await page.clock.fastForward(61_000);await page.waitForFunction(before=>document.querySelector('#appSyncTime').getAttribute('datetime')!==before,before);
  assert.equal(await page.locator('#recordPanel').evaluate(n => !n.hidden),true);await page.getByRole('button', { name: 'Back to deals', exact: true }).click();
+ await goto('/relationships');
+ if (await page.locator('#appTodayToggle').getAttribute('aria-expanded') === 'false') await page.locator('#appTodayToggle').click();
+ const before=await page.locator('#appSyncTime').getAttribute('datetime');await page.clock.fastForward(61_000);await page.waitForFunction(before=>document.querySelector('#appSyncTime').getAttribute('datetime')!==before,before);
  await goto('/leads');await page.locator('.lead-open').first().click();await page.locator('#detailStage').waitFor();assert.equal(await page.locator('#leadDetail').evaluate(n=>n.open),true);assert.ok((await page.locator('#leadDetail').boundingBox()).width>=900);
  await page.locator('#detailBody summary').first().click();assert.equal(await page.locator('#detailBody details').first().evaluate(n=>n.open),true);await page.locator('#detailBody summary').first().focus();await page.clock.fastForward(61_000);assert.equal(await page.locator('#detailBody summary').first().evaluate(n=>n===document.activeElement),true);assert.equal(await page.locator('#detailBody details').first().evaluate(n=>n.open),true);
  await page.keyboard.press('Escape');assert.equal(await page.locator('#leadDetail').evaluate(n=>n.open),false);assert.deepEqual(errors,[]);
@@ -199,11 +203,12 @@ test('R8 page environment capture and freshness feedback stays visible in the st
   await page.screenshot({animations:'disabled',path:new URL(`out/test-artifacts/w1b/environment-${width}.png`,root).pathname});
  }
 });
-test('R9 Recent changes transfers phone focus into Today and keeps its keyboard trap',async t=>{
+test('R9 Recent changes opens its Deal dialog on phone and restores focus on Escape',async t=>{
  const {page,goto}=await open(t,{width:390});await goto('/deals?view=board');await page.locator('#receiptsOpen').click();
- assert.equal(await page.locator('#appToday').evaluate(n=>n.contains(document.activeElement)),true);
- await page.keyboard.press('Shift+Tab');assert.equal(await page.locator('#appToday').evaluate(n=>n.contains(document.activeElement)),true);
- await page.keyboard.press('Escape');assert.equal(await page.locator('#receiptsOpen').evaluate(n=>n===document.activeElement),true);
+ assert.equal(await page.locator('#receiptsDialog').evaluate(n=>n.open),true);
+ assert.equal(await page.locator('#appToday').isVisible(),false);
+ await page.keyboard.press('Escape');assert.equal(await page.locator('#receiptsDialog').evaluate(n=>n.open),false);
+ assert.equal(await page.locator('#receiptsOpen').evaluate(n=>n===document.activeElement),true);
 });
 
 test('PR129 #7 closing Lead detail after polling resolves the current card by identity',async t=>{
@@ -310,7 +315,7 @@ test('pipeline acquisition refuses shell-only readiness and closes on deadline',
 test('pipeline acquisition waits for held boot before client use and drains after exercise',async t=>{
  const {page,goto,close,errors}=await open(t,{holdPipelineBoot:true});
  const acquiring=goto('/deals?view=board');
- await page.locator('#appSyncTime[datetime]').waitFor({state:'attached'});
+ await page.locator('#appLayout').waitFor({state:'attached'});
  await page.waitForFunction(()=>globalThis.__pipelineBootHeld);
  assert.equal(await page.evaluate(async()=>(await import('/js/pipeline.js')).state.client),null);
  await page.evaluate(()=>globalThis.__releasePipelineBoot());

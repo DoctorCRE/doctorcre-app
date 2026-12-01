@@ -902,6 +902,7 @@ function DateGrip({
           keyEdit.current ??= { day: end, save: change.begin(row.id) };
           show(dayAt(current, (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 7 : 1)));
         } else if (event.key === "Escape") {
+          if (drag.current || keyEdit.current) event.preventDefault();
           drag.current = null;
           keyEdit.current = null;
           change.show(null);
