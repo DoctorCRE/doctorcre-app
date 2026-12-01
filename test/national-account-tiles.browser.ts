@@ -16,26 +16,42 @@ const mix = (total: number, open_deal: number, past_client: number) => ({
   no_deal_yet: total - open_deal - past_client,
 });
 // Made-up counts: Demo Music Studios has six locations, Demo Quiet Brand none of Dell's.
-const accountCounts = (account: string | null, owner: string | null) =>
+const accountCounts = (account: string, owner: string | null) =>
   account === ACCOUNT
     ? mix(owner === "dell" ? 2 : 6, 1, owner === "dell" ? 0 : 2)
     : owner === "dell"
       ? mix(0, 0, 0)
       : mix(3, 0, 1);
-const tilesFor = (account: string | null, owner: string | null) => {
-  const locations =
-    account === null || account === "any"
-      ? mix(owner === "dell" ? 2 : 9, 1, owner === "dell" ? 0 : 3)
-      : accountCounts(account, owner);
+const tilesFor = (owner: string | null) => {
+  const locations = mix(owner === "dell" ? 2 : 9, 1, owner === "dell" ? 0 : 3);
   return {
     all: mix(120, 12, 30),
-    national_accounts: { accounts: account === null || account === "any" ? 2 : 1, ...locations },
+    national_accounts: { accounts: owner === "dell" ? 1 : 2, ...locations },
     practice_types: [{ practice_type: "Dental", ...mix(120, 12, 30) }],
     not_set: mix(0, 0, 0),
   };
 };
+const groupedAccountsFor = (owner: string | null, extra = 0) =>
+  [
+    { account_client_id: ACCOUNT, account_name: "Demo Music Studios", account_owner: "joe" },
+    { account_client_id: QUIET, account_name: "Demo Quiet Brand", account_owner: "dell" },
+  ].map((account) => {
+    const counts = accountCounts(account.account_client_id, owner);
+    if (account.account_client_id === ACCOUNT) {
+      counts.total += extra;
+      counts.no_deal_yet += extra;
+    }
+    return { ...account, counts: { accounts: Number(counts.total > 0), ...counts } };
+  });
 
-async function openClients(t: TestContext, path: string, width = 1440, height = 900, theme = "dark") {
+async function openClients(
+  t: TestContext,
+  path: string,
+  width = 1440,
+  height = 900,
+  theme = "dark",
+  initial: { accountsStatus?: number; emptyAccounts?: boolean } = {},
+) {
   const server = await startFixtureServer();
   t.after(() => server.stop());
   const browser = await chromium.launch();
@@ -43,7 +59,14 @@ async function openClients(t: TestContext, path: string, width = 1440, height = 
   const page = await browser.newPage({ viewport: { width, height } });
   await page.addInitScript((saved) => localStorage.setItem("dealroom-theme", saved), theme);
   const asked: URL[] = [];
-  const served: { extra: number; hold: Promise<void> | null } = { extra: 0, hold: null };
+  const accountCountRequests: URL[] = [];
+  const dealsRequests: URL[] = [];
+  const served: { extra: number; hold: Promise<void> | null; accountsStatus: number; emptyAccounts: boolean } = {
+    extra: 0,
+    hold: null,
+    accountsStatus: initial.accountsStatus ?? 200,
+    emptyAccounts: Boolean(initial.emptyAccounts),
+  };
   await page.route("https://**", (r) => r.abort());
   await page.route("**/api/v1/business/**", async (r) => {
     const url = new URL(r.request().url());
@@ -51,40 +74,50 @@ async function openClients(t: TestContext, path: string, width = 1440, height = 
     // The fixture is declared as a loose record; the tiles ride beside its list answer.
     const payload = directoryFixture(url.href) as Record<string, unknown>;
     if (url.searchParams.get("tiles") === "true") {
-      await served.hold;
-      const tiles = tilesFor(url.searchParams.get("national_account"), url.searchParams.get("owner"));
-      if (url.searchParams.get("national_account") === ACCOUNT) {
-        tiles.national_accounts.total += served.extra;
-        tiles.national_accounts.no_deal_yet += served.extra;
-      }
-      payload.tiles = tiles;
+      payload.tiles = tilesFor(url.searchParams.get("owner"));
     }
     return r.fulfill({ json: payload });
   });
-  await page.route("**/api/engine/deals?*", (r) =>
-    r.fulfill({
-      json: {
-        deals: [],
-        accounts: [
-          { account_client_id: ACCOUNT, account_name: "Demo Music Studios", account_owner: "joe" },
-          { account_client_id: QUIET, account_name: "Demo Quiet Brand", account_owner: "dell" },
-        ],
-      },
-    }),
+  await page.route(
+    (url) => url.pathname === "/api/engine/clients/account-counts",
+    async (r) => {
+      const url = new URL(r.request().url());
+      accountCountRequests.push(url);
+      await served.hold;
+      if (served.accountsStatus !== 200)
+        return r.fulfill({ status: served.accountsStatus, json: { error: "DEPENDENCY_UNAVAILABLE" } });
+      return r.fulfill({
+        json: { accounts: served.emptyAccounts ? [] : groupedAccountsFor(url.searchParams.get("owner"), served.extra) },
+      });
+    },
+  );
+  await page.route(
+    (url) => url.pathname === "/api/engine/deals",
+    (r) => {
+      dealsRequests.push(new URL(r.request().url()));
+      return r.fulfill({ status: 500, json: { error: "UNEXPECTED_DEALS_BOARD_READ" } });
+    },
   );
   await page.route("**/mcp", (r) => r.fulfill({ json: { jsonrpc: "2.0", id: 1, result: { content: [] } } }));
   await page.goto(`${server.url}${path}`);
-  return { page, asked, served };
+  return { page, asked, accountCountRequests, dealsRequests, served };
 }
+
+const perAccountTileReads = (asked: URL[]) =>
+  asked.filter((url) => url.searchParams.get("tiles") === "true" && url.searchParams.has("national_account"));
 
 const tile = (page: Page, name: string) =>
   page.locator("a.directory-tile", { has: page.locator(".tile-name", { hasText: name }) });
 
-test("National Accounts opens a tile per account with its locations and owner, and an account opens its locations", async (t) => {
-  const { page, asked } = await openClients(t, "/clients");
+test("National Accounts opens a tile per account from the grouped endpoint without per-account fan-out", async (t) => {
+  const { page, asked, accountCountRequests, dealsRequests } = await openClients(t, "/clients");
   await tile(page, "National Accounts").click();
   await page.waitForURL(/accounts=true/);
   await tile(page, "Demo Music Studios").waitFor();
+  assert.deepEqual(dealsRequests, [], "does not read the deals board for account tiles");
+  assert.deepEqual(perAccountTileReads(asked), [], "no per-account fan-out count requests");
+  assert.equal(accountCountRequests.length, 1, "one grouped account-counts request");
+  assert.equal(accountCountRequests[0]?.searchParams.has("owner"), false);
   assert.deepEqual(await page.locator("a.directory-tile .tile-name").allTextContents(), [
     "All locations",
     "Demo Music Studios",
@@ -108,6 +141,9 @@ test("National Accounts opens a tile per account with its locations and owner, a
   await page.getByRole("button", { name: "Dell", exact: true }).click();
   await page.waitForURL(/owner=dell/);
   await page.waitForFunction(() => document.querySelectorAll("a.directory-tile").length === 2);
+  assert.equal(accountCountRequests.length, 2, "owner change issues one grouped request");
+  assert.equal(accountCountRequests.at(-1)?.searchParams.get("owner"), "dell");
+  assert.deepEqual(perAccountTileReads(asked), [], "owner change issues no per-account fan-out");
   assert.equal(await tile(page, "Demo Music Studios").locator(".tile-count").textContent(), "2");
   assert.equal(await tile(page, "Demo Quiet Brand").count(), 0, "an account with none of Dell's locations has no tile");
 
@@ -125,6 +161,12 @@ test("National Accounts opens a tile per account with its locations and owner, a
     "Open deal 1",
     "No deal yet 1",
   ]);
+  await page.locator(".record-row .row-name").first().click();
+  await page.locator("#recordPanel").waitFor({ state: "visible" });
+  await page.waitForFunction(() => document.querySelector("#recordTitle")?.textContent !== "Opening…");
+  assert.equal(await page.locator("#recordBody").isVisible(), true);
+  await page.getByRole("button", { name: "Close record", exact: true }).click();
+  await page.locator("#recordPanel").waitFor({ state: "hidden" });
 
   await page.locator("#accountsBack").click();
   await page.waitForURL(/accounts=true/);
@@ -133,10 +175,12 @@ test("National Accounts opens a tile per account with its locations and owner, a
   await page.locator(".record-row").first().waitFor();
   assert.equal(asked.at(-1)?.searchParams.get("national_account"), "any");
   assert.match((await page.locator("#resultSummary").textContent()) ?? "", /^All locations · /);
+  assert.deepEqual(perAccountTileReads(asked), [], "entire navigation emits zero per-account tile count requests");
+  assert.deepEqual(dealsRequests, [], "entire navigation never touches the deals board");
 });
 
 test("An account tile's counts follow a refresh when the window regains focus and stay on screen while it runs", async (t) => {
-  const { page, served } = await openClients(t, "/clients?accounts=true");
+  const { page, asked, accountCountRequests, served } = await openClients(t, "/clients?accounts=true");
   const count = tile(page, "Demo Music Studios").locator(".tile-count");
   await count.waitFor();
   assert.equal(await count.textContent(), "6");
@@ -147,10 +191,10 @@ test("An account tile's counts follow a refresh when the window regains focus an
     release = resolve;
   });
   await Promise.all([
-    page.waitForRequest((request) => request.url().includes(`national_account=${ACCOUNT}`)),
+    page.waitForRequest((request) => new URL(request.url()).pathname === "/api/engine/clients/account-counts"),
     page.evaluate(() => window.dispatchEvent(new Event("focus"))),
   ]);
-  assert.equal(await count.textContent(), "6", "the old tiles stay while the account reads run");
+  assert.equal(await count.textContent(), "6", "the old tiles stay while the grouped account read runs");
   assert.equal(await page.locator(".directory-tile-grid .skeleton-line").count(), 0, "no flash to skeletons");
   release();
   await page.waitForFunction(
@@ -160,10 +204,17 @@ test("An account tile's counts follow a refresh when the window regains focus an
         ?.querySelector(".tile-count")?.textContent === "10",
     "Demo Music Studios",
   );
+  assert.equal(accountCountRequests.length, 2);
+  assert.deepEqual(perAccountTileReads(asked), []);
 });
 
-test("An account's link names the account and counts its chips", async (t) => {
-  const { page } = await openClients(t, `/clients?national_account=${ACCOUNT}`, 1280, 640);
+test("An account's link names the account and counts its chips from the grouped read", async (t) => {
+  const { page, asked, accountCountRequests, dealsRequests } = await openClients(
+    t,
+    `/clients?national_account=${ACCOUNT}`,
+    1280,
+    640,
+  );
   await page.waitForFunction(() =>
     document.querySelector("#resultSummary")?.textContent?.startsWith("Demo Music Studios"),
   );
@@ -173,6 +224,27 @@ test("An account's link names the account and counts its chips", async (t) => {
     "Past client 2",
     "No deal yet 3",
   ]);
+  assert.equal(accountCountRequests.length, 1);
+  assert.deepEqual(perAccountTileReads(asked), []);
+  assert.deepEqual(dealsRequests, []);
+});
+
+test("Empty account counts keep All locations and a failed grouped read shows the tile error with retry", async (t) => {
+  const empty = await openClients(t, "/clients?accounts=true", 1440, 900, "dark", { emptyAccounts: true });
+  await tile(empty.page, "All locations").waitFor();
+  assert.deepEqual(await empty.page.locator("a.directory-tile .tile-name").allTextContents(), ["All locations"]);
+
+  const failed = await openClients(t, "/clients?accounts=true", 1440, 900, "dark", { accountsStatus: 503 });
+  await failed.page.locator("#directoryTiles [role=alert]").waitFor();
+  failed.served.accountsStatus = 200;
+  await failed.page.locator('#directoryTiles [data-retry="tiles"]').click();
+  await tile(failed.page, "Demo Music Studios").waitFor();
+  assert.equal(await tile(failed.page, "Demo Music Studios").locator(".tile-count").textContent(), "6");
+
+  const expired = await openClients(t, "/clients?accounts=true", 1440, 900, "dark", { accountsStatus: 401 });
+  await expired.page.getByText("Your session has ended", { exact: true }).waitFor();
+  assert.equal(await expired.page.locator("#resultSummary").textContent(), "Signed out");
+  assert.equal(await expired.page.locator("#directoryTiles").isHidden(), true);
 });
 
 test("The Status column uses the tiles' words, never Roster or Cold", async (t) => {
