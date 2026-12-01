@@ -277,10 +277,8 @@ test("Deals and Clients keep the rail steady and show controls only after the pa
           if (width === 390) assert.ok(navigation.y > content.y + content.height, "The rail sits below content");
           else {
             assert.ok(navigation.x + navigation.width <= content.x, "The rail sits beside content");
-            assert.equal(
-              await page.getByRole("button", { name: "Today sidebar" }).getAttribute("aria-expanded"),
-              String(today === "open"),
-            );
+            assert.equal(await page.getByRole("button", { name: "Today sidebar" }).count(), 0);
+            assert.equal(await page.locator("#appToday").isVisible(), false);
           }
           assert.deepEqual([navigation, await active.boundingBox()], first);
         });

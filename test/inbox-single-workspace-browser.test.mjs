@@ -50,7 +50,7 @@ async function open(t, { path = '/inbox', width = 1280, theme = 'light', saved =
     return route.fulfill({ json: { result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } } });
   });
   await page.goto(`${server.origin}${path}?mode=live`);
-  const reminders = path === '/' ? '#homeRoot[data-home-ready]' : '#appTodayNeeds a';
+  const reminders = path === '/' ? '#homeRoot[data-home-ready]' : ['/deals', '/calendar', '/vendors'].includes(path) ? '#appLayout' : '#appTodayNeeds a';
   await page.locator(reminders).first().waitFor({ state: 'attached' });
   return { page, calls, releaseInbox };
 }
@@ -111,11 +111,12 @@ test('Inbox read error keeps the same Calendar day treatment', async t => {
   assert.equal(await page.locator('#appScheduleSlot .app-layout-empty').isVisible(), true);
 });
 
-for (const path of ['/', '/deals', '/calendar', '/vendors']) test(`${path} retains its sidebar treatment`, async t => {
+for (const path of ['/', '/deals', '/calendar', '/vendors', '/relationships']) test(`${path} retains its sidebar treatment`, async t => {
   const { page } = await open(t, { path });
-  if (path === '/') {
+  if (path !== '/relationships') {
     assert.equal(await page.locator('.app-layout-working').count(), 0);
     assert.equal(await page.locator('#appToday').isVisible(), false);
+    assert.equal(await page.locator('#appTodayToggle').count(), 0);
     return;
   }
   assert.equal(await page.locator('#appTodayNeeds a').count(), 1);

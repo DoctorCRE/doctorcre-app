@@ -222,14 +222,11 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
         assert.equal(markBox.x, ownerBox.x, "unflagged deals align with the Owner column");
       }
       const today = page.getByRole("button", { name: "Today sidebar", exact: true });
-      let density: { closed: number; open: number } | undefined;
+      assert.equal(await today.count(), 0, "Deals omits the generic Today opener");
+      let density: number | undefined;
       if (width === 1280 && height === 640 && !hasTouch) {
-        const closed = await visibleDealRows(page);
-        await today.click();
-        const open = await visibleDealRows(page);
-        await today.click();
-        t.diagnostic(`full rows with Today closed/open: ${closed}/${open}`);
-        density = { closed, open };
+        density = await visibleDealRows(page);
+        t.diagnostic(`full rows: ${density}`);
       }
 
       const phase = headings.first().getByRole("button");
@@ -280,18 +277,13 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
       assert.equal(fit.horizontal, true);
       if (width >= 1024) {
         assert.equal(fit.pageFits, true);
-        assert.equal(await today.getAttribute("aria-expanded"), "false");
-        await today.click();
-        assert.equal(await today.getAttribute("aria-expanded"), "true");
-        assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true);
         if (parkedHeight !== undefined) {
-          const openHeight = await parkedExtrasHeight(parkedRow);
-          t.diagnostic(`parked row height with Today closed/open: ${parkedHeight}/${openHeight}px`);
+          t.diagnostic(`parked row height: ${parkedHeight}px`);
         }
       }
       assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
-      if (density) {
-        assert.ok(density.closed >= 11 && density.open >= 11, `only ${density.closed}/${density.open} full rows fit`);
+      if (density !== undefined) {
+        assert.ok(density >= 11, `only ${density} full rows fit`);
       }
       for (const deal of crowdedParkedDeals) {
         await t.test(`${deal.vendors.length} vendors fit without overlap`, async (t) => {
@@ -340,7 +332,7 @@ test("Deals List groups rows in board order and keeps move receipts and Parked a
           await page.goto(`${server.origin}/deals?mode=live&view=${view}`);
           const empty = page.getByText(`No ${view} deals.`, { exact: true });
           await empty.waitFor();
-          assert.equal(await today.getAttribute("aria-expanded"), "true");
+          assert.equal(await today.count(), 0);
           const direct = await addDealPosition();
           await page.getByRole("button", { name: "List", exact: true }).click();
           await list.locator(".deal-row").first().waitFor();

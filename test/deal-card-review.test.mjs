@@ -129,8 +129,8 @@ test('deal review prioritizes cards, page tabs and Add deal in both themes and w
   assert.ok(columns[0].cards>0 || width>760,'the first phone stage contains active deals');
   if(width===1440){
    assert.equal(new Set(columns.map(n=>Math.round(n.top))).size,1,'desktop stages share one row');
-   assert.equal(await page.locator('#appTodayToggle').getAttribute('aria-expanded'),'false','Today starts collapsed on Deals');
-   assert.ok((await page.locator('#kanban').boundingBox()).width>790,'board retains desktop width beside look-ahead');
+   assert.equal(await page.locator('#appTodayToggle').count(),0,'Deals omits generic Today');
+   assert.ok((await page.locator('#kanban').boundingBox()).width>790,'board retains full desktop width');
   }
   assert.equal(await page.getByRole('heading',{level:1}).count(),1);
   assert.equal(await page.getByRole('heading',{level:1,name:'Local Deals'}).isVisible(),true);
@@ -160,10 +160,10 @@ test('deal review prioritizes cards, page tabs and Add deal in both themes and w
 });
 
 
-test('all seven phases fit in one row beside Today at 1440px', async t => {
+test('all seven phases fit in one row at 1440px and 1280px without generic Today', async t => {
  const {page}=await open(t,1440,{showDetail:false});
- await page.locator('#appTodayToggle').click();
- await page.locator('#appTodayTitle').waitFor();
+ assert.equal(await page.locator('#appTodayToggle').count(),0);
+ assert.equal(await page.locator('#appToday').isVisible(),false);
  const headings=page.locator('#kanban .kanban-column > h3');
  assert.deepEqual(await headings.getByRole('button').evaluateAll(buttons=>buttons.map(button=>button.getAttribute('aria-label'))),[
   'Collapse Prospective Client','Collapse Research','Collapse Site Selection','Collapse Negotiating','Collapse Legal','Collapse Due Diligence','Collapse Closing'
@@ -171,10 +171,9 @@ test('all seven phases fit in one row beside Today at 1440px', async t => {
  const board=page.locator('#kanban');
  const widths=await board.evaluate(node=>({visible:node.clientWidth,scrollable:node.scrollWidth}));
  assert.equal(widths.scrollable,widths.visible,'board has no horizontal scroll');
- const today=await page.locator('#appToday').boundingBox();
  const boxes=await headings.evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().toJSON()));
  assert.equal(new Set(boxes.map(box=>box.top)).size,1,'all phase headings share one row');
- assert.ok(boxes.every(box=>box.left>=0&&box.right<=today.x),'every heading fits before the visible Today panel');
+ assert.ok(boxes.every(box=>box.left>=0&&box.right<=1440),'every heading fits inside the viewport');
  assert.ok(await headings.locator('button').evaluateAll(buttons=>buttons.every(button=>button.scrollWidth<=button.clientWidth)),'every phase name stays inside its column');
  await page.setViewportSize({width:1280,height:960});
  assert.ok(await board.evaluate(node=>node.scrollWidth===node.clientWidth),'board has no horizontal scroll at 1280px');

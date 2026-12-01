@@ -141,7 +141,7 @@ test("on a phone each deal keeps Park in reach without hover", async (t) => {
   assert.ok(park && park.height >= 44, "Park is a full touch target");
 });
 
-test("on a phone every Today card on Deals stays inside the panel's gutter", async (t) => {
+test("on a phone every Today card on Invoices stays inside the panel's gutter", async (t) => {
   const server = await ownedFixtureServer();
   t.after(() => server.close());
   const browser = await chromium.launch();
@@ -153,12 +153,12 @@ test("on a phone every Today card on Deals stays inside the panel's gutter", asy
     reducedMotion: "reduce",
   });
   await page.route("**/api/**", (route) => route.fulfill({ json: {} }));
-  await page.goto(`${server.origin}/deals?mode=fixture`);
+  await page.goto(`${server.origin}/invoices?mode=fixture`);
   await page.getByRole("button", { name: "Today sidebar", exact: true }).click();
   const today = page.getByRole("complementary", { name: "Today", exact: true });
-  await today.locator(".receipt").first().waitFor();
+  await today.locator("#appTodayRetry").waitFor();
   await page.locator('#appLayout[data-drawer="today"]').waitFor();
-  await page.screenshot({ path: `${shots}/today-deals-390.png` });
+  await page.screenshot({ path: `${shots}/today-invoices-390.png` });
   const outside = await today.evaluate((panel) => {
     const edge = panel.getBoundingClientRect();
     return [...panel.children].flatMap((card) => {
@@ -168,5 +168,5 @@ test("on a phone every Today card on Deals stays inside the panel's gutter", asy
         : [];
     });
   });
-  assert.deepEqual(outside, [], "Retry Today and Recent changes keep the panel's side gutter");
+  assert.deepEqual(outside, [], "Retry Today and Today cards keep the panel's side gutter");
 });

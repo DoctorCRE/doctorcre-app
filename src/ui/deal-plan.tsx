@@ -106,7 +106,7 @@ function PlanDateList({
     <ul className="deal-plan-items" aria-label="Plan items">
       {items.map(({ row, start, day }) => (
         <li key={row.id} className="deal-plan-item">
-          <button type="button" aria-expanded={opened === row.id} onClick={() => open(row.id)}>
+          <button type="button" data-plan-item={row.id} aria-expanded={opened === row.id} onClick={() => open(row.id)}>
             {row.name}
           </button>
           <div className="deal-plan-item-meta">
@@ -139,6 +139,9 @@ function PlanScreen(props: Inputs) {
     Pick<Milestone, "group" | "row" | "day"> & { focus?: boolean; fallbackIndex?: number }
   >();
   const [panel, setPanel] = useState<PlanPanel>();
+  const planRoot = useRef<HTMLDivElement>(null);
+  const closeFocus = useRef<{ opener: HTMLElement | null; id: string } | null>(null);
+  const restoreOnClose = useRef(false);
   const foldKey = props.mode === "plan" ? `deal-${props.deal}` : "deals";
   const phaseFolds = useTimelineFolds(foldKey);
   const [folds] = phaseFolds;
@@ -575,8 +578,35 @@ function PlanScreen(props: Inputs) {
         ? activeForecast && (selectedFacts.state === "undated" || selectedFacts.state === "expected")
         : selected.state === "expected" && selectedFacts.state === "expected" && selectedFacts.expected_from_on));
   function openItem(id: string) {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (panel?.kind !== "item" || panel.id !== id) {
+      closeFocus.current = {
+        id,
+        opener: active && !active.closest(".deal-plan-details, .plan-confirmation") ? active : null,
+      };
+    }
     setPanel({ kind: "item", id });
   }
+  function closeItem() {
+    restoreOnClose.current = true;
+    setPanel(undefined);
+  }
+  useLayoutEffect(() => {
+    if (panel !== undefined || !restoreOnClose.current) return;
+    restoreOnClose.current = false;
+    const saved = closeFocus.current;
+    closeFocus.current = null;
+    if (!saved) return;
+    if (saved.opener?.isConnected) {
+      saved.opener.focus({ preventScroll: true });
+      return;
+    }
+    const escaped = CSS.escape(saved.id);
+    const fallback = planRoot.current?.querySelector<HTMLElement>(
+      `[data-row="${escaped}"] .timeline-bar, [data-row="${escaped}"] .timeline-date-mark, [data-row="${escaped}"] .timeline-name, [data-plan-item="${escaped}"]`,
+    );
+    fallback?.focus({ preventScroll: true });
+  }, [panel]);
   const canReset = activeForecast && props.canSave && version != null && Object.keys(own).length > 0;
   const statusHost = props.mode === "plan" ? props.statusHost : null;
   const reset = panel?.kind === "reset" && canReset;
@@ -673,8 +703,17 @@ function PlanScreen(props: Inputs) {
       statusHost,
     );
   const detail = selected && (
-    <section className="deal-plan-details" aria-label={selected.name}>
-      <button type="button" className="btn btn-quiet" aria-label="Close item" onClick={() => setPanel(undefined)}>
+    <section
+      className="deal-plan-details"
+      aria-label={selected.name}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open]")) {
+          event.preventDefault();
+          closeItem();
+        }
+      }}
+    >
+      <button type="button" className="btn btn-quiet" aria-label="Close item" onClick={closeItem}>
         ×
       </button>
       <h3>{selected.name}</h3>
@@ -795,7 +834,7 @@ function PlanScreen(props: Inputs) {
   const gap = notice && <p className="deal-plan-gap">{notice}</p>;
   if (list)
     return (
-      <div className="deal-plan-mobile">
+      <div className="deal-plan-mobile" ref={planRoot}>
         {planStatus}
         {controls}
         {auxiliary}
@@ -804,7 +843,7 @@ function PlanScreen(props: Inputs) {
       </div>
     );
   return (
-    <div className="deal-plan" data-board={board || undefined}>
+    <div className="deal-plan" ref={planRoot} data-board={board || undefined}>
       {planStatus}
       <aside className="deal-plan-list">
         <h3>Milestones</h3>

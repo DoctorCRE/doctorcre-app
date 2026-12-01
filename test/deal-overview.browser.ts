@@ -868,7 +868,7 @@ const sideFacts = {
 };
 
 for (const [width, height] of laptops)
-  test(`Overview ends with Latest activity, Invoice and People, and no watch or context controls at ${width}`, async (t) => {
+  test(`Overview puts main work left, Communication on the right, and no watch or context controls at ${width}`, async (t) => {
     const thread = Array.from({ length: 10 }, (_, n) => noteAt(n));
     const { page, writes } = await openDeal(t, width, height, [], fourDates(), { ...sideFacts, thread });
     await page.screenshot({ path: `${shots}/overview-side-${width}.png`, fullPage: true });
@@ -876,16 +876,33 @@ for (const [width, height] of laptops)
     for (const gone of ["Deal watch settings", "Client & vendor context", "Updates"])
       assert.equal(await page.locator("#recordPanel").getByText(gone, { exact: true }).count(), 0, `no "${gone}"`);
 
-    const latest = overview.getByRole("region", { name: "Latest activity" });
-    const rows = latest.locator(".activity-title");
+    const comm = overview.getByRole("region", { name: "Communication" });
+    const rows = comm.locator(".activity-title");
     assert.equal(await rows.count(), 8, "the last eight things");
     assert.deepEqual(
       (await rows.allTextContents()).slice(0, 2),
       ["Example suite floor plan", "Example note 9"],
       "newest first",
     );
-    const [steps, middle] = [await box(overview.locator(".deal-next-steps")), await box(latest)];
-    assert.ok(middle.x >= steps.x + steps.width, "Latest activity sits beside Next steps");
+    const note = overview.getByLabel("Deal note", { exact: true });
+    assert.equal(await comm.getByLabel("Deal note", { exact: true }).count(), 0, "the note box stays in main");
+    const [steps, noteBox, invoiceBox, commBox] = [
+      await box(overview.locator(".deal-next-steps")),
+      await box(note),
+      await box(overview.getByRole("region", { name: "Invoice" })),
+      await box(comm),
+    ];
+    assert.ok(noteBox.y >= steps.y + steps.height - 2, "the note box follows Next steps in main");
+    assert.ok(commBox.x >= steps.x + steps.width, "Communication sits right of Next steps");
+    assert.ok(commBox.x >= invoiceBox.x + invoiceBox.width, "Communication sits right of Invoice and People");
+
+    const slot = overview.locator('[data-overview-slot="pre-call-catch-up"]');
+    assert.equal(await slot.getAttribute("data-deal-id"), dealId, "empty catch-up slot carries the exact deal id");
+    assert.equal(
+      await slot.getAttribute("data-deal-name"),
+      "Example Cedar Dental Relocation",
+      "empty catch-up slot carries the exact deal name",
+    );
 
     const people = overview.getByRole("region", { name: "People" });
     assert.deepEqual(await people.getByRole("listitem").allTextContents(), [
@@ -914,7 +931,6 @@ for (const [width, height] of laptops)
       "Paid\nNot yet",
     ]);
 
-    const note = latest.getByLabel("Deal note", { exact: true });
     await note.fill("Example landlord called back");
     await note.press("Enter");
     await rows.first().filter({ hasText: "Example landlord called back" }).waitFor();
@@ -924,7 +940,7 @@ for (const [width, height] of laptops)
     const activity = page.getByRole("tabpanel", { name: "Activity" });
     await activity.getByRole("heading", { name: "Example note 9" }).waitFor();
     await page.getByRole("tab", { name: "Overview" }).click();
-    await latest.getByRole("button", { name: "All activity" }).click();
+    await comm.getByRole("button", { name: "All activity" }).click();
     assert.equal(await activity.isVisible(), true, "All activity opens Activity");
   });
 
@@ -1415,9 +1431,7 @@ for (const [width, height] of [
       assert.equal(await more.evaluate((n) => n === document.activeElement), true);
       await more.click();
       const note = page.getByRole("textbox", { name: "Deal note" });
-      const noteBox = await note.boundingBox();
-      assert.ok(noteBox);
-      await note.click({ position: { x: noteBox.width - 10, y: 10 } });
+      await note.click({ position: { x: 10, y: 10 } });
       assert.equal(await panel.isVisible(), false);
       assert.equal(await note.evaluate((n) => n === document.activeElement), true);
       await more.click();
@@ -1526,17 +1540,28 @@ test("narrow Overview uses only one scrollbar", async (t) => {
 });
 
 test("on a phone Overview is one column in the design's order with 16px text", async (t) => {
-  const { page } = await openDeal(t, 390, 844, [], fourDates(), sideFacts);
+  const { page } = await openDeal(t, 390, 844, [], fourDates(), sideFacts, { engineSignIn: true });
   const order = await page
     .locator(
-      ".deal-overview-grid :is(#deal-next-steps-heading, #deal-latest-heading, #deal-invoice-heading, #deal-people-heading)",
+      '.deal-overview-grid :is(#deal-next-steps-heading, #overviewNote, #deal-latest-heading, [aria-label="Ask Doc about this deal"] > h2, #deal-invoice-heading, #deal-people-heading)',
     )
-    .evaluateAll((all) => all.map((node) => [node.textContent, Math.round(node.getBoundingClientRect().left)]));
+    .evaluateAll((all) =>
+      all.map((node) => ({
+        name: node.id === "overviewNote" ? "Deal note" : node.textContent,
+        left: Math.round(node.getBoundingClientRect().left),
+        top: Math.round(node.getBoundingClientRect().top),
+      })),
+    );
   assert.deepEqual(
-    order.map(([name]) => name),
-    ["Next steps", "Latest activity", "Invoice", "People"],
+    order.map(({ name }) => name),
+    ["Next steps", "Deal note", "Communication", "Ask Doc to", "Invoice", "People"],
   );
-  assert.equal(new Set(order.map(([, left]) => left)).size <= 2, true, "one column");
+  for (let index = 1; index < order.length; index++) {
+    const current = order[index];
+    const previous = order[index - 1];
+    assert.ok(current && previous && current.top > previous.top, `${current?.name} follows ${previous?.name}`);
+  }
+  assert.equal(new Set(order.map(({ left }) => left)).size <= 3, true, "one column");
   assert.equal(
     await page
       .locator(".deal-latest .activity-title")
@@ -1755,4 +1780,220 @@ test("a deal with a published website offers the update skill only in Overview",
     ).toBeVisible();
     await expect(panel.getByRole("button", { name: /client website/i })).toHaveCount(0);
   }
+});
+
+test("Overview Communication enforces partner-scoped summaries, deduplication, exact thread access, empty vs failed states, and recovery Retry", async (t) => {
+  let actor: "joe" | "dell" = "joe";
+  let mode: "many" | "empty" | "missing-correspondence" | "fail-detail" = "many";
+  let detailReads = 0;
+  const joeEmailId = "00000000-0000-4000-8000-00000000e101";
+  const dellEmailId = "00000000-0000-4000-8000-00000000e102";
+  const callId = "00000000-0000-4000-8000-00000000c103";
+  const buildDetail = () => {
+    if (mode === "empty") {
+      return {
+        id: dealId,
+        deal_id: dealId,
+        name: "Example Cedar Dental Relocation",
+        phase: "site_selection",
+        owner: "joe",
+        seen: 4,
+        next_deal_saves: true,
+        next_actions: [],
+        critical_dates: [],
+        email_follow_ups: [],
+        correspondence: [],
+        activities: [],
+        thread: [],
+        documents: [],
+      };
+    }
+    const correspondence = [
+      {
+        kind: "email",
+        activity_id: joeEmailId,
+        sender_name: "Pat Example",
+        sender: "pat@example.test",
+        subject: "Example Joe mailbox subject",
+        summary: actor === "joe" ? "Joe summary: Pat sent the floor plan." : null,
+        happened_at: "2026-11-25T16:00:00Z",
+      },
+      {
+        kind: "email",
+        activity_id: dellEmailId,
+        sender_name: "Sam Example",
+        sender: "sam@example.test",
+        subject: "Example Dell mailbox subject",
+        summary: actor === "dell" ? "Dell summary: Sam confirmed tour time." : null,
+        happened_at: "2026-11-25T15:00:00Z",
+      },
+    ];
+    return {
+      id: dealId,
+      deal_id: dealId,
+      name: "Example Cedar Dental Relocation",
+      phase: "site_selection",
+      owner: "joe",
+      seen: 4,
+      next_deal_saves: true,
+      next_actions: [],
+      critical_dates: [],
+      email_follow_ups: [],
+      ...(mode === "missing-correspondence" ? {} : { correspondence }),
+      activities: [
+        // Overlapping activity/correspondence ID before the cut of 8.
+        {
+          id: dellEmailId,
+          kind: "email",
+          summary: "Foreign mailbox body that must never leak",
+          occurred_at: "2026-11-25T15:00:00Z",
+        },
+        {
+          id: callId,
+          kind: "call",
+          actor: "joe",
+          summary: "Called landlord about parking ratio",
+          occurred_at: "2026-11-25T14:00:00Z",
+        },
+      ],
+      thread: Array.from({ length: 6 }, (_, index) => ({
+        id: `00000000-0000-4000-8000-0000000e20${String(index).padStart(2, "0")}`,
+        kind: "note",
+        text: `Distinct event note ${index}`,
+        actor: index % 2 ? "dell" : "joe",
+        created_at: `2026-11-${String(24 - index).padStart(2, "0")}T12:00:00Z`,
+      })),
+      documents: [],
+    };
+  };
+
+  const { page, origin } = await openDeal(
+    t,
+    1440,
+    900,
+    [],
+    [],
+    {},
+    { engineSignIn: true },
+    {
+      actor: () => actor,
+      async respond(request) {
+        const { pathname } = new URL(request.url);
+        if (pathname === `/api/engine/deals/${dealId}`) {
+          detailReads++;
+          if (mode === "fail-detail") return Response.json({ error: "unavailable" }, { status: 503 });
+          return Response.json(buildDetail());
+        }
+        if (pathname === `/api/engine/deals/${dealId}/emails/${joeEmailId}`) {
+          return Response.json({
+            thread:
+              actor === "joe"
+                ? [
+                    {
+                      activity_id: joeEmailId,
+                      sender_name: "Pat Example",
+                      happened_at: "2026-11-25T16:00:00Z",
+                      body: "Joe mailbox body: floor plan attached.",
+                      folded: null,
+                    },
+                  ]
+                : [],
+          });
+        }
+        if (pathname === `/api/engine/deals/${dealId}/emails/${dellEmailId}`) {
+          return Response.json({
+            thread:
+              actor === "dell"
+                ? [
+                    {
+                      activity_id: dellEmailId,
+                      sender_name: "Sam Example",
+                      happened_at: "2026-11-25T15:00:00Z",
+                      body: "Dell mailbox body: tour confirmed for Tuesday.",
+                      folded: null,
+                    },
+                  ]
+                : [],
+          });
+        }
+        if (pathname.startsWith(`/api/engine/doc/skill-sessions/deal/${dealId}/`)) {
+          return Response.json({ error: "not_found" }, { status: 404 });
+        }
+        return undefined;
+      },
+    },
+  );
+
+  const overview = page.getByRole("tabpanel", { name: "Overview" });
+  const comm = overview.getByRole("region", { name: "Communication" });
+  await comm.getByText("Joe summary: Pat sent the floor plan.", { exact: true }).waitFor();
+  assert.deepEqual(await comm.locator(".activity-title").allTextContents(), [
+    "Joe summary: Pat sent the floor plan.",
+    "Example Dell mailbox subject",
+    "Called landlord about parking ratio",
+    "Distinct event note 0",
+    "Distinct event note 1",
+    "Distinct event note 2",
+    "Distinct event note 3",
+    "Distinct event note 4",
+  ]);
+  assert.equal(await comm.getByText(/Foreign mailbox body/).count(), 0);
+
+  // Joe opens his own email thread and sees its body; opening Dell's email shows no foreign body.
+  await comm.getByRole("button", { name: /Joe summary: Pat sent the floor plan/ }).click();
+  const activity = page.getByRole("tabpanel", { name: "Activity" });
+  await activity.getByText("Joe mailbox body: floor plan attached.", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await comm.getByRole("button", { name: /Example Dell mailbox subject/ }).click();
+  await activity.getByText("This email's text isn't in your mailbox.", { exact: true }).waitFor();
+  assert.equal(await activity.getByText(/Dell mailbox body/).count(), 0);
+
+  // Switch to Dell: Dell gets Dell's saved summary, Joe's subject fallback, and no Joe body.
+  actor = "dell";
+  await page.goto(`${origin}/deals?mode=live&deal=${dealId}`);
+  await comm.getByText("Dell summary: Sam confirmed tour time.", { exact: true }).waitFor();
+  assert.deepEqual(await comm.locator(".activity-title").allTextContents(), [
+    "Example Joe mailbox subject",
+    "Dell summary: Sam confirmed tour time.",
+    "Called landlord about parking ratio",
+    "Distinct event note 0",
+    "Distinct event note 1",
+    "Distinct event note 2",
+    "Distinct event note 3",
+    "Distinct event note 4",
+  ]);
+  await comm.getByRole("button", { name: /Dell summary: Sam confirmed tour time/ }).click();
+  await activity.getByText("Dell mailbox body: tour confirmed for Tuesday.", { exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await comm.getByRole("button", { name: /Example Joe mailbox subject/ }).click();
+  await activity.getByText("This email's text isn't in your mailbox.", { exact: true }).waitFor();
+  assert.equal(await activity.getByText(/Joe mailbox body/).count(), 0);
+
+  // Empty state says No activity yet and has no Retry button.
+  mode = "empty";
+  await page.goto(`${origin}/deals?mode=live&deal=${dealId}`);
+  await comm.getByText("No activity yet", { exact: true }).waitFor();
+  assert.equal(await comm.getByRole("button", { name: "Retry", exact: true }).count(), 0);
+
+  // Failed correspondence read differs from empty and Retry performs a real recovery read.
+  mode = "missing-correspondence";
+  await page.goto(`${origin}/deals?mode=live&deal=${dealId}`);
+  await comm.getByText("Communication couldn’t be loaded.", { exact: true }).waitFor();
+  assert.equal(await comm.getByText("No activity yet", { exact: true }).count(), 0);
+  const readsBeforeRetry = detailReads;
+  mode = "many";
+  await comm.getByRole("button", { name: "Retry", exact: true }).click();
+  await comm.getByText("Dell summary: Sam confirmed tour time.", { exact: true }).waitFor();
+  assert.ok(detailReads > readsBeforeRetry, "Retry performed a new read");
+
+  // Full initial detail read failure also offers a real recovery Retry.
+  mode = "fail-detail";
+  await page.goto(`${origin}/deals?mode=live&deal=${dealId}`);
+  const failRetry = page.locator("#panelBody").getByRole("button", { name: "Retry", exact: true });
+  await failRetry.waitFor();
+  const readsBeforeFailRetry = detailReads;
+  mode = "many";
+  await failRetry.click();
+  await comm.getByText("Dell summary: Sam confirmed tour time.", { exact: true }).waitFor();
+  assert.ok(detailReads > readsBeforeFailRetry, "initial failure Retry performed a new read");
 });

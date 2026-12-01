@@ -169,6 +169,13 @@ const tourStatus = {
   unavailable: "Catch me up is unavailable for this deal.",
 };
 
+export function dealOverviewCatchUpSlotHtml(deal: { id: string; name?: string | null }, mounted: boolean): string {
+  const inner = mounted
+    ? '<section class="deal-side-tile deal-catch-up" aria-labelledby="deal-catch-up-heading"><h2 id="deal-catch-up-heading">Catch me up</h2><div id="dealCatchUp" tabindex="-1"></div></section>'
+    : "";
+  return `<div class="deal-overview-slot" data-overview-slot="pre-call-catch-up" data-deal-id="${esc(deal.id)}" data-deal-name="${esc(deal.name ?? "")}">${inner}</div>`;
+}
+
 export function dealTourHtml(tour: TourView | null, status: TourStatus, live = false): string {
   const action = status === "ready" ? (tour ? (tour.rewrite_suggested ? "Rewrite" : "") : "Catch me up") : "";
   const stops = tour?.stops

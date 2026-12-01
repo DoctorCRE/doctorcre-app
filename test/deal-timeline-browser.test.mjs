@@ -875,3 +875,38 @@ test('a pointer drag previews and saves an expected to-do date, and Typical leng
  await page.locator('#workspacePlanStatus').getByText('Review the lease saved.').waitFor();
  assert.deepEqual(lengths.map(({days,base_version})=>[days,base_version]),[[9,5]]);
 });
+
+for (const [width, height] of [[1280, 640], [1440, 900]]) {
+ test(`closing a Plan selection restores Milestones and bar focus at ${width}x${height}`, async t => {
+  const { page, errors } = await open(t, { width, height });
+  const tab = await showPlan(page, { canSave: true });
+  const milestones = tab.locator('.deal-plan-list');
+  await milestones.getByRole('heading', { name: 'Milestones', exact: true }).waitFor();
+  assert.equal(await milestones.isVisible(), true);
+  const bar = tab.locator('[data-row="step:sample"] .timeline-bar');
+  await bar.click();
+  const detail = tab.getByRole('region', { name: 'Call about the lease' });
+  await detail.waitFor();
+  assert.equal(await milestones.isVisible(), false, 'selecting a bar replaces Milestones');
+  await detail.getByRole('button', { name: 'Close item', exact: true }).click();
+  assert.equal(await detail.count(), 0);
+  assert.equal(await milestones.isVisible(), true, 'closing restores Milestones');
+  assert.equal(
+   await bar.evaluate(node => node === document.activeElement),
+   true,
+   'closing restores focus to the bar',
+  );
+  await bar.click();
+  await detail.waitFor();
+  await detail.getByRole('button', { name: 'Close item', exact: true }).focus();
+  await page.keyboard.press('Escape');
+  assert.equal(await detail.count(), 0);
+  assert.equal(await milestones.isVisible(), true, 'Escape restores Milestones');
+  assert.equal(
+   await bar.evaluate(node => node === document.activeElement),
+   true,
+   'Escape restores focus to the bar',
+  );
+  assert.deepEqual(errors, []);
+ });
+}

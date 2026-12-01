@@ -21,7 +21,7 @@ after(async () => {
 });
 
 for (const width of [1280, 390]) for (const theme of ['light', 'dark']) {
-  test(`built Leads owner buttons read Both, Joe and Dell and fit at ${width}px in ${theme}`, async t => {
+  test(`built Invoices owner buttons read Both, Joe and Dell and fit at ${width}px in ${theme}`, async t => {
     const browser = await chromium.launch();
     t.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: 'reduce' });
@@ -31,7 +31,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark']) {
       meetings: { state: 'empty', items: [] },
       reminders: { state: 'empty', late: [], upcoming: [] },
     } }));
-    await page.goto(server.origin + '/leads');
+    await page.goto(server.origin + '/invoices');
     await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
     await page.getByRole('button', { name: 'Today sidebar', exact: true }).click();
     await animationsSettled(page);
