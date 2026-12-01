@@ -434,3 +434,43 @@ for (const width of [1440, 390]) {
     assert.equal(await receipts.evaluate((panel) => panel.getBoundingClientRect().top < innerHeight), true);
   });
 }
+
+for (const [path, settled, isRefreshRequest] of [
+  [
+    "/deals",
+    "#boardAsOf",
+    (url: URL, body: { params?: { name?: string } } | null) =>
+      url.pathname === "/mcp" && body?.params?.name === "deal-room-board",
+  ],
+  ["/leads", "#boardUpdated", (url: URL) => url.pathname === "/api/system-work/session"],
+] as const) {
+  test(`Phone account menu refresh works on drawn ${path} without generic Today`, async (t) => {
+    const { page, readToday } = await open(t, path, { width: 390 });
+    await page.locator(settled, { hasText: /Updated|unavailable/i }).waitFor();
+    assert.equal(await page.locator("#appTodayToggle").count(), 0);
+    assert.equal(await page.locator("#appToday").isVisible(), false);
+    assert.equal(await page.locator("#appToday").evaluate((rail) => rail.childElementCount), 0);
+    assert.deepEqual(readToday, []);
+
+    const refreshed = page.waitForRequest(
+      (request) => {
+        const url = new URL(request.url());
+        const body = request.method() === "POST" ? request.postDataJSON() : null;
+        return isRefreshRequest(url, body);
+      },
+      { timeout: 5000 },
+    );
+    await page.locator("#selfAvatar").click();
+    const menuRefresh = page.locator("#accountMenu #appSyncRefresh");
+    await menuRefresh.waitFor({ state: "visible", timeout: 3000 });
+    assert.equal(await menuRefresh.getAttribute("aria-label"), "Refresh workspace");
+    await menuRefresh.click();
+    await refreshed;
+
+    assert.equal(await page.locator("#accountMenu").isHidden(), true);
+    assert.equal(await page.locator("#selfAvatar").evaluate((node) => node === document.activeElement), true);
+    assert.equal(await page.locator("#appToday").isVisible(), false);
+    assert.equal(await page.locator("#appToday").evaluate((rail) => rail.childElementCount), 0);
+    assert.deepEqual(readToday, []);
+  });
+}

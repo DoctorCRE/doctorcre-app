@@ -235,10 +235,20 @@ export function mountAppLayout(root, host, pathname) {
     event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (i + (event.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length;
     items[next]?.focus();
   });
-  if (calendarPanel && engineToday) {
-    tabbar.remove();
-    return;
-  }
+  if (calendarPanel && engineToday) tabbar.remove();
+  let fanOut = false;
+  let refreshToday = null;
+  const refreshButton = root.createElement('button');
+  refreshButton.id = 'appSyncRefresh';
+  refreshButton.type = 'button';
+  refreshButton.setAttribute('aria-label', 'Refresh workspace');
+  refreshButton.textContent = '↻';
+  (root.getElementById('accountWorkspaceControls') || layout.querySelector('.app-layout-sidebar-head')).append(refreshButton);
+  refreshButton.onclick = () => {
+    refreshToday?.();
+    fanOut = true;
+    try { root.querySelectorAll('[data-layout-refresh]').forEach(button => button.click()); } finally { fanOut = false; }
+  };
   if (!genericToday) return;
   const boot = resolveDealroomBoot(globalThis.location);
   let client;
@@ -294,18 +304,8 @@ export function mountAppLayout(root, host, pathname) {
   };
   win.addEventListener('offline', failedRead);
   const auto = mountAutoRefresh({ document:root, window:win, refresh, onResume:loadingRead, onError:failedRead });
-  layout.querySelector('#appTodayRetry').onclick = () => auto.refresh();
-  let fanOut = false;
-  const refreshButton = root.createElement('button');
-  refreshButton.id = 'appSyncRefresh';
-  refreshButton.type = 'button';
-  refreshButton.setAttribute('aria-label', 'Refresh workspace');
-  refreshButton.textContent = '↻';
-  (root.getElementById('accountWorkspaceControls') || layout.querySelector('.app-layout-sidebar-head')).append(refreshButton);
-  refreshButton.onclick = () => {
-    auto.refresh(); fanOut = true;
-    try { root.querySelectorAll('[data-layout-refresh]').forEach(button => button.click()); } finally { fanOut = false; }
-  };
+  refreshToday = () => auto.refresh();
+  layout.querySelector('#appTodayRetry').onclick = refreshToday;
   pageRefresh?.addEventListener('click', () => { if (!fanOut) auto.refresh(); });
   void homeToday.then(() => auto.refresh());
   const invalidateSession = () => {
