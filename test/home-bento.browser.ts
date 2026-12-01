@@ -508,7 +508,16 @@ async function openBentoHome(t: TestContext, options: OpenOptions): Promise<Page
   const response = await page.goto(`${server.origin}/?mode=live`, { waitUntil: "domcontentloaded" });
   assert.equal(response?.status(), 200);
   await page.locator("#homeRoot[data-home-ready]").waitFor();
-  await page.getByRole("region", { name: "Action Queue", exact: true }).waitFor();
+  await Promise.all([
+    page.getByRole("region", { name: "Action Queue", exact: true }).waitFor(),
+    page.getByRole("region", { name: "Deals Needing Attention", exact: true }).locator(".home-count-pill").waitFor(),
+    page.locator('section[aria-label="Today\'s Schedule"][aria-busy="false"]').waitFor(),
+    page
+      .getByRole("button", { name: /No critical dates in next 14d/i })
+      .or(page.getByRole("region", { name: /Critical Dates/ }))
+      .waitFor(),
+    page.locator('.home-kpi-tile[href="/leads"] .home-kpi-num:not([title])').waitFor(),
+  ]);
   return page;
 }
 
@@ -814,7 +823,7 @@ test("Failed-save alerts and Retry/Dismiss stay visible and clickable inside an 
   await snoozeDialog.getByRole("button", { name: /^Tomorrow/ }).click();
 
   const alert = dialog.locator(".inbox-notice");
-  await alert.waitFor();
+  await dialog.getByRole("alert").waitFor();
   const retry = alert.getByRole("button", { name: "Retry same request", exact: true });
   const dismiss = alert.getByRole("button", { name: "Dismiss and refresh", exact: true });
   await retry.waitFor();
@@ -843,7 +852,7 @@ test("Failed-save alerts and Retry/Dismiss stay visible and clickable inside an 
   await dialog.locator(".home-focus-detail").getByRole("button", { name: "Snooze", exact: true }).click();
   await snoozeDialog.waitFor();
   await snoozeDialog.getByRole("button", { name: /^Tomorrow/ }).click();
-  await dismiss.waitFor();
+  await dialog.getByRole("alert").waitFor();
   await dismiss.click();
   await retry.waitFor({ state: "detached" });
   await alert.getByText(/Request dismissed/i).waitFor();
