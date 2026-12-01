@@ -369,3 +369,18 @@ dialog::backdrop { background: var(--scrim); }
 @media (hover: hover) and (pointer: fine) {
   .lead-card:not(:hover, :focus-within) .directory-select:not(:has(:checked)) { opacity: 0; }
 }
+
+.reopen-record { min-height: 32px; padding: 0 var(--space-3); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; font-size: var(--font-size-1); white-space: nowrap; cursor: pointer; }
+.reopen-record:hover { background: var(--surface-3); }
+.reopen-record:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
+.reopen-record[hidden] { display: none; }
+@media (max-width: 1023px), (hover: none) and (pointer: coarse) {
+  .reopen-record { min-height: var(--touch); }
+}
+
+.detail-dialog[data-view="beside"]:not(:modal) { position: fixed; inset: calc(var(--topbar-height, 0px) + var(--space-2)) var(--space-2) var(--space-2) auto; width: clamp(340px, 30vw, 420px); max-height: none; margin: 0; z-index: 40; box-shadow: var(--shadow-overlay); }
+body[data-lead-view="beside"] .app-layout-main { padding-inline-end: calc(clamp(340px, 30vw, 420px) + var(--space-3)); }
+.detail-dialog[data-view="beside"]:not(:modal) :is(.detail-overview, .detail-columns) { grid-template-columns: minmax(0, 1fr); }
+
+body[data-lead-view="page"] main.leads-workspace { display: none; }
+.detail-dialog[data-view="page"] { position: fixed; inset: var(--topbar-height, 0px) 0 0 0; width: 100%; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; z-index: 40; }

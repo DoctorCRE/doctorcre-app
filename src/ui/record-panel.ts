@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { hasOpenModal, isReopenRecordShortcut } from "./keyboard-shortcuts.ts";
 
 type RecordKind = "deal" | "lead" | "client" | "vendor";
 type Reference<Kind extends string = string> = { kind: Kind; id: string };
@@ -250,7 +251,7 @@ export function mountRecordPanel(options: Options) {
   }
 
   const hostKey = (path: string) => options.hostFor(url(path)).key;
-  const modalOpen = () => Boolean(document.querySelector("dialog:modal"));
+  const modalOpen = () => hasOpenModal(document);
 
   function availableSlot() {
     if (!partner || leaving || selection.mode !== "host" || modalOpen()) return null;
@@ -258,7 +259,8 @@ export function mountRecordPanel(options: Options) {
   }
 
   function refreshReopen() {
-    reopenButton.hidden = !availableSlot();
+    const nextHidden = !availableSlot();
+    if (reopenButton.hidden !== nextHidden) reopenButton.hidden = nextHidden;
   }
 
   function renderFrame() {
@@ -601,19 +603,7 @@ export function mountRecordPanel(options: Options) {
       void closeRecord();
       return;
     }
-    if (
-      event.metaKey &&
-      event.shiftKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      event.key.toLowerCase() === "t" &&
-      !(
-        event.target instanceof Element &&
-        event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")
-      ) &&
-      options.editor().kind === "clean" &&
-      availableSlot()
-    ) {
+    if (isReopenRecordShortcut(event, document) && options.editor().kind === "clean" && availableSlot()) {
       event.preventDefault();
       reopen();
     }
@@ -663,6 +653,18 @@ export function mountRecordPanel(options: Options) {
     subscription,
   );
 
+  const modalObserver = document.body
+    ? new win.MutationObserver((records) => {
+        if (records.some((record) => record.target !== reopenButton)) refreshReopen();
+      })
+    : null;
+  modalObserver?.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["open", "aria-modal", "hidden"],
+  });
+
   if (entry.path !== initialPath || selection.mode !== "host") store(entry, "replaceState");
   show(entry);
   refreshEditor();
@@ -694,6 +696,7 @@ export function mountRecordPanel(options: Options) {
     },
     dispose() {
       leaving = true;
+      modalObserver?.disconnect();
       subscribe.abort();
       read?.abort();
       lastClosed = null;

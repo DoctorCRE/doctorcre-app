@@ -1,5 +1,5 @@
 import { navigationItems } from "../../js/routes.js";
-import { blocksShortcut } from "./keyboard-input";
+import { blocksShortcut } from "./keyboard-input.ts";
 
 // One owner for the app shell's single-key shortcuts: 'g' sequences, '/',
 // '?' and the j/k card traversal. The ⌘/Ctrl+K search key stays in the
@@ -22,6 +22,8 @@ const shortcuts: Shortcut[] = [
   { keys: ["N"], description: "Quick add" },
   { keys: ["?"], description: "Show keyboard shortcuts" },
   { keys: ["⌘/Ctrl", "K"], description: "Open search" },
+  // Reopen last record uses Cmd+Shift+T (or Ctrl+Shift+T off Mac) outside editors and modals.
+  { keys: ["⌘/Ctrl", "Shift", "T"], description: "Reopen last record" },
   { keys: ["j", "↓"], or: true, description: "Next card (Home, Deals)" },
   { keys: ["k", "↑"], or: true, description: "Previous card (Home, Deals)" },
   // Enter is the focused open control's own activation: listed, not handled.
@@ -164,9 +166,11 @@ export function mountKeyboardShortcuts({
     const opener = active instanceof HTMLElement && active !== root.body ? active : null;
     const dialog = renderHelp(root);
     dialog.addEventListener("close", () => {
+      const restore = !root.activeElement || root.activeElement === root.body || dialog.contains(root.activeElement);
       dialog.remove();
       if (help !== dialog) return;
       help = null;
+      if (!restore) return;
       const target = opener?.isConnected ? opener : root.querySelector<HTMLElement>(".quick-switcher-toggle");
       target?.focus();
     });
@@ -223,6 +227,144 @@ export function mountKeyboardShortcuts({
       const dialog = help;
       help = null;
       dialog?.remove();
+    },
+  };
+}
+
+const ARIA_MODAL_SELECTOR = '[role="dialog"][aria-modal="true"]:not([hidden])';
+const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
+
+const isMac = (win: Window) => /Mac|iPhone|iPad/.test(win.navigator.platform);
+
+export function hasOpenModal(doc: Document): boolean {
+  try {
+    if (doc.querySelector("dialog:modal")) return true;
+  } catch {
+    // Synthetic DOM test engines such as jsdom do not implement :modal.
+  }
+  return Boolean(doc.querySelector(ARIA_MODAL_SELECTOR));
+}
+
+/** Matches Cmd+Shift+T (or Ctrl+Shift+T off Mac) when no editor or modal owns the keyboard. */
+export function isReopenRecordShortcut(event: KeyboardEvent, doc: Document = document): boolean {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return false;
+  if (!event.shiftKey || event.altKey || event.key.toLowerCase() !== "t") return false;
+  const win = doc.defaultView;
+  const mac = win ? isMac(win) : true;
+  const chord = (event.metaKey && !event.ctrlKey) || (!mac && event.ctrlKey && !event.metaKey);
+  if (!chord || hasOpenModal(doc)) return false;
+  const ElementCtor = win?.Element ?? Element;
+  const inEditor = (node: EventTarget | null) =>
+    node instanceof ElementCtor && Boolean(node.closest(EDITABLE_SELECTOR));
+  return !inEditor(event.target) && !inEditor(doc.activeElement);
+}
+
+export type ReopenLastRecordOptions<T> = {
+  doc: Document;
+  button: HTMLButtonElement;
+  hostKey: () => string;
+  isOpen: () => boolean;
+  canReopen?: () => boolean;
+  reopen: (record: T) => void;
+};
+
+/** Host-scoped in-memory last-closed record slot backed by a visible button and Cmd+Shift+T. */
+export function createReopenLastRecord<T>(options: ReopenLastRecordOptions<T>) {
+  const { doc, button } = options;
+  const win = doc.defaultView;
+  let slot: { hostKey: string; record: T } | null = null;
+  let leaving = false;
+
+  button.type = "button";
+  button.hidden = true;
+  button.textContent = "Reopen last record";
+  button.setAttribute("aria-keyshortcuts", win && !isMac(win) ? "Control+Shift+T" : "Meta+Shift+T");
+
+  const available = () => {
+    if (!slot || leaving || options.isOpen() || hasOpenModal(doc)) return null;
+    if (options.canReopen && !options.canReopen()) return null;
+    return slot.hostKey === options.hostKey() ? slot : null;
+  };
+
+  const refresh = () => {
+    const nextHidden = !available();
+    if (button.hidden !== nextHidden) button.hidden = nextHidden;
+  };
+
+  const trigger = () => {
+    const current = available();
+    if (!current) return false;
+    options.reopen(current.record);
+    refresh();
+    return true;
+  };
+
+  const observer =
+    win && doc.body
+      ? new win.MutationObserver((records) => {
+          if (records.some((record) => record.target !== button)) refresh();
+        })
+      : null;
+  let observing = false;
+  const syncObserver = () => {
+    if (!observer || !doc.body) return;
+    const want = Boolean(slot && !leaving);
+    if (want === observing) return;
+    if (want) {
+      observer.observe(doc.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["open", "aria-modal", "hidden"],
+      });
+    } else {
+      observer.disconnect();
+    }
+    observing = want;
+  };
+
+  const clear = () => {
+    slot = null;
+    syncObserver();
+    refresh();
+  };
+
+  const onClick = () => {
+    trigger();
+  };
+  const onKeydown = (event: KeyboardEvent) => {
+    if (isReopenRecordShortcut(event, doc) && trigger()) event.preventDefault();
+  };
+  const onPagehide = () => {
+    leaving = true;
+    clear();
+  };
+
+  button.addEventListener("click", onClick);
+  doc.addEventListener("close", refresh, true);
+  win?.addEventListener("keydown", onKeydown);
+  win?.addEventListener("pagehide", onPagehide);
+  win?.addEventListener("doctorcre-session-invalidated", clear);
+
+  return {
+    remember(record: T, hostKey = options.hostKey()) {
+      leaving = false;
+      slot = { hostKey, record };
+      syncObserver();
+      refresh();
+    },
+    clear,
+    refresh,
+    dispose() {
+      leaving = true;
+      slot = null;
+      button.hidden = true;
+      syncObserver();
+      button.removeEventListener("click", onClick);
+      doc.removeEventListener("close", refresh, true);
+      win?.removeEventListener("keydown", onKeydown);
+      win?.removeEventListener("pagehide", onPagehide);
+      win?.removeEventListener("doctorcre-session-invalidated", clear);
     },
   };
 }

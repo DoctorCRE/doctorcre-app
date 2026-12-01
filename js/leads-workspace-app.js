@@ -2,6 +2,7 @@ import { filedSendOutcomeHtml } from "./ui-send-outcome.generated.js";
 import { formatCalendarDate, partnerName, phoneLabel, withoutRecordCodes } from './visual-system.js';
 import { mountEngineDirectorySelection } from "./ui-directory-selection.generated.js";
 import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
+import { createReopenLastRecord } from "./ui-keyboard-shortcuts.generated.js";
 import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
 import { scrollAtEdge } from './touch-layout.js';
 import { quickAddParty } from "./ui-quick-add.generated.js";
@@ -181,11 +182,71 @@ export function createSharedNote(target, actor, onSaved) {
 
 export function mountLeadsWorkspace(doc = document, client = createLeadBoardClient(), { mapFactory = mountTerritoryMap } = {}) {
   const $ = id => doc.getElementById(id), win = doc.defaultView || globalThis.window;
+  const parseLeadRoute = search => {
+    const query = new URLSearchParams(search || "");
+    const nativeRef = query.get("lead") ?? query.get("id");
+    if (nativeRef) return { id: nativeRef, mode: query.get("record-view") === "page" ? "page" : "native" };
+    const besideRaw = query.get("beside") || "";
+    if (besideRaw.startsWith("lead:") && besideRaw.length > 5) return { id: besideRaw.slice(5), mode: "beside" };
+    return null;
+  };
   const params = new URL(win.location.href).searchParams;
-  const leadRef = params.get("lead") ?? params.get("id"), activity = params.get("activity"), step = params.get("step");
+  const initialRoute = parseLeadRoute(win.location.search);
+  const leadRef = initialRoute?.id ?? null, activity = params.get("activity"), step = params.get("step");
   const stepId = step && UUID.test(step) ? step.toLowerCase() : null;
   const activityId = !stepId && activity && UUID.test(activity) ? activity.toLowerCase() : null;
   let linkedLeadId = null;
+  const phoneLeads = win.matchMedia?.("(max-width: 1023px)") ?? null;
+  let detailMode = null;
+  let switchingDialog = false;
+  let closingSilently = false;
+  let closingFromPopstate = false;
+  let reopenLastRecord = null;
+  $("detailTitle").tabIndex = -1;
+  const setLeadUrl = (id, mode, { replace = false } = {}) => {
+    const next = new URL(win.location.href);
+    for (const key of ["lead", "id", "beside", "record-view"]) next.searchParams.delete(key);
+    if (id && mode === "beside") next.searchParams.set("beside", `lead:${id}`);
+    else if (id && mode === "page") {
+      next.searchParams.set("lead", id);
+      next.searchParams.set("record-view", "page");
+    }
+    const href = `${next.pathname}${next.search}`;
+    if (href !== `${win.location.pathname}${win.location.search}`) {
+      win.history[replace ? "replaceState" : "pushState"](win.history.state, "", href);
+    }
+  };
+  const closeDetailSilently = () => {
+    if (!$("leadDetail").open) return;
+    closingSilently = true;
+    $("leadDetail").close();
+    closingSilently = false;
+  };
+  const openDetailDialog = mode => {
+    const dialog = $("leadDetail");
+    detailMode = mode;
+    if (mode === "beside" || mode === "page") {
+      dialog.dataset.view = mode;
+      doc.body.dataset.leadView = mode;
+    } else {
+      delete dialog.dataset.view;
+      delete doc.body.dataset.leadView;
+    }
+    const wantModal = mode === "native" || (mode === "beside" && Boolean(phoneLeads?.matches));
+    if (dialog.open && dialog.matches(":modal") !== wantModal) {
+      switchingDialog = true;
+      dialog.close();
+      switchingDialog = false;
+    }
+    if (!dialog.open) {
+      if (wantModal) dialog.showModal();
+      else dialog.show();
+    }
+  };
+  const onPhoneChange = () => {
+    if ($("leadDetail").open && detailMode === "beside") openDetailDialog("beside");
+  };
+  phoneLeads?.addEventListener("change", onPhoneChange);
   const board = $("leadBoard");
   const selectionOn = resolveDealroomBoot(win.location).mode === "live" && doc.documentElement.hasAttribute("data-directory-selection");
   const selectionHost = doc.createElement("section");
@@ -356,7 +417,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     quietFilter.disabled = !state.quiet?.rows && !state.filters.quiet;
     if (!shown.some(lead => lead.id === state.selectedId)) state.selectedId = null;
     if (state.detailId && leads.some(lead => lead.id === state.detailId) && !shown.some(lead => lead.id === state.detailId)) {
-      clearGuidance(); ++state.detailEpoch; state.detailId = null; state.detail = null; $("leadDetail").close();
+      clearGuidance(); ++state.detailEpoch; state.detailId = null; state.detail = null; closeDetailSilently();
     }
     paintDetailFollowUp();
     const contactCohort = visibleLeads(cohort, { ...state.filters, reachability: "" });
@@ -519,6 +580,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     }
   }
   function clearPrivateView() {
+    reopenLastRecord?.clear();
     clearSelection();
     clearPrivateTextDrafts(win, state.actor);
     sharedNote = null;
@@ -533,7 +595,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     state.filters = { quiet: false, reachability: "", search: "", owner: "", stage: "", market: "", specialty: "" }; state.trigger = null; state.drag = null;
     $("leadSearch").value = ""; $("detailTitle").textContent = ""; $("stageTitle").textContent = "";
     $("stageError").textContent = ""; $("moveAnnouncement").textContent = ""; $("saveStage").disabled = true;
-    ++state.detailEpoch; ++state.reviewEpoch; $("leadDetail").close(); $("stageDialog").close();
+    ++state.detailEpoch; ++state.reviewEpoch; closeDetailSilently(); $("stageDialog").close();
     $("detailBody").innerHTML = ""; $("stageContext").innerHTML = ""; $("stageQuestions").innerHTML = "";
     render();
   }
@@ -571,7 +633,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   }
   function openLinkedLead(lead, resolvedDetail) {
     linkedLeadId = lead.id;
-    return readDetail(lead.id, { resolvedDetail, linkedEmail: params.get("email") });
+    return readDetail(lead.id, { resolvedDetail, linkedEmail: params.get("email"), viewMode: initialRoute?.mode ?? "native" });
   }
   async function openRequestedLead() {
     if (state.openedRequestedLead || !state.board || !leadRef) return;
@@ -581,6 +643,9 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     if (lead) {
       if (eligibleLead(lead)) return openLinkedLead(lead);
       return;
+    }
+    if (initialRoute && (initialRoute.mode === "beside" || initialRoute.mode === "page")) {
+      return readDetail(ref, { viewMode: initialRoute.mode, allowMissing: true });
     }
     if (!UUID.test(ref)) return;
     const { actor, detailEpoch } = state;
@@ -664,7 +729,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
             if (dialog.open && detailFocus?.container === "detailBody" && detailFocus.value === state.detailId &&
                 (doc.activeElement === doc.body || doc.activeElement === dialog)) restoreFocus(detailFocus);
           }
-        } else if (leads.some(lead => lead.id === state.detailId)) { state.detail = null; $("leadDetail").close(); }
+        } else if (leads.some(lead => lead.id === state.detailId)) { state.detail = null; closeDetailSilently(); }
         else { clearGuidance(); state.detail = null; ++state.detailEpoch; $("detailTitle").textContent = "Lead unavailable"; $("detailBody").innerHTML = '<p class="empty">Unavailable</p>'; }
       }
       openRequestedLead();
@@ -677,7 +742,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       if (!state.identityReady) { state.board = null; pageDocContext?.clear(); }
       state.identityReady = false; state.detail = null; state.detailId = null;
       ++state.detailEpoch; state.trigger = null;
-      clearGuidance(); $("leadDetail").close(); $("detailTitle").textContent = ""; $("detailBody").replaceChildren();
+      clearGuidance(); closeDetailSilently(); $("detailTitle").textContent = ""; $("detailBody").replaceChildren();
       render();
       state.connectionFeedback = error.code === "invalid_projection" ? `Leads couldn't be loaded.${state.board ? " Showing the last update." : ""}` : state.board ? "Connection interrupted · Source stale · reconnecting…" : "Connection interrupted · reconnecting…";
       paintCommandFeedback();
@@ -898,13 +963,41 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     copyLinkTimer = setTimeout(() => setCopyLinkStatus(""), 2000);
   }
 
-  async function readDetail(id, { open = true, intent = null, resolvedDetail = null, focusStage = false, linkedEmail = null } = {}) {
+  async function readDetail(id, { open = true, intent = null, resolvedDetail = null, focusStage = false, linkedEmail = null, viewMode = "native", allowMissing = false, updateUrl = false, trigger = null, savedTrigger = null } = {}) {
     const lead = leadById(id), epoch = ++state.detailEpoch, actor = state.actor;
     state.historyRequest = null;
     if (open) state.historyError = null;
-    if (!lead || !state.identityReady) return;
+    if (!state.identityReady || (!lead && !allowMissing)) return;
     if (open && !intent) drawerEmailAttempted = false;
-    if (open) { setCopyLinkStatus(""); clearGuidance(); state.resumeDetail = intent; state.selectedId = id; render(); selectDocRecord("lead", id); state.detailId = id; state.detail = null; paintDetailFollowUp(); state.trigger = focusIdentity(doc.activeElement); $("detailTitle").textContent = leadTitle(lead); $("detailBody").innerHTML = '<p class="empty">Updating…</p>'; $("leadDetail").showModal(); }
+    const showUnavailable = () => {
+      clearGuidance();
+      state.resumeDetail = null;
+      state.detail = null;
+      $("detailTitle").textContent = "Record unavailable";
+      $("detailBody").innerHTML = '<p class="empty" role="alert">Record unavailable.</p>';
+      if (!focusStage) $("detailTitle").focus({ preventScroll: true });
+    };
+    if (open) {
+      const replacingBeside = $("leadDetail").open && detailMode === "beside" && viewMode === "beside";
+      if (updateUrl && (viewMode === "beside" || viewMode === "page")) {
+        setLeadUrl(id, viewMode, { replace: replacingBeside });
+      }
+      setCopyLinkStatus("");
+      clearGuidance();
+      state.resumeDetail = intent;
+      state.selectedId = id;
+      render();
+      selectDocRecord("lead", id);
+      state.detailId = id;
+      state.detail = null;
+      paintDetailFollowUp();
+      state.trigger = savedTrigger ?? focusIdentity(trigger ?? doc.activeElement);
+      $("detailTitle").textContent = lead ? leadTitle(lead) : "Loading record";
+      $("detailBody").innerHTML = '<p class="empty">Updating…</p>';
+      openDetailDialog(viewMode);
+      if (!focusStage) $("detailTitle").focus({ preventScroll: true });
+      reopenLastRecord?.refresh();
+    }
     const current = () => epoch === state.detailEpoch && actor === state.actor &&
       state.detailId === id && $("leadDetail").open;
     const stepRead = id === linkedLeadId && stepId
@@ -913,11 +1006,17 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
         .catch(() => null)
       : null;
     try {
-      const response = resolvedDetail ? { detail: resolvedDetail } : await client.getLeadDetail(lead);
+      const response = resolvedDetail ? { detail: resolvedDetail } : await client.getLeadDetail(lead ?? { id });
       if (!current()) return;
-      if (!leadById(id) || !response.detail || response.detail.id !== id || !eligibleLead(response.detail)) { state.resumeDetail = null; $("leadDetail").close(); state.detail = null; return; }
+      if (!response.detail || response.detail.id !== id || !eligibleLead(response.detail) || (!allowMissing && !leadById(id))) {
+        if (allowMissing || viewMode === "beside" || viewMode === "page") {
+          showUnavailable();
+          return;
+        }
+        state.resumeDetail = null; closeDetailSilently(); state.detail = null; return;
+      }
       validateLeadDetail(response.detail, id);
-      if (resolvedDetail) publishDocRead("getLeadDetail", response, [lead]);
+      if (resolvedDetail) publishDocRead("getLeadDetail", response, [lead ?? { id }]);
       selectDocRecord("lead", id);
       const email = linkedEmail && UUID.test(linkedEmail) ? linkedEmail.toLowerCase() : null;
       let searchOlderEmail = Boolean(email);
@@ -937,9 +1036,9 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
         if (!kind) break;
         const remaining = budgets.get(kind)();
         if (kind === "correspondence" && remaining === 0) searchOlderEmail = false;
-        const older = await client.getLeadDetail(lead, { [`${kind}_cursor`]: response.detail[`${kind}_page`].next_cursor });
+        const older = await client.getLeadDetail(lead ?? { id }, { [`${kind}_cursor`]: response.detail[`${kind}_page`].next_cursor });
         if (!current()) return;
-        if (!older.detail || !eligibleLead(older.detail)) { $("leadDetail").close(); state.detail = null; return; }
+        if (!older.detail || !eligibleLead(older.detail)) { closeDetailSilently(); state.detail = null; return; }
         validateLeadDetail(older.detail, id);
         response.detail = appendHistory(response.detail, older.detail, kind);
       }
@@ -957,17 +1056,29 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       state.detail = detail;
       if (!unchanged || !researchView) paintDetail(detail, intent);
       if (open && !intent && id === linkedLeadId) $("detailBody").querySelector("[data-linked-entry]")?.focus();
-      if (email) {
+      else if (email) {
         const entry = $("detailBody").querySelector(`.correspondence details[data-entry-key="${CSS.escape(email)}"]`);
         if (entry) {
           entry.open = true;
           entry.querySelector("summary")?.focus();
         }
+      } else if (open && !focusStage) {
+        $("detailTitle").focus({ preventScroll: true });
       }
       state.resumeDetail = null;
       if (focusStage) $("detailStage").focus();
       if ($("leadDetail").open && state.identityReady) void acknowledgeDrawerEmail(state.detail, actor);
-    } catch (error) { if (epoch !== state.detailEpoch || authorizationFailure(error)) return; clearGuidance(); state.detail = null; const unreachable = error?.code === "network_error" || error?.code === "read_timeout"; $("detailBody").innerHTML = `<p class="empty" role="alert">${unreachable ? "Connection interrupted · reconnecting…" : "Lead details were refused."}</p>`; }
+    } catch (error) {
+      if (epoch !== state.detailEpoch) return;
+      if (error?.status === 404 || error?.code === "not_found" || error?.code === "lead_not_found") {
+        showUnavailable();
+        return;
+      }
+      if (authorizationFailure(error)) return;
+      clearGuidance(); state.detail = null;
+      const unreachable = error?.code === "network_error" || error?.code === "read_timeout";
+      $("detailBody").innerHTML = `<p class="empty" role="alert">${unreachable ? "Connection interrupted · reconnecting…" : "Lead details were refused."}</p>`;
+    }
   }
   async function openReview(id, target, { updating = false, undoEventId = null, draft = null } = {}) {
     const lead = leadById(id);
@@ -978,7 +1089,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     }
     const priorQuestion = draft.question;
     state.proposal = null;
-    if (!updating) { if (!$("leadDetail").open) state.trigger = focusIdentity(doc.activeElement); ++state.detailEpoch; $("leadDetail").close(); }
+    if (!updating) { if (!$("leadDetail").open) state.trigger = focusIdentity(doc.activeElement); ++state.detailEpoch; closeDetailSilently(); }
     selectDocRecord("lead", id);
     state.reviewTarget = draft;
     const epoch = ++state.reviewEpoch, actor = state.actor;
@@ -1139,6 +1250,21 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       paintCommandFeedback();
     } finally { state.writing = false; paintCommandFeedback(); }
   }
+  const reopenSlot = $("appTabsSlot") || $("refreshBoard").closest(".freshness");
+  const reopenButton = doc.createElement("button");
+  reopenButton.id = "reopenLastRecord";
+  reopenButton.className = "reopen-record";
+  reopenSlot?.append(reopenButton);
+  reopenLastRecord = createReopenLastRecord({
+    doc,
+    button: reopenButton,
+    hostKey: () => "leads",
+    isOpen: () => $("leadDetail").open || $("stageDialog").open,
+    canReopen: () => state.identityReady && !state.pending && !state.writing,
+    reopen: ({ id, trigger }) => {
+      void readDetail(id, { viewMode: "beside", allowMissing: true, updateUrl: true, savedTrigger: trigger });
+    },
+  });
   mountSavedListViews($("appTabsSlot") || $("refreshBoard").closest(".freshness"), {
     feedbackAfter: $("leadBoardError"),
     list: () => "leads",
@@ -1209,12 +1335,36 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   $("checkDetailPending").addEventListener("click", executePending);
   $("copyLeadLink").addEventListener("click", () => { void copyLeadLink(); });
   $("leadDetail").addEventListener("close", () => setCopyLinkStatus(""));
-  $("closeDetail").addEventListener("click", () => $("leadDetail").close());
+  const closeDetailFromUser = () => {
+    if (!$("leadDetail").open) return;
+    if (!closingSilently && !closingFromPopstate && parseLeadRoute(win.location.search)) {
+      setLeadUrl(null, null, { replace: true });
+    }
+    $("leadDetail").close();
+  };
+  $("closeDetail").addEventListener("click", closeDetailFromUser);
   $("closeStage").addEventListener("click", () => $("stageDialog").close());
   for (const id of ["leadDetail", "stageDialog"]) onDialogClosed($(id), () => {
+    if (id === "leadDetail" && switchingDialog) return;
     if (id === "stageDialog") { ++state.reviewEpoch; state.reviewTarget = null; state.proposal = null; }
-    else { setCopyLinkStatus(""); clearGuidance(); ++state.detailEpoch; if (state.detailId) state.resumeDetail = null; state.detailId = null; state.detail = null; }
+    else {
+      const closedId = state.detailId;
+      const closedMode = detailMode;
+      const closedTrigger = state.trigger;
+      detailMode = null;
+      delete $("leadDetail").dataset.view;
+      delete doc.body.dataset.leadView;
+      setCopyLinkStatus(""); clearGuidance(); ++state.detailEpoch; if (state.detailId) state.resumeDetail = null; state.detailId = null; state.detail = null;
+      if (closedId && !closingSilently && closedMode !== "page") {
+        reopenLastRecord?.remember({ id: closedId, trigger: closedTrigger }, "leads");
+      }
+      if (!closingSilently && !closingFromPopstate && parseLeadRoute(win.location.search)) {
+        setLeadUrl(null, null, { replace: true });
+      }
+      closingFromPopstate = false;
+    }
     paintCommandFeedback();
+    reopenLastRecord?.refresh();
     if (!$("leadDetail").open && !$("stageDialog").open) {
       selectDocRecord("lead", null);
       pageDocContext?.release("getLeadDetail");
@@ -1227,6 +1377,28 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       }
     }
   });
+  const onNonModalEscape = event => {
+    if (event.defaultPrevented || event.key !== "Escape") return;
+    const dialog = $("leadDetail");
+    if (!dialog.open || dialog.matches(":modal") || $("stageDialog").open || doc.querySelector("dialog:modal") || board.dataset.quickMenuOpen) return;
+    event.preventDefault();
+    closeDetailFromUser();
+  };
+  doc.addEventListener("keydown", onNonModalEscape);
+  const onPopstate = () => {
+    const route = parseLeadRoute(win.location.search);
+    if (!route) {
+      if ($("leadDetail").open) {
+        closingFromPopstate = true;
+        $("leadDetail").close();
+      }
+      return;
+    }
+    if (state.identityReady && (route.id !== state.detailId || route.mode !== detailMode || !$("leadDetail").open)) {
+      void readDetail(route.id, { viewMode: route.mode, allowMissing: true });
+    }
+  };
+  win.addEventListener("popstate", onPopstate);
   $("stageQuestions").addEventListener("input", () => {
     const draft = captureReviewDraft();
     if (draft?.question) reviewAnswer(draft.actor, draft.id, draft.target, draft.undoEventId).write(draft.answer);
@@ -1266,16 +1438,24 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       const control = card.querySelector("[data-quick-menu]");
       if (!control) return [];
       const id = card.dataset.leadId;
-      const actions = [{ label: "Copy link", control, run: async () => {
-        quickMenuStatus.hidden = false;
-        quickMenuStatus.textContent = "";
-        try {
-          await win.navigator.clipboard.writeText(leadLink(id));
-          quickMenuStatus.textContent = COPY_LINK_DONE;
-        } catch {
-          quickMenuStatus.textContent = "Could not copy link.";
-        }
-      } }];
+      const actions = [
+        { label: "Open beside", control, run: () => {
+          void readDetail(id, { viewMode: "beside", allowMissing: true, updateUrl: true, trigger: control });
+        } },
+        { label: "Open as page", control, run: () => {
+          void readDetail(id, { viewMode: "page", allowMissing: true, updateUrl: true, trigger: control });
+        } },
+        { label: "Copy link", control, run: async () => {
+          quickMenuStatus.hidden = false;
+          quickMenuStatus.textContent = "";
+          try {
+            await win.navigator.clipboard.writeText(leadLink(id));
+            quickMenuStatus.textContent = COPY_LINK_DONE;
+          } catch {
+            quickMenuStatus.textContent = "Could not copy link.";
+          }
+        } },
+      ];
       if (state.identityReady && !state.pending && !state.writing && hasLeadVersion(leadById(id))) {
         actions.push({ label: "Move phase", control, run: () => readDetail(id, { focusStage: true }) });
       }
@@ -1378,11 +1558,12 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     stopTouch(); ++state.epoch; ++state.detailEpoch; ++state.reviewEpoch;
     state.identityReady = false; state.selectedId = null; state.board = null; state.detail = null; state.detailId = null;
     state.proposal = null; state.reviewTarget = null; state.trigger = null; state.drag = null;
-    $("leadDetail").close(); $("stageDialog").close();
+    closeDetailSilently(); $("stageDialog").close();
     for (const id of ["detailTitle", "detailBody", "stageTitle", "stageContext", "stageQuestions", "stageError", "moveAnnouncement"]) $(id).replaceChildren();
     render();
   }
   function invalidatePrivateView() {
+    reopenLastRecord?.clear();
     clearSelection();
     suspendPrivateView();
   }
@@ -1392,6 +1573,6 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
   // eslint-disable-next-line no-restricted-syntax -- Hidden-state events only clear lead identity, document context, and drag state; they perform no HTTP reads.
   doc.addEventListener("visibilitychange", resume);
   auto.refresh();
-  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; invalidatePrivateView(); unbindQuickMenu(); boardResize?.disconnect(); auto.dispose(); win.removeEventListener("doctorcre-session-invalidated", invalidatePrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
+  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; invalidatePrivateView(); reopenLastRecord?.dispose(); unbindQuickMenu(); boardResize?.disconnect(); auto.dispose(); phoneLeads?.removeEventListener("change", onPhoneChange); doc.removeEventListener("keydown", onNonModalEscape); win.removeEventListener("popstate", onPopstate); win.removeEventListener("doctorcre-session-invalidated", invalidatePrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
 }
 if (typeof document !== "undefined" && document.getElementById("leadBoard")) mountLeadsWorkspace();
