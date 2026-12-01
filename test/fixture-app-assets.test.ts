@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -44,6 +44,34 @@ test("appAssetSnapshot caches content-addressed builds on disk and isolates map 
   assert.deepEqual([...proof.keys()].sort(), expectedJsKeys);
 });
 
+test("appAssetSnapshot isolates entry and buffer mutations across callers", async () => {
+  const first = await appAssetSnapshot();
+  const workspace = first.get("/workspace.html");
+  const manifest = first.get("/artifact-manifest.json");
+  assert.ok(workspace && workspace.body.length > 0);
+  assert.ok(manifest && manifest.body.length > 0);
+
+  const originalWorkspaceBody = Buffer.from(workspace.body);
+  const originalWorkspaceType = workspace.contentType;
+  const originalManifestBody = Buffer.from(manifest.body);
+  const originalManifestType = manifest.contentType;
+
+  workspace.body[0] = (workspace.body[0] ?? 0) ^ 0xff;
+  workspace.contentType = "text/plain";
+  manifest.body = Buffer.from("synthetic-replaced-body");
+  manifest.contentType = "text/plain";
+
+  const second = await appAssetSnapshot();
+  const nextWorkspace = second.get("/workspace.html");
+  const nextManifest = second.get("/artifact-manifest.json");
+  assert.ok(nextWorkspace);
+  assert.ok(nextManifest);
+  assert.equal(nextWorkspace.body.equals(originalWorkspaceBody), true, "in-place Buffer write does not leak");
+  assert.equal(nextWorkspace.contentType, originalWorkspaceType, "contentType write does not leak");
+  assert.equal(nextManifest.body.equals(originalManifestBody), true, "entry.body replacement does not leak");
+  assert.equal(nextManifest.contentType, originalManifestType, "manifest contentType write does not leak");
+});
+
 test("appAssetSnapshot invalidates when any tracked source input changes", async (t) => {
   const clone = temporaryDirectory("app-asset-invalidation-", t);
   execFileSync("git", ["clone", "--quiet", "--shared", "--no-hardlinks", ROOT, clone], { stdio: "pipe" });
@@ -65,4 +93,19 @@ test("appAssetSnapshot invalidates when any tracked source input changes", async
   const afterHtml = after.get("/workspace.html")?.body.toString("utf8") ?? "";
   assert.equal(beforeHtml.includes(marker), false);
   assert.equal(afterHtml.includes(marker), true, "snapshot reflects edited source bytes");
+});
+
+test("appAssetSnapshot falls back to an in-memory build when the disk cache root is non-traversable", async (t) => {
+  const lockedCache = temporaryDirectory("app-asset-locked-cache-", t);
+  await chmod(lockedCache, 0o444);
+  try {
+    const snapshot = await appAssetSnapshot(undefined, ROOT, lockedCache);
+    assert.ok((snapshot.get("/workspace.html")?.body.length ?? 0) > 0, "loads workspace HTML from fallback build");
+    assert.ok(
+      (snapshot.get("/artifact-manifest.json")?.body.length ?? 0) > 0,
+      "loads artifact manifest from fallback build",
+    );
+  } finally {
+    await chmod(lockedCache, 0o700);
+  }
 });

@@ -9,6 +9,12 @@ import { temporaryDirectory } from './temp-directory.mjs';
 const CACHE_ROOT = fileURLToPath(new URL('../node_modules/.cache/app-asset-snapshot', import.meta.url));
 const memoryCache = new Map();
 
+const isCacheAccessError = error => error?.code === 'EACCES' || error?.code === 'EROFS';
+
+function cloneSnapshot(assets) {
+  return new Map([...assets].map(([key, entry]) => [key, { ...entry, body: Buffer.from(entry.body) }]));
+}
+
 async function loadFromSite(siteRoot) {
   const manifest = JSON.parse(await readFile(join(siteRoot, 'artifact-manifest.json'), 'utf8'));
   return loadFixtureAssets({
@@ -20,17 +26,17 @@ async function loadFromSite(siteRoot) {
   });
 }
 
-async function buildAndLoadCached(sourceRoot, fingerprint) {
-  const cachedSite = join(CACHE_ROOT, fingerprint);
-  try {
-    return await loadFromSite(cachedSite);
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-  }
+async function buildAndLoadCached(sourceRoot, fingerprint, cacheRoot) {
+  const cachedSite = join(cacheRoot, fingerprint);
   let staging;
   try {
-    await mkdir(CACHE_ROOT, { recursive: true });
-    staging = join(CACHE_ROOT, `.tmp-${fingerprint}-${process.pid}-${randomUUID()}`);
+    try {
+      return await loadFromSite(cachedSite);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    await mkdir(cacheRoot, { recursive: true });
+    staging = join(cacheRoot, `.tmp-${fingerprint}-${process.pid}-${randomUUID()}`);
     await buildArtifact({ root: sourceRoot, outDir: staging });
     try {
       await rename(join(staging, 'site'), cachedSite);
@@ -39,7 +45,7 @@ async function buildAndLoadCached(sourceRoot, fingerprint) {
     }
     return await loadFromSite(cachedSite);
   } catch (error) {
-    if (!['EACCES', 'EROFS'].includes(error?.code)) throw error;
+    if (!isCacheAccessError(error)) throw error;
     const scratch = temporaryDirectory('app-asset-snapshot-');
     try {
       await buildArtifact({ root: sourceRoot, outDir: scratch });
@@ -48,20 +54,25 @@ async function buildAndLoadCached(sourceRoot, fingerprint) {
       await rm(scratch, { recursive: true, force: true });
     }
   } finally {
-    if (staging) await rm(staging, { recursive: true, force: true });
+    if (staging) {
+      await rm(staging, { recursive: true, force: true }).catch(error => {
+        if (!isCacheAccessError(error)) throw error;
+      });
+    }
   }
 }
 
-export async function appAssetSnapshot(builtRoot, sourceRoot = process.cwd()) {
+export async function appAssetSnapshot(builtRoot, sourceRoot = process.cwd(), cacheRoot = CACHE_ROOT) {
   if (builtRoot) return loadFromSite(builtRoot);
   const fingerprint = await artifactInputFingerprint(sourceRoot);
-  let pending = memoryCache.get(fingerprint);
+  const cacheKey = `${cacheRoot}\0${fingerprint}`;
+  let pending = memoryCache.get(cacheKey);
   if (!pending) {
-    pending = buildAndLoadCached(sourceRoot, fingerprint).catch(error => {
-      memoryCache.delete(fingerprint);
+    pending = buildAndLoadCached(sourceRoot, fingerprint, cacheRoot).catch(error => {
+      memoryCache.delete(cacheKey);
       throw error;
     });
-    memoryCache.set(fingerprint, pending);
+    memoryCache.set(cacheKey, pending);
   }
-  return new Map(await pending);
+  return cloneSnapshot(await pending);
 }
