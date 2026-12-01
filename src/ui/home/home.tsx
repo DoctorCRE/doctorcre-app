@@ -1432,6 +1432,7 @@ function Inbox({
         item={reviewing.checklist ? item : reviewing}
         docLinkRequest={docLinkRequest}
         readOnly={waitingCard || finishedElsewhere}
+        allowScheduleActions={!finishedElsewhere}
         {...(redesigned &&
           tile === "inbox" &&
           (item.item_id.startsWith("reply_draft:") || item.item_id.startsWith("suggestion:")) && {
@@ -1453,13 +1454,23 @@ function Inbox({
         finished={() => moveOn(reviewing)}
         position={home ? position(reviewing) : undefined}
         busy={(value) => (value ? void beginSave("review") : endSave("review"))}
-        confirmed={async (current, receipt, snapshot) => {
+        confirmed={async (current, receipt, snapshot, keepOpen) => {
           await updateAfterSave(snapshot, current ? [current] : []);
           if (!mounted.current) return;
           if (!current) {
             // A confirmed inbox read moves on in finished.
             if (!snapshot) setReviewing(null);
             return;
+          }
+          if (keepOpen) {
+            setReviewing((open) => (open && cardKey(open) === cardKey(current) ? current : open));
+            setFocusModal((modal) => {
+              if (!modal) return modal;
+              const nextTile = tileOf(current);
+              if (modal.kind === "queue" && nextTile === "waiting") return { ...modal, kind: "waiting" };
+              if (modal.kind === "waiting" && nextTile === "inbox") return { ...modal, kind: "queue" };
+              return modal;
+            });
           }
           if (receipt)
             confirmSave(savedMessage(SAVED.complete, [current]), { action: "reopen", items: [current], receipt });
@@ -3046,7 +3057,7 @@ function LinkedReview({
   docLinkRequest: DocLinkRequest | undefined;
   drafts: DraftEdits;
 }) {
-  const { data, isPending } = useQuery({
+  const { data, isPending, refetch } = useQuery({
     queryKey: ["home-linked-review", itemId],
     queryFn: ({ signal }) => client.read(itemId, signal),
   });
@@ -3088,8 +3099,10 @@ function LinkedReview({
         item={data.item}
         docLinkRequest={docLinkRequest}
         readOnly={waiting}
+        allowScheduleActions={true}
         client={client.client}
         drafts={drafts}
+        confirmed={() => void refetch()}
         close={() => location.assign("/")}
       />
     </>

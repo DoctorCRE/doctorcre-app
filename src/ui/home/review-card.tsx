@@ -7,6 +7,7 @@ import { SendOutcomeBadge } from "../send-outcome-badge";
 import type { DraftEdit, DraftEdits } from "./draft-edits.ts";
 import { DropReason } from "./drop-reason.tsx";
 import { type DropCategory, dropCategoryForKey } from "./drop-reasons.ts";
+import { buildDocQuoteHref, type EmailQuoteSelection, extractEmailQuote, formatReplyQuote } from "./email-quote.ts";
 import {
   draftReference,
   type EngineDraftReview,
@@ -28,8 +29,18 @@ import {
   type Snapshot,
   type TaskReceipt,
 } from "./inbox";
+import { postScheduleAction, scheduleErrorText } from "./reply-schedule.ts";
+import { ScheduledSendStatus, SendLaterPicker } from "./reply-schedule-panel.tsx";
 import { type Operation, reviewError } from "./review";
 import { sourceExcerptText } from "./source-excerpt.ts";
+
+async function scheduleRequest(path: string, init?: RequestInit): Promise<Response> {
+  const { sessionFetch } = await import(new URL("./private-session.js", import.meta.url).href);
+  return sessionFetch(path, {
+    ...init,
+    signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(init?.signal ? [init.signal] : [])]),
+  });
+}
 
 type Review = CardReview | EngineDraftReview;
 
@@ -58,7 +69,7 @@ const threadDate = new Intl.DateTimeFormat("en-US", {
   month: "short",
   day: "numeric",
 });
-function EarlierText({ text }: { text: string }) {
+function EarlierText({ text, messageId }: { text: string; messageId?: string }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   return (
@@ -66,7 +77,13 @@ function EarlierText({ text }: { text: string }) {
       <button type="button" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(!expanded)}>
         {expanded ? "Hide earlier text" : "Show earlier text"}
       </button>
-      <p id={id} className="home-email-earlier-text" hidden={!expanded}>
+      <p
+        id={id}
+        className="home-email-earlier-text"
+        hidden={!expanded}
+        data-email-quote-source={messageId}
+        data-email-quote-part={messageId ? "folded" : undefined}
+      >
         {expanded && sourceExcerptText(text)}
       </p>
     </>
@@ -123,6 +140,15 @@ function replyEmail(item: ReviewItem, suggestion: string) {
     : null;
 }
 
+function reviewDealId(item: ReviewItem): string | null {
+  if ("deal_id" in item && typeof item.deal_id === "string" && item.deal_id) return item.deal_id;
+  if ("open_url" in item && typeof item.open_url === "string" && item.open_url.startsWith("/deals?")) {
+    const deal = new URL(item.open_url, "https://doctorcre.invalid").searchParams.get("deal");
+    if (deal && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(deal)) return deal.toLowerCase();
+  }
+  return null;
+}
+
 function DraftReplyWithDoc({ item, proposal }: { item: ReviewItem; proposal: string }) {
   const email = replyEmail(item, proposal);
   if (!email) return null;
@@ -172,27 +198,121 @@ function ProposalSource({ proposal }: { proposal: Suggestion }) {
 function ReviewSource({
   review,
   answeredHeading,
+  dealId = null,
+  reviewHref = null,
+  canQuoteInReply = false,
+  allowQuoteActions = false,
+  onQuoteInReply,
 }: {
   review: Review | null;
   answeredHeading?: (id: string) => { id?: string; ref?: Ref<HTMLHeadingElement>; tabIndex?: number };
+  dealId?: string | null;
+  reviewHref?: string | null;
+  canQuoteInReply?: boolean;
+  allowQuoteActions?: boolean;
+  onQuoteInReply?: (quote: EmailQuoteSelection) => void;
 }) {
   const thread = review && "thread" in review ? review.thread : undefined;
+  const threadRef = useRef<HTMLElement>(null);
+  const toolbarRef = useRef<HTMLElement>(null);
+  const [selectedQuote, setSelectedQuote] = useState<EmailQuoteSelection | null>(null);
+
+  useEffect(() => {
+    if (!allowQuoteActions || !thread?.messages.length) {
+      setSelectedQuote(null);
+      return;
+    }
+    const readSelection = () => {
+      const selection = window.getSelection();
+      const extracted = extractEmailQuote(selection, threadRef.current, thread.messages, {
+        subject: thread.subject,
+        dealId,
+        reviewHref,
+      });
+      if (extracted) {
+        setSelectedQuote(extracted);
+        return;
+      }
+      // Keep the active quote toolbar while focus or click is inside the toolbar itself.
+      if (toolbarRef.current?.contains(document.activeElement)) return;
+      if (!selection || selection.isCollapsed) {
+        const anchor = selection?.anchorNode;
+        if (anchor && toolbarRef.current?.contains(anchor)) return;
+      }
+    };
+    document.addEventListener("selectionchange", readSelection);
+    return () => document.removeEventListener("selectionchange", readSelection);
+  }, [allowQuoteActions, thread, dealId, reviewHref]);
+
+  function captureSelection() {
+    if (!allowQuoteActions || !thread?.messages.length) return;
+    const extracted = extractEmailQuote(window.getSelection(), threadRef.current, thread.messages, {
+      subject: thread.subject,
+      dealId,
+      reviewHref,
+    });
+    if (extracted) setSelectedQuote(extracted);
+  }
+
   if (thread)
     return thread.messages.length ? (
-      <section className="home-email-thread" aria-label="Email thread">
+      <section
+        ref={threadRef}
+        className="home-email-thread"
+        aria-label="Email thread"
+        onMouseUp={captureSelection}
+        onKeyUp={captureSelection}
+        onTouchEnd={captureSelection}
+      >
         <h4>Email thread</h4>
         {thread.subject && <p>{sourceExcerptText(thread.subject)}</p>}
         {thread.messages.map(({ id, sender, occurredAt, body, folded, sendOutcome }) => (
-          <article key={id}>
+          <article key={id} id={`email-msg-${id}`} tabIndex={-1}>
             <h5 {...answeredHeading?.(id)}>
               From {sender || "unknown sender"} ·{" "}
               <time dateTime={occurredAt}>{threadDate.format(new Date(occurredAt))}</time>
             </h5>
             {sendOutcome && <SendOutcomeBadge outcome={sendOutcome.outcome} />}
-            <p>{sourceExcerptText(body)}</p>
-            {folded !== null && <EarlierText text={folded} />}
+            <p className="home-email-message-body" data-email-quote-source={id}>
+              {sourceExcerptText(body)}
+            </p>
+            {folded !== null && <EarlierText text={folded} messageId={id} />}
           </article>
         ))}
+        {allowQuoteActions && selectedQuote && (
+          <section ref={toolbarRef} className="home-quote-toolbar" aria-label="Selected email quote">
+            <p className="home-quote-toolbar-label">Selected from {selectedQuote.sender || "this email"}</p>
+            <blockquote>{selectedQuote.quote}</blockquote>
+            <div className="inbox-actions">
+              {canQuoteInReply && onQuoteInReply && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    onQuoteInReply(selectedQuote);
+                    setSelectedQuote(null);
+                    window.getSelection()?.removeAllRanges();
+                  }}
+                >
+                  Quote in reply
+                </button>
+              )}
+              <a className="btn" href={buildDocQuoteHref(selectedQuote)}>
+                Ask Doc about quote
+              </a>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setSelectedQuote(null);
+                  window.getSelection()?.removeAllRanges();
+                }}
+              >
+                Clear
+              </button>
+            </div>
+          </section>
+        )}
       </section>
     ) : (
       <p>The original email is unavailable.</p>
@@ -237,6 +357,7 @@ export function ReviewEvidence({ review }: { review: Review }) {
 type Props<Item extends ReviewItem> = {
   item: Item;
   readOnly?: boolean;
+  allowScheduleActions?: boolean;
   docLinkRequest: DocLinkRequest | undefined;
   client: ReviewClient<Item> | undefined;
   drafts: DraftEdits;
@@ -251,7 +372,7 @@ type Props<Item extends ReviewItem> = {
   position?: { at: number; of: number; next: (() => void) | undefined } | undefined;
   blockSwitching?(value: boolean): void;
   busy?(value: boolean): void;
-  confirmed?(item: Item | null, receipt?: TaskReceipt, snapshot?: Snapshot): void | Promise<void>;
+  confirmed?(item: Item | null, receipt?: TaskReceipt, snapshot?: Snapshot, keepOpen?: boolean): void | Promise<void>;
 };
 export function reviewDispositionLabel(state: Exclude<LinkedReview["state"], "active">, draft: boolean) {
   switch (state) {
@@ -267,6 +388,7 @@ export function reviewDispositionLabel(state: Exclude<LinkedReview["state"], "ac
 export function ReviewCard<Item extends ReviewItem>({
   item,
   readOnly = false,
+  allowScheduleActions = true,
   docLinkRequest,
   client,
   drafts,
@@ -309,6 +431,10 @@ export function ReviewCard<Item extends ReviewItem>({
     confirm(reason: string): void;
   } | null>(null);
   const [message, setMessage] = useState("");
+  const [replyQuote, setReplyQuote] = useState<EmailQuoteSelection | null>(null);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleZone, setScheduleZone] = useState<string | undefined>(undefined);
+  const [scheduleBusy, setScheduleBusy] = useState(false);
   const lock = useRef(false);
   const alive = useRef(true);
   const host = useRef<HTMLElement>(null);
@@ -316,7 +442,9 @@ export function ReviewCard<Item extends ReviewItem>({
   const sourceHeadingId = useId();
   const form = useRef<HTMLFormElement>(null);
   const draftSubject = useRef<HTMLInputElement>(null);
+  const draftBody = useRef<HTMLTextAreaElement>(null);
   const focusDraftSubject = useRef(false);
+  const focusDraftBody = useRef(false);
   const anchor = useRef(item);
   useEffect(() => {
     host.current?.focus();
@@ -421,10 +549,28 @@ export function ReviewCard<Item extends ReviewItem>({
     editDraft(draft);
   }
   useLayoutEffect(() => {
-    if (!editingDraft || !focusDraftSubject.current) return;
+    if (!editingDraft) return;
+    if (focusDraftBody.current) {
+      focusDraftBody.current = false;
+      draftBody.current?.focus();
+      return;
+    }
+    if (!focusDraftSubject.current) return;
     focusDraftSubject.current = false;
     draftSubject.current?.focus();
   }, [editingDraft]);
+  function quoteInReply(selection: EmailQuoteSelection) {
+    if (!draft || !canEditDraft || readOnly) return;
+    focusDraftBody.current = true;
+    setReplyQuote(selection);
+    editDraft({ subject: draft.subject, body: formatReplyQuote(selection, draft.body) });
+    if (draftBody.current) draftBody.current.focus();
+  }
+  function jumpToQuotedMessage(emailId: string) {
+    const target = host.current?.querySelector<HTMLElement>(`#email-msg-${CSS.escape(emailId)}`);
+    target?.scrollIntoView({ block: "start" });
+    target?.focus({ preventScroll: true });
+  }
   const canDeclineDraft = operations?.some((op) => op.verb === "dismiss-email-proposal");
   const editable =
     !readOnly && (state.phase === "ready" || state.phase === "editing" || state.phase === "proposal-refused");
@@ -465,7 +611,8 @@ export function ReviewCard<Item extends ReviewItem>({
       if (!alive.current) return;
       if (request.verb === "submit-email-draft" || request.verb === "dismiss-email-proposal") updateDraftEdits(null);
       if (request.verb === "submit-email-draft" || request.verb === "retry-engine-home-draft") setRefusedEvidence(null);
-      await confirmed?.(result.item, result.receipt, result.snapshot);
+      const scheduledSubmit = request.verb === "submit-email-draft" && typeof request.args.scheduled_for === "string";
+      await confirmed?.(result.item, result.receipt, result.snapshot, scheduledSubmit);
       if (!alive.current) return;
       if (
         request.verb === "decide-engine-home-proposal" &&
@@ -488,6 +635,21 @@ export function ReviewCard<Item extends ReviewItem>({
             ? ""
             : reviewDispositionLabel(request.args.decision === "accept" ? "done" : "dropped", false),
         );
+        return;
+      }
+      if (scheduledSubmit) {
+        const nextItem: Item =
+          result.item ??
+          Object.assign({}, anchor.current, {
+            source_version: String(result.saved_version ?? anchor.current.source_version ?? ""),
+          });
+        const refreshed = await client.load(nextItem);
+        if (!alive.current) return;
+        anchor.current = nextItem;
+        setScheduleOpen(false);
+        setReplyQuote(null);
+        setState({ phase: "ready", review: refreshed });
+        setMessage("");
         return;
       }
       if (result.snapshot && request.verb !== "edit-email-draft") {
@@ -566,6 +728,12 @@ export function ReviewCard<Item extends ReviewItem>({
           setMessage("");
           return;
         }
+        if (object(error) && object(error.payload) && error.payload.error === "pick_another_send_time") {
+          setScheduleOpen(true);
+          setState({ phase: "ready", review: detail });
+          setMessage("That time isn’t available in your time zone. Pick another send time.");
+          return;
+        }
         if (object(error) && object(error.payload) && error.payload.error === "draft_changed") {
           setState({
             phase: "conflict",
@@ -586,7 +754,7 @@ export function ReviewCard<Item extends ReviewItem>({
       busy?.(false);
     }
   }
-  function choose(op: Operation, dropReason?: string) {
+  function choose(op: Operation, dropReason?: string, scheduledFor?: string) {
     if (!review || !editable || lock.current || !form.current) return;
     if (writesDraftText(op.verb) && staleEdit) return;
     if (op.verb === "submit-email-draft" && evidence && !evidence.activityId) return;
@@ -601,6 +769,7 @@ export function ReviewCard<Item extends ReviewItem>({
             ...(review.attachments && { document_ids: review.attachments.map((row) => row.id) }),
             ...(review.correctRecipients && recipientFields(form.current)),
             ...(evidence?.activityId && { review_activity_id: evidence.activityId }),
+            ...(scheduledFor && { delivery_contract: "managed", scheduled_for: scheduledFor }),
           }),
       };
     if (op.verb === "dismiss-email-proposal") {
@@ -612,6 +781,72 @@ export function ReviewCard<Item extends ReviewItem>({
       input = { reason: explanation };
     }
     void run({ verb: op.verb, args: { ...op.args, ...input, idempotency_key: crypto.randomUUID() } }, review);
+  }
+  async function runScheduleAction(action: "send-now" | "cancel") {
+    if (
+      !client ||
+      !savedDraft?.draftId ||
+      savedDraft.draftVersion === undefined ||
+      lock.current ||
+      !allowScheduleActions
+    )
+      return;
+    lock.current = true;
+    setScheduleBusy(true);
+    busy?.(true);
+    setMessage("Waiting for server confirmation…");
+    try {
+      const receipt = await postScheduleAction(scheduleRequest, savedDraft.draftId, action, {
+        idempotency_key: crypto.randomUUID(),
+        version: savedDraft.draftVersion,
+      });
+      if (!alive.current) return;
+      const nextItem: Item = await client
+        .current(anchor.current)
+        .catch(() => Object.assign({}, anchor.current, { source_version: String(receipt.version) }));
+      if (!alive.current) return;
+      const refreshed = await client.load(nextItem);
+      if (!alive.current) return;
+      anchor.current = nextItem;
+      await confirmed?.(nextItem, undefined, undefined, true);
+      if (!alive.current) return;
+      setState({ phase: "ready", review: refreshed });
+      if (receipt.state === "cancelled") {
+        setMessage("Scheduled send cancelled. You can edit this reply again.");
+      } else if (receipt.state === "ready") {
+        setMessage("Sending now. Delivery is pending.");
+      } else if (receipt.state === "started") {
+        setMessage(
+          action === "cancel" ? "Sending already started, so it couldn’t be cancelled." : "Sending already started.",
+        );
+      } else if (receipt.state === "confirmed_sent") {
+        setMessage("This reply was already sent.");
+      } else {
+        setMessage("This reply failed to send.");
+      }
+    } catch (error: unknown) {
+      if (!alive.current) return;
+      const hm12 = refusedReplyEvidence(error, savedDraft.draftVersion);
+      if (hm12) {
+        setRefusedEvidence({ version: savedDraft.draftVersion, evidence: hm12 });
+        setState({ phase: "ready", review: savedDraft });
+        setMessage("");
+        return;
+      }
+      const status = object(error) && typeof error.status === "number" ? error.status : 0;
+      const payload = object(error) ? error.payload : null;
+      const classified = scheduleErrorText(status, payload);
+      if (classified.kind === "conflict") {
+        setState({ phase: "conflict", review: savedDraft, message: classified.message });
+        setMessage("");
+      } else {
+        setMessage(classified.message);
+      }
+    } finally {
+      lock.current = false;
+      setScheduleBusy(false);
+      busy?.(false);
+    }
   }
   function sendAgain() {
     if (!savedDraft || !delivery?.retry_eligible || !delivery.attempt_id || !editable || readOnly || lock.current)
@@ -808,6 +1043,15 @@ export function ReviewCard<Item extends ReviewItem>({
       <ReviewSource
         review={review}
         answeredHeading={(id) => (id === answeredId ? { id: sourceHeadingId, ref: sourceHeading, tabIndex: -1 } : {})}
+        dealId={reviewDealId(reviewedItem)}
+        reviewHref={
+          reviewedItem.item_id.startsWith("reply_draft:") || reviewedItem.item_id.startsWith("suggestion:")
+            ? `/inbox/card/${encodeURIComponent(reviewedItem.item_id)}`
+            : null
+        }
+        allowQuoteActions={Boolean(item.engine_marks && !readOnly)}
+        canQuoteInReply={Boolean(engineReply && canEditDraft && !readOnly)}
+        onQuoteInReply={quoteInReply}
       />
       {client && state.phase === "loading" && <p role="status">Loading current evidence…</p>}
       {(state.phase === "refused" || state.phase === "done") && <p role="status">{state.message}</p>}
@@ -921,6 +1165,7 @@ export function ReviewCard<Item extends ReviewItem>({
                 ) : (
                   !delivery &&
                   !evidence &&
+                  (!review.schedule || review.schedule.kind === "none") &&
                   !review.operations.some((op) => op.verb === "submit-email-draft") && (
                     <p>
                       Sending unavailable:{" "}
@@ -953,9 +1198,25 @@ export function ReviewCard<Item extends ReviewItem>({
                         required
                       />
                     </label>
+                    {replyQuote && (
+                      <div className="home-reply-quote-chip">
+                        <button type="button" className="btn" onClick={() => jumpToQuotedMessage(replyQuote.emailId)}>
+                          Jump to quoted email{replyQuote.sender ? ` (${replyQuote.sender})` : ""}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          aria-label="Remove quote reference"
+                          onClick={() => setReplyQuote(null)}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
                     <label>
                       Message
                       <textarea
+                        ref={draftBody}
                         aria-label="Message"
                         value={draft.body}
                         disabled={item.engine_marks ? !canEditDraft : !review.operations.length}
@@ -1089,7 +1350,50 @@ export function ReviewCard<Item extends ReviewItem>({
                 </button>
               );
             })}
+            {engineReply &&
+              !readOnly &&
+              savedDraft?.draftId &&
+              (!savedDraft.schedule || savedDraft.schedule.kind === "none") &&
+              operations?.some((op) => op.verb === "submit-email-draft") && (
+                <button
+                  type="button"
+                  aria-expanded={scheduleOpen}
+                  disabled={!editable || Boolean(staleEdit) || Boolean(evidence && !evidence.activityId)}
+                  onClick={() => setScheduleOpen((open) => !open)}
+                >
+                  Send later
+                </button>
+              )}
           </div>
+          {scheduleOpen &&
+            engineReply &&
+            !readOnly &&
+            savedDraft?.draftId &&
+            operations?.find((op) => op.verb === "submit-email-draft") && (
+              <SendLaterPicker
+                draftId={savedDraft.draftId}
+                disabled={!editable || waiting || Boolean(staleEdit) || Boolean(evidence && !evidence.activityId)}
+                request={scheduleRequest}
+                onClose={() => setScheduleOpen(false)}
+                onApprove={(preview) => {
+                  const submitOp = operations.find((op) => op.verb === "submit-email-draft");
+                  if (!submitOp) return;
+                  setScheduleZone(preview.time_zone);
+                  setScheduleOpen(false);
+                  choose(submitOp, undefined, preview.scheduled_for);
+                }}
+              />
+            )}
+          {savedDraft?.schedule && savedDraft.schedule.kind !== "none" && (
+            <ScheduledSendStatus
+              schedule={savedDraft.schedule}
+              timeZone={scheduleZone}
+              busy={waiting || scheduleBusy}
+              canControl={allowScheduleActions && state.phase !== "conflict" && state.phase !== "uncertain"}
+              onSendNow={() => void runScheduleAction("send-now")}
+              onCancel={() => void runScheduleAction("cancel")}
+            />
+          )}
           {!proposalLed && proposals.length > 0 && <fieldset disabled={!editable}>{suggestionFields}</fieldset>}
         </form>
       )}

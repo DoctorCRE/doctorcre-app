@@ -1,6 +1,7 @@
 import { sendOutcome } from "../send-outcome.ts";
 import { type EmailThread, emailThread } from "./email-thread.ts";
 import { type CardReview, type InboxItem, object, type ReviewItem, type ReviewRequest } from "./inbox.tsx";
+import { deriveScheduleState, parseReplyRelease } from "./reply-schedule.ts";
 
 type Rpc = (name: string, args: unknown, signal?: AbortSignal) => Promise<unknown>;
 const string = (value: unknown) => (typeof value === "string" ? value : null);
@@ -372,6 +373,7 @@ function parseDraft(value: Record<string, unknown>, itemId: string, id: string):
   const recipients = typeof to === "string" && to && typeof cc === "string" && cc ? { to: [to], cc: [cc] } : null;
   const delivery = sendOutcome(value.send_outcome);
   const exactDelivery = delivery?.draft_id === id && delivery.version === version ? delivery : null;
+  const schedule = deriveScheduleState(parseReplyRelease(value.release));
   const evidence =
     value.review_required === true
       ? replyEvidence(object(value.review_block) ? value.review_block : {}, value.review_activity_id)
@@ -401,7 +403,10 @@ function parseDraft(value: Record<string, unknown>, itemId: string, id: string):
         ...(evidence || (status === "pending" && !attachments.length) ? { delivery_contract: "managed" } : {}),
       },
     });
-  const statusMessage = exactDelivery || evidence ? null : draftStatus(status, failure);
+  const statusMessage =
+    exactDelivery || evidence || schedule.kind === "waiting" || schedule.kind === "releasing"
+      ? null
+      : draftStatus(status, failure);
   const thread = emailThread(value);
   const sourceActivityId = object(value.source_activity) ? string(value.source_activity.id) : null;
   return {
@@ -412,6 +417,8 @@ function parseDraft(value: Record<string, unknown>, itemId: string, id: string):
       source_version: String(version),
       operations: operations.map((op) => op.verb),
     },
+    draftId: id,
+    draftVersion: version,
     subject,
     body,
     recipients,
@@ -426,6 +433,7 @@ function parseDraft(value: Record<string, unknown>, itemId: string, id: string):
     statusMessage,
     sendOutcome: exactDelivery,
     reviewEvidence: evidence,
+    schedule,
   };
 }
 
@@ -457,6 +465,7 @@ export async function saveEngineReview(rpc: Rpc, item: ReviewItem, request: Revi
     document_ids,
     review_activity_id,
     delivery_contract,
+    scheduled_for,
     previous_attempt_id,
     attempt_id,
   } = args;
@@ -476,7 +485,8 @@ export async function saveEngineReview(rpc: Rpc, item: ReviewItem, request: Revi
                 subject,
                 body,
                 document_ids,
-                delivery_contract,
+                delivery_contract: typeof scheduled_for === "string" ? "managed" : delivery_contract,
+                ...(typeof scheduled_for === "string" && { scheduled_for }),
                 review_activity_id,
               })
             : null;

@@ -80,7 +80,14 @@ export async function bootInbox(host: HTMLElement) {
         return result.payload;
       };
     }
-    if (location.pathname === "/") await sibling("./app-shell.js");
+    if (location.pathname === "/") {
+      await sibling("./app-shell.js");
+      void Promise.all([sibling("./shell.js"), sibling("./client.js")])
+        .then(async ([{ mountNotificationBadge }, { createClient }]) =>
+          mountNotificationBadge(await createClient(boot.mode, boot.options)),
+        )
+        .catch(() => {});
+    }
     mountInbox(host, createInboxClient(rpc), docLinkRequest, privateDraft, actor);
   } catch {
     host.replaceChildren();
