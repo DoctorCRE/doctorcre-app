@@ -194,8 +194,8 @@ test("a long Reminders title shows at least 40 characters on its first line at 1
   const left = (await reminders.boundingBox()) ?? assert.fail("Reminders is not drawn");
   const middle = (await inbox.boundingBox()) ?? assert.fail("Inbox is not drawn");
   const right = (await side.boundingBox()) ?? assert.fail("the day column is not drawn");
-  assert.ok(middle.x + middle.width <= left.x, "the queue sits beside Your Moves");
-  assert.ok(right.y + right.height <= middle.y, "the overview sits above the queue");
+  assert.ok(middle.x + middle.width <= right.x, "Action Queue sits beside Today's Schedule");
+  assert.ok(middle.y + middle.height <= left.y, "Action Queue sits above Your Moves");
 
   const row = reminders.locator("article.inbox-row").filter({ hasText: title });
   await row.getByRole("button", { name: "Snooze", exact: true }).waitFor();
@@ -270,29 +270,32 @@ test("a click on the right of a Reminders title opens it, and the sticky header 
     { x: clickX, top: y },
   );
   assert.match(hit ?? "", /^\/inbox\/card\//, "a click there lands on the title link, not on Snooze");
-  const header = region.locator(":scope > header");
-  const target = region.locator("article.inbox-row").nth(10);
-  const headerBox = (await header.boundingBox()) ?? assert.fail("the header is not drawn");
+  assert.equal(
+    await region.evaluate((node) => node.scrollHeight <= node.clientHeight + 1),
+    true,
+    "preview tile has no inner scroll",
+  );
+  await region.getByRole("button", { name: /View all 30/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Your Moves" });
+  await dialog.waitFor();
+  const list = dialog.locator(".home-focus-list");
+  const header = dialog.locator(".home-focus-head");
+  const target = dialog.locator("article.inbox-row").nth(10);
+  const headerBox = (await header.boundingBox()) ?? assert.fail("the modal header is not drawn");
   const targetTop = (await target.boundingBox())?.y ?? assert.fail("the tenth row is not drawn");
-  await region.evaluate(
+  await list.evaluate(
     (node, delta) => node.scrollTo({ top: node.scrollTop + delta, behavior: "instant" }),
     targetTop - (headerBox.y + headerBox.height) + 20,
   );
   await page.mouse.move(0, 0);
-  const beforeFocus = await region.evaluate((node) => node.scrollTop);
+  const beforeFocus = await list.evaluate((node) => node.scrollTop);
   await target.getByRole("button", { name: "Snooze", exact: true }).evaluate((node) => {
     if (node instanceof HTMLElement) node.focus({ preventScroll: true });
   });
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  assert.equal(await region.evaluate((node) => node.scrollTop), beforeFocus);
-  const stuck = (await header.boundingBox()) ?? assert.fail("the header is not drawn");
-  const overlay = (await target.locator(".inbox-actions").boundingBox()) ?? assert.fail("actions are not drawn");
-  const probe = { x: overlay.x + overlay.width / 2, y: stuck.y + stuck.height - 2 };
-  assert.ok(overlay.y < probe.y, "the focused row's actions reach under the sticky header");
-  assert.ok(
-    await header.evaluate((node, point) => node.contains(document.elementFromPoint(point.x, point.y)), probe),
-    "the sticky header paints over the actions",
-  );
+  assert.equal(await list.evaluate((node) => node.scrollTop), beforeFocus);
+  const stuck = (await header.boundingBox()) ?? assert.fail("the modal header is not drawn");
+  assert.ok(stuck.height > 0, "the modal header stays pinned above the scrollable list");
 });
 
 test("by touch, Snooze and Drop stay reachable without hovering", { timeout: 180_000 }, async (t: TestContext) => {

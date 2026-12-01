@@ -95,12 +95,14 @@ export function dealsAtAGlance(board: unknown, rules: BoardRules) {
   if (!record(board) || !Array.isArray(board.deals)) throw Error("Deals unavailable");
   const { columns } = rules.groupByColumn(rules.localDeals(board.deals));
   const open = columns.flatMap((column) => column.deals);
+  const attention = open.flatMap((deal) => {
+    const missingNextStep = rules.missingNextStep(deal);
+    const reason = rules.attentionReason(deal) ?? (missingNextStep ? "No next step set." : null);
+    return reason ? [{ id: deal.id, name: rules.dealName(deal.name), reason, missingNextStep }] : [];
+  });
   return {
     phases: columns.map(({ slug, label, deals }) => ({ slug, label, count: deals.length })),
-    attention: open.flatMap((deal) => {
-      const reason = rules.attentionReason(deal) ?? (rules.missingNextStep(deal) ? "No next step set." : null);
-      return reason ? [{ id: deal.id, name: rules.dealName(deal.name), reason }] : [];
-    }),
-    missingNextStep: open.filter(rules.missingNextStep).length,
+    attention,
+    missingNextStep: attention.filter((deal) => deal.missingNextStep).length,
   };
 }

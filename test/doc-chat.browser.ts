@@ -1071,6 +1071,16 @@ function waitingChat(t: TestContext) {
   });
 }
 
+async function openWaitingChat(page: Awaited<ReturnType<typeof waitingChat>>["page"], origin: string) {
+  const initialShares = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/engine/doc/shares",
+  );
+  const initialLink = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/engine/doc/link");
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  await expect(page.getByText(/^Doc is working · /)).toBeVisible();
+  await Promise.all([initialShares, initialLink]);
+}
+
 test("Back reloads Ask Doc once and a failed session check cannot read the saved chat", async (t) => {
   const { page, origin } = await waitingChat(t);
   await pausedClock(page, new Date(created_at));
@@ -1113,8 +1123,7 @@ test("Back reloads Ask Doc once and a failed session check cannot read the saved
 test("A visible Ask Doc chat can receive its answer after three idle hours", async (t) => {
   const { page, origin } = await waitingChat(t);
   await pausedClock(page, new Date(created_at));
-  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
-  await expect(page.getByText(/^Doc is working · /)).toBeVisible();
+  await openWaitingChat(page, origin);
 
   const reads = await page.evaluateHandle(
     ({ detailPath, conversation, queuedTurn, answered }) => {
@@ -1196,8 +1205,7 @@ test("An unavailable chat keeps the unsent question and other recent chats for t
 test("Ask Doc retries an exhausted read after a quick tab return with input", async (t) => {
   const { page, origin } = await waitingChat(t);
   await pausedClock(page, new Date(created_at));
-  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
-  await expect(page.getByText(/^Doc is working · /)).toBeVisible();
+  await openWaitingChat(page, origin);
 
   await page.clock.runFor(500);
   await page.evaluate(() => {

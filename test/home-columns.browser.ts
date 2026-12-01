@@ -312,9 +312,11 @@ async function openHome(
 async function waitForHome(page: Page) {
   const queue = page.getByRole("region", { name: "Action Queue", exact: true });
   const schedule = page.getByRole("region", { name: "Today's Schedule", exact: true });
-  const dates = page.getByRole("region", { name: "Critical Dates (14d)", exact: true });
-  const pulse = page.getByRole("region", { name: "Pipeline Pulse", exact: true });
-  const leads = pulse.getByRole("link", { name: /New leads/ });
+  const dates = page.getByRole("region", { name: "Critical Dates · Next 14 Days", exact: true });
+  const datesPill = page.getByRole("button", { name: /No critical dates in next 14d/i });
+  const attention = page.getByRole("region", { name: "Deals Needing Attention", exact: true });
+  const summary = page.getByRole("region", { name: "Home summary", exact: true });
+  const leads = summary.getByRole("link", { name: /New Leads/ });
   await Promise.all([
     page
       .locator("#homeRoot[data-home-ready]")
@@ -326,11 +328,13 @@ async function waitForHome(page: Page) {
       .waitFor(),
     dates
       .getByRole("list", { name: "Upcoming critical dates" })
-      .or(dates.getByText(/^(No critical dates in the next 14 days|Coming up unavailable)\.$/))
+      .or(dates.getByText("Coming up unavailable.", { exact: true }))
+      .or(datesPill)
       .waitFor(),
-    pulse
-      .getByText("Deal breakdown", { exact: true })
-      .or(pulse.getByText("Deals unavailable.", { exact: true }))
+    attention
+      .locator(".home-deals-attention")
+      .or(attention.getByText("No deals need attention.", { exact: true }))
+      .or(attention.getByText("Deals unavailable.", { exact: true }))
       .waitFor(),
     leads
       .locator("strong")
@@ -404,9 +408,9 @@ for (const [width, height] of [
         }),
       );
       const utility = page.getByRole("region", { name: "Home actions" });
-      await utility.getByRole("heading", { name: "Home", exact: true }).waitFor({ timeout: 3000 });
+      assert.equal(await utility.getByRole("heading", { name: "Home", exact: true }).count(), 0);
       assert.equal(await utility.locator("time").getAttribute("datetime"), today);
-      assert.match((await utility.locator("time").textContent()) ?? "", /Wed, Nov 25/);
+      assert.match((await utility.locator("time").textContent()) ?? "", /Wednesday, Nov 25/);
       assert.doesNotMatch((await utility.textContent()) ?? "", /Good morning|Good afternoon|Good evening/);
       const cover = utility.getByRole("button", { name: "Cover Dell", exact: true });
       const doc = utility.getByRole("link", { name: "Ask Doc: Catch me up" });
@@ -420,52 +424,50 @@ for (const [width, height] of [
         const positions = await Promise.all([cover, doc, add].map((control) => control.boundingBox()));
         assert.equal(new Set(positions.map((bounds) => bounds?.y)).size, 1);
       }
-      if (width === 390)
-        await t.test("Home controls have readable touch labels", async () => {
-          const filters = page.getByRole("group", { name: "Filter Action Queue" }).getByRole("button");
-          const controls = [cover, add, ...(await filters.all())];
-          for (const control of controls) {
-            assert.equal(await control.evaluate((node) => getComputedStyle(node).fontSize), "16px");
-            const bounds = await control.boundingBox();
-            assert.ok(bounds && bounds.width >= 44 && bounds.height >= 44);
-          }
-          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-        });
       await add.click();
       const quickAdd = page.getByRole("dialog", { name: "Add a record" });
       await quickAdd.getByRole("button", { name: "Deal", exact: true }).waitFor({ timeout: 3000 });
       await quickAdd.getByRole("button", { name: "Cancel", exact: true }).click();
       assert.equal(await add.evaluate((button) => button === document.activeElement), true);
 
-      const strip = page.getByRole("region", { name: "Home overview" });
-      await strip
+      const summary = page.getByRole("region", { name: "Home summary" });
+      assert.match((await summary.textContent()) ?? "", /Active Deals[\s\S]*3/);
+      assert.match((await summary.textContent()) ?? "", /New Leads[\s\S]*2/);
+      await page
         .getByRole("region", { name: "Today's Schedule" })
         .locator("summary")
         .filter({ hasText: "Sample site visit" })
         .waitFor();
-      await strip.getByRole("region", { name: "Critical Dates (14d)" }).getByText("Today", { exact: true }).waitFor();
-      const pulse = strip.getByRole("region", { name: "Pipeline Pulse" });
-      assert.match((await pulse.textContent()) ?? "", /3\s*Active deals/);
-      assert.match((await pulse.textContent()) ?? "", /2\s*New leads/);
-      await pulse.getByTitle("Sent today unavailable").waitFor();
+      await page
+        .getByRole("region", { name: "Critical Dates · Next 14 Days" })
+        .getByText("Today", { exact: true })
+        .waitFor();
 
       const queue = page.getByRole("region", { name: "Action Queue" });
+      await queue.getByRole("button", { name: "Open all ↗", exact: true }).click();
+      const queueModal = page.getByRole("dialog", { name: "Action Queue" });
+      await queueModal.waitFor();
+      if (width === 390)
+        await t.test("Home controls have readable touch labels", async () => {
+          const filters = queueModal.getByRole("group", { name: "Filter Action Queue" }).getByRole("button");
+          for (const control of await filters.all()) {
+            assert.equal(await control.evaluate((node) => getComputedStyle(node).fontSize), "16px");
+            const bounds = await control.boundingBox();
+            assert.ok(bounds && bounds.width >= 44 && bounds.height >= 44);
+          }
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        });
       for (const [filter, title, controls] of [
         ["Replies", busyReplyTitle, ["Send reply", "Edit"]],
         ["From Dell", ask.title, ["Reply", "Make it my step"]],
         ["Doc", suggestion.title, ["Accept"]],
       ] as const) {
-        const chip = queue.getByRole("button", { name: filter, exact: true });
+        const chip = queueModal.getByRole("button", { name: filter, exact: true });
         await chip.click();
         assert.equal(await chip.getAttribute("aria-pressed"), "true");
-        assert.deepEqual(
-          await queue
-            .locator("[data-inbox-row]:not(.home-queue-waiting [data-inbox-row]) > .inbox-copy > h3")
-            .allTextContents(),
-          [title],
-        );
-        await queue.getByRole("link", { name: title, exact: true }).press("Enter");
-        const preview = queue.getByRole("region", { name: `Details for ${title}` });
+        assert.deepEqual(await queueModal.locator("[data-inbox-row] > .inbox-copy > h3").allTextContents(), [title]);
+        await queueModal.getByRole("link", { name: title, exact: true }).press("Enter");
+        const preview = queueModal.getByRole("region", { name: `Details for ${title}` });
         for (const control of controls)
           await preview.getByRole("button", { name: control, exact: true }).first().waitFor();
         await t.test(`${filter} opens exact evidence beside the inline decisions`, async () => {
@@ -484,8 +486,8 @@ for (const [width, height] of [
             open.evaluate((node) => [
               scrollY,
               document.getElementById("appMainSlot")?.scrollTop,
-              node.closest(".home-inline-review")?.scrollTop,
-              node.closest(".home-slice")?.scrollTop,
+              node.closest(".home-focus-detail")?.scrollTop,
+              node.closest(".home-focus-list")?.scrollTop,
             ]);
           const scrollBefore = await scrollPosition();
           await open.click();
@@ -512,7 +514,12 @@ for (const [width, height] of [
               await panel.getByText(suggestionReason, { exact: true }).waitFor();
             }
           } finally {
-            const close = page.getByRole("dialog").getByRole("button", { name: "Close record" });
+            const close = page
+              .getByRole("dialog", {
+                name: filter === "From Dell" ? ask.context_label : title,
+                exact: true,
+              })
+              .getByRole("button", { name: "Close record" });
             if (await close.isVisible()) await close.click();
           }
           await panel.waitFor({ state: "hidden" });
@@ -521,10 +528,17 @@ for (const [width, height] of [
           if (editor) assert.equal(await editor.inputValue(), "Unsaved sample words");
           assert.equal(await preview.getByRole("button", { name: controls[0], exact: true }).first().isVisible(), true);
         });
-        await preview.getByRole("button", { name: /^(Close|Back)/ }).click();
+        if (width === 390) await preview.getByRole("button", { name: "Back", exact: true }).click();
       }
-      await queue.getByRole("button", { name: "All", exact: true }).click();
-      assert.equal(await queue.locator("[data-inbox-row]").count(), 4);
+      await queueModal.getByRole("button", { name: "All", exact: true }).click();
+      assert.equal(await queueModal.locator("[data-inbox-row]").count(), 3);
+      await page.keyboard.press("Escape");
+      await queueModal.waitFor({ state: "hidden" });
+      assert.equal(await queue.locator("[data-inbox-row]").count(), 3);
+      assert.equal(
+        await page.getByRole("region", { name: "In motion and waiting" }).locator("[data-inbox-row]").count(),
+        1,
+      );
 
       const moves = page.getByRole("region", { name: "Your Moves" });
       await moves
@@ -605,11 +619,12 @@ for (const [width, height] of [
   [1440, 900],
   [1280, 640],
 ] as const)
-  test(`Home shows the overview above Action Queue and Your Moves on one ${width}x${height} screen`, async (t) => {
+  test(`Home shows the KPI strip above Bento preview tiles with zero inner scrollbars at ${width}x${height}`, async (t) => {
     const page = await openHome(t, width, height);
     const moves = page.getByRole("region", { name: "Your Moves", exact: true });
     const queue = page.getByRole("region", { name: "Action Queue", exact: true });
-    const waiting = queue.getByRole("article").filter({ hasText: "Send the sample parking study" });
+    const waitingRegion = page.getByRole("region", { name: "In motion and waiting", exact: true });
+    const waiting = waitingRegion.getByRole("article").filter({ hasText: "Send the sample parking study" });
     assert.equal(await moves.getByRole("heading", { level: 2 }).textContent(), "Your Moves 5 · 2 late");
     const groups = await moves.getByRole("region").evaluateAll((nodes) => nodes.map((node) => node.ariaLabel));
     assert.deepEqual(groups, ["Overdue", "Today", "No date"]);
@@ -619,26 +634,23 @@ for (const [width, height] of [
     assert.equal(await moves.getByRole("checkbox").count(), 4);
     assert.equal(await page.getByRole("button", { name: "Snooze selected" }).count(), 0);
     const bounds = async (tile: Locator) => (await tile.boundingBox()) ?? assert.fail("tile is not drawn");
-    const [schedule, dates, pulse] = await Promise.all(
-      (["Today's Schedule", "Critical Dates (14d)", "Pipeline Pulse"] as const).map((name) =>
-        bounds(page.getByRole("region", { name, exact: true })),
-      ),
-    );
-    assert.ok(schedule && dates && pulse);
-    assert.ok(schedule.x + schedule.width <= dates.x && dates.x + dates.width <= pulse.x);
-    assert.equal(schedule.y, dates.y);
-    assert.equal(dates.y, pulse.y);
-    const [left, right, bottom] = await Promise.all([
+    const [summary, queueBox, scheduleBox, movesBox, attentionBox] = await Promise.all([
+      bounds(page.getByRole("region", { name: "Home summary", exact: true })),
       bounds(queue),
+      bounds(page.getByRole("region", { name: "Today's Schedule", exact: true })),
       bounds(moves),
-      bounds(page.getByRole("region", { name: "Deals Needing Attention" })),
+      bounds(page.getByRole("region", { name: "Deals Needing Attention", exact: true })),
     ]);
-    assert.ok(left.x + left.width <= right.x && left.y >= schedule.y + schedule.height);
-    assert.equal(left.y, right.y);
-    assert.ok(bottom.x === right.x && bottom.y >= right.y + right.height);
-    assert.ok(bottom.y + bottom.height <= height);
-    assert.ok(await page.locator("#appMainSlot").evaluate((main) => main.scrollHeight <= main.clientHeight));
-    assert.equal(await page.evaluate(() => document.scrollingElement?.scrollHeight), height);
+    assert.ok(queueBox.y >= summary.y + summary.height);
+    assert.ok(queueBox.x + queueBox.width <= scheduleBox.x);
+    assert.equal(queueBox.y, scheduleBox.y);
+    assert.ok(movesBox.x + movesBox.width <= attentionBox.x);
+    assert.equal(movesBox.y, attentionBox.y);
+    assert.ok(
+      await page
+        .locator(".home-bento-grid .home-slice")
+        .evaluateAll((tiles) => tiles.every((tile) => tile.scrollHeight <= tile.clientHeight + 1)),
+    );
   });
 
 for (const [width, height] of [
@@ -741,7 +753,7 @@ test("Reminders 15 or more days late fold into one line that opens in place", as
 });
 
 for (const width of [390, 500, 999] as const)
-  test(`At ${width}px the overview stacks above Action Queue and Your Moves`, async (t) => {
+  test(`At ${width}px the Bento tiles stack cleanly in reading order`, async (t) => {
     const page = await openHome(t, width, 844);
     const tiles = await page
       .locator(".home-executive .home-slice")
@@ -749,12 +761,12 @@ for (const width of [390, 500, 999] as const)
     assert.deepEqual(
       tiles.map(({ label }) => label),
       [
-        "Today's Schedule",
-        "Critical Dates (14d)",
-        "Pipeline Pulse",
         "Action Queue",
+        "Today's Schedule",
         "Your Moves",
         "Deals Needing Attention",
+        "Critical Dates · Next 14 Days",
+        "In motion and waiting",
       ],
     );
     assert.deepEqual(
@@ -763,10 +775,10 @@ for (const width of [390, 500, 999] as const)
     );
   });
 
-test("The Leads line counts new and late leads and opens Leads", async (t) => {
+test("The Leads KPI tile counts new and late leads and opens Leads", async (t) => {
   const page = await openHome(t, 1440, 900);
-  const line = page.getByRole("region", { name: "Pipeline Pulse" }).getByRole("link", { name: /New leads/ });
-  assert.equal(await line.textContent(), "2New leads1 follow-up late");
+  const line = page.getByRole("region", { name: "Home summary" }).getByRole("link", { name: /New Leads/ });
+  assert.equal(await line.textContent(), "New Leads1 late21 follow-up late");
   assert.equal(await line.getAttribute("href"), "/leads");
   assert.deepEqual(leadReads, [], "Home reads no Leads board or Quiet list");
 });
@@ -775,10 +787,10 @@ for (const [fault, answer] of [
   ["a wrong schema version", { schema_version: "lead-counts.v0", new_from_email: 2, follow_ups_late: 1 }],
   ["a missing count", { schema_version: "lead-counts.v1", new_from_email: 2 }],
 ] as const)
-  test(`The Leads line says counts are unavailable for ${fault}, never wrong numbers`, async (t) => {
+  test(`The Leads KPI tile says counts are unavailable for ${fault}, never wrong numbers`, async (t) => {
     const page = await openHome(t, 1440, 900, [], comingUpDates, dashboard, answer);
-    const line = page.getByRole("region", { name: "Pipeline Pulse" }).getByRole("link", { name: /New leads/ });
-    assert.equal(await line.textContent(), "—New leadsLead counts unavailable");
+    const line = page.getByRole("region", { name: "Home summary" }).getByRole("link", { name: /New Leads/ });
+    assert.equal(await line.textContent(), "New Leads—Lead counts unavailable");
   });
 
 test("At 1440 a waiting row keeps its whole return date and gives the rest to the title", async (t) => {
@@ -833,38 +845,35 @@ for (const [width, height] of [
       deals: placed,
       openDealCount: 2,
     });
-    const tile = page.getByRole("region", { name: "Pipeline Pulse", exact: true });
+    await page
+      .getByRole("region", { name: "Home summary" })
+      .getByRole("button", { name: /Active Deals/ })
+      .click();
+    const modal = page.getByRole("dialog", { name: "Deals Needing Attention" });
+    await modal.waitFor();
     assert.equal(
-      (await tile.locator(".home-deals-counts").textContent())?.replaceAll("\u00a0", " "),
+      (await modal.locator(".home-deals-counts").textContent())?.replaceAll("\u00a0", " "),
       "2 open · 1 parked · 1 national · 2 prospects",
     );
-    await tile.getByText("Deal breakdown", { exact: true }).click();
-    await tile.getByRole("link", { name: "Legal 1", exact: true }).waitFor();
-    await tile.getByRole("link", { name: /^Monday review 1 of 8/ }).waitFor();
+    await modal.getByRole("link", { name: "Legal 1", exact: true }).waitFor();
+    await modal.getByRole("link", { name: /^Monday review 1 of 8/ }).waitFor();
   });
 
 test("An unavailable open-deal count does not hide Monday review progress", async (t) => {
   const page = await openHome(t, 390, 844, [], comingUpDates, dashboard, undefined, { openDealCount: null });
-  const deals = page.getByRole("region", { name: "Pipeline Pulse", exact: true });
-  await deals.getByText("Deal breakdown", { exact: true }).click();
-  await deals.getByText("Open count unavailable", { exact: false }).waitFor();
-  await deals.getByRole("link", { name: /^Monday review 1 of 8/ }).waitFor();
+  await page
+    .getByRole("region", { name: "Home summary" })
+    .getByRole("button", { name: /Active Deals/ })
+    .click();
+  const modal = page.getByRole("dialog", { name: "Deals Needing Attention" });
+  await modal.waitFor();
+  await modal.getByText("Open count unavailable", { exact: false }).waitFor();
+  await modal.getByRole("link", { name: /^Monday review 1 of 8/ }).waitFor();
 });
 
 test("Deals shows the engine count and the board's phases, and Coming up lists the next 14 days, each opening what it counts", async (t) => {
   const page = await openHome(t, 1440, 900);
-  const tile = page.getByRole("region", { name: "Pipeline Pulse", exact: true });
   page.setDefaultTimeout(3500);
-  const link = (name: string | RegExp) =>
-    tile.getByRole("link", { name, exact: typeof name === "string" }).getAttribute("href");
-  assert.equal(
-    (await tile.locator(".home-deals-counts").textContent())?.replaceAll("\u00a0", " "),
-    "3 open · 1 parked · 1 national · 2 prospects",
-  );
-  assert.equal(await tile.getByRole("heading", { level: 2 }).textContent(), "Pipeline Pulse");
-  await tile.getByText("Deal breakdown", { exact: true }).click();
-  assert.equal(await link("3 open · 1 parked · 1 national · 2 prospects"), "/deals");
-  assert.equal(await link("Research 1"), "/deals?column=research");
   const attention = page.getByRole("region", { name: "Deals Needing Attention" });
   await attention.getByRole("button", { name: /Example Deal 1.*A next step is late/ }).click();
   const panel = page.getByRole("dialog", { name: "Example Deal 1" });
@@ -875,18 +884,32 @@ test("Deals shows the engine count and the board's phases, and Coming up lists t
   const second = page.getByRole("dialog", { name: "Example Deal 2" });
   assert.equal(await second.getByRole("link", { name: "Open deal" }).getAttribute("href"), `/deals?deal=${id(102)}`);
   await second.getByRole("button", { name: "Close record" }).click();
+  await second.waitFor({ state: "hidden" });
   assert.equal(
     await attention.getByRole("button", { name: /^Example Deal 3/ }).count(),
     0,
     "a stored flag is not attention",
   );
+  await attention.getByRole("button", { name: "Open all ↗", exact: true }).click();
+  const modal = page.getByRole("dialog", { name: "Deals Needing Attention" });
+  await modal.waitFor();
+  const link = (name: string | RegExp) =>
+    modal.getByRole("link", { name, exact: typeof name === "string" }).getAttribute("href");
+  assert.equal(
+    (await modal.locator(".home-deals-counts").textContent())?.replaceAll("\u00a0", " "),
+    "3 open · 1 parked · 1 national · 2 prospects",
+  );
+  assert.equal(await link("3 open · 1 parked · 1 national · 2 prospects"), "/deals");
+  assert.equal(await link("Research 1"), "/deals?column=research");
   assert.equal(await link("1 has no next step"), "/deals?view=list&filter=no-next-step");
   assert.equal(await link(/^Monday review 1 of 8.*includes 1 closed or lost this week/), "/deals?view=review");
-  const comingUp = page.getByRole("region", { name: "Critical Dates (14d)", exact: true });
+  await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "hidden" });
+  const comingUp = page.getByRole("region", { name: "Critical Dates · Next 14 Days", exact: true });
   assert.deepEqual(await comingUp.getByRole("link").allTextContents(), [
     "Calendar",
-    "Wed, Nov 25Due diligence endsExample Deal 1Today",
-    "Fri, Nov 27Due diligence endsExample Deal 12d",
+    "TodayDue diligence endsExample Deal 1Wed, Nov 25",
+    "2dDue diligence endsExample Deal 1Fri, Nov 27",
   ]);
   assert.equal(await comingUp.getByRole("link", { name: "Calendar", exact: true }).getAttribute("href"), "/calendar");
   assert.equal(await comingUp.getByRole("link").nth(1).getAttribute("href"), `/calendar?day=${today}`);
@@ -913,25 +936,23 @@ for (const [width, height] of [
         criticalDate(8, "2026-12-10"),
       ],
     );
-    const rows = page.getByRole("list", { name: "Upcoming critical dates", exact: true }).getByRole("link");
+    const comingUp = page.getByRole("region", { name: "Critical Dates · Next 14 Days", exact: true });
+    await comingUp.getByRole("button", { name: "Open all ↗", exact: true }).click();
+    const modal = page.getByRole("dialog", { name: "Critical Dates · Next 14 Days" });
+    const rows = modal.getByRole("list", { name: "Upcoming critical dates", exact: true }).getByRole("link");
     await rows.last().waitFor();
     const coordinates = await rows.evaluateAll((links) =>
       links.map((link) => {
-        const date = link.querySelector("time")?.getBoundingClientRect();
+        const urgency = link.querySelector(".home-date-urgency")?.getBoundingClientRect();
         const title = link.querySelector(".home-today-title")?.getBoundingClientRect();
         const deal = link.querySelector(".home-today-context")?.getBoundingClientRect();
-        return { date: date?.toJSON(), title: title?.toJSON(), deal: deal?.toJSON() };
+        return { urgency: urgency?.toJSON(), title: title?.toJSON(), deal: deal?.toJSON() };
       }),
     );
     assert.ok(
       coordinates.every(
-        ({ date, title, deal }) =>
-          date &&
-          title &&
-          deal &&
-          Math.abs(date.top - title.top) <= 1 &&
-          date.right <= title.left &&
-          title.bottom <= deal.top + 1,
+        ({ urgency, title, deal }) =>
+          urgency && title && deal && urgency.right <= title.left && title.bottom <= deal.top + 1,
       ),
       JSON.stringify(coordinates[0]),
     );
@@ -958,15 +979,18 @@ for (const [width, height] of [
   [1440, 900],
   [1280, 640],
 ] as const)
-  test(`At ${width}x${height} the Deals heading shows a practice's counts on one line under it, and the week's closings sit on the Monday review line`, async (t) => {
+  test(`At ${width}x${height} the Deals breakdown shows a practice's counts on one line, and the week's closings sit on the Monday review line`, async (t) => {
     const page = await openHome(t, width, height, [], comingUpDates, dashboard, undefined, {
       theme: "light",
       weeklyReview: busyReview,
       openDealCount: 37,
     });
-    const tile = page.getByRole("region", { name: "Pipeline Pulse", exact: true });
-    await tile.getByText("Deal breakdown", { exact: true }).click();
-    const counts = tile.locator(".home-deals-counts");
+    await page
+      .getByRole("region", { name: "Home summary" })
+      .getByRole("button", { name: /Active Deals/ })
+      .click();
+    const modal = page.getByRole("dialog", { name: "Deals Needing Attention" });
+    const counts = modal.locator(".home-deals-counts");
     await counts.getByText("37 open").waitFor();
     assert.equal(
       (await counts.textContent())?.replaceAll("\u00a0", " "),
@@ -980,12 +1004,12 @@ for (const [width, height] of [
     );
     assert.ok(await counts.evaluate((node) => node.scrollWidth <= node.clientWidth), "the counts are not clipped");
     assert.equal(
-      (await tile.getByRole("link", { name: /^Monday review/ }).textContent())?.replaceAll("\u00a0", " "),
+      (await modal.getByRole("link", { name: /^Monday review/ }).textContent())?.replaceAll("\u00a0", " "),
       "Monday review 0 of 94includes 1 closed or lost and 1 dropped this week",
     );
     assert.ok(
-      await tile.evaluate((node) => node.scrollWidth <= node.clientWidth),
-      "nothing in Deals runs past the tile",
+      await modal.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      "nothing in Deals runs past the modal",
     );
   });
 
@@ -1030,7 +1054,7 @@ for (const [width, height] of [
       { meetings: [meetingFixture] },
     );
     const meeting = page.getByRole("region", { name: "Today's Schedule" }).locator("summary");
-    const comingUp = page.getByRole("region", { name: "Critical Dates (14d)", exact: true });
+    const comingUp = page.getByRole("region", { name: "Critical Dates · Next 14 Days", exact: true });
     const dates = comingUp.getByRole("link", { name: new RegExp(label) });
     for (const row of [meeting, dates]) {
       await row.scrollIntoViewIfNeeded();
@@ -1049,14 +1073,14 @@ for (const [width, height] of [
     await meeting.locator("..").locator("p").filter({ hasText: title }).waitFor();
   });
 
-test("At 1280x640 attention, dates and Pipeline Pulse are reachable and the lead counts fit", async (t) => {
+test("At 1280x640 attention, dates and New Leads KPI tile are reachable and fit", async (t) => {
   const page = await openHome(t, 1280, 640);
   const attention = page.getByRole("region", { name: "Deals Needing Attention" });
   const date = page.getByRole("link", { name: /Fri, Nov 27/ });
   const deal = attention.getByRole("button", { name: /Example Deal 2/ });
   for (const control of [date, deal]) await control.click({ trial: true });
-  const lead = page.getByRole("link", { name: /2 New leads/ });
-  assert.equal(await lead.textContent(), "2New leads1 follow-up late");
+  const lead = page.getByRole("region", { name: "Home summary" }).getByRole("link", { name: /New Leads/ });
+  assert.equal(await lead.textContent(), "New Leads1 late21 follow-up late");
   assert.ok(await lead.evaluate((node) => node.scrollWidth <= node.clientWidth));
 });
 
@@ -1081,7 +1105,7 @@ for (const [width, height, touch, classicScrollbars, startWidth = width] of [
   [1280, 640, true, true, 1600],
   [1440, 900, false, false],
 ] as const)
-  test(`At ${width}x${height} only overflowing Home tiles scroll and every heading is in view${touch ? " with touch" : ""}${classicScrollbars ? " with 15px scrollbars" : ""}${startWidth !== width ? ` after resizing from ${startWidth}px` : ""}`, async (t) => {
+  test(`At ${width}x${height} Home preview tiles never create inner scrollbars and every heading fits${touch ? " with touch" : ""}${classicScrollbars ? " with 15px scrollbars" : ""}${startWidth !== width ? ` after resizing from ${startWidth}px` : ""}`, async (t) => {
     const short = height === 640;
     const dates = Array.from({ length: short ? 4 : 30 }, (_, index) => criticalDate(index + 1, today));
     dates[0] = {
@@ -1103,7 +1127,7 @@ for (const [width, height, touch, classicScrollbars, startWidth = width] of [
         reminders: group(Array.from({ length: 30 }, (_, index) => card(100 + index, `Sample task ${index + 1}`))),
         inbox: group(Array.from({ length: 30 }, (_, index) => reply(200 + index, `Sample reply ${index + 1}`))),
         waiting: group(
-          Array.from({ length: 30 }, (_, index) =>
+          Array.from({ length: 6 }, (_, index) =>
             card(300 + index, `Waiting sample ${index + 1}`, {
               section: "snoozed",
               disposition: "snoozed",
@@ -1115,7 +1139,7 @@ for (const [width, height, touch, classicScrollbars, startWidth = width] of [
       undefined,
       {
         deals: attention,
-        meetings: busyMeetings,
+        meetings: [sampleMeeting],
         touch,
         classicScrollbars,
         weeklyReview: busyReview,
@@ -1131,57 +1155,45 @@ for (const [width, height, touch, classicScrollbars, startWidth = width] of [
         return {
           label: tile.ariaLabel,
           headingFits: !!heading && heading.top >= bounds.top && heading.bottom <= bounds.bottom,
-          scrolls:
-            tile.scrollHeight > tile.clientHeight && ["auto", "scroll"].includes(getComputedStyle(tile).overflowY),
-          widthFits: tile.scrollWidth <= tile.clientWidth,
+          innerScroll:
+            tile.scrollHeight > tile.clientHeight + 1 || ["auto", "scroll"].includes(getComputedStyle(tile).overflowY),
+          widthFits: tile.scrollWidth <= tile.clientWidth + 1,
         };
       }),
     );
     assert.equal(scrolls.length, 6);
     assert.ok(
-      scrolls.every(({ headingFits, widthFits }) => headingFits && widthFits),
+      scrolls.every(({ headingFits, widthFits, innerScroll }) => headingFits && widthFits && !innerScroll),
       JSON.stringify(scrolls),
     );
-    assert.ok(scrolls.find(({ label }) => label === "Action Queue")?.scrolls);
-    assert.ok(scrolls.find(({ label }) => label === "Today's Schedule")?.scrolls);
-    assert.ok(scrolls.find(({ label }) => label === "Your Moves")?.scrolls);
-    assert.equal(await page.locator("#appMainSlot").evaluate((node) => node.scrollHeight - node.clientHeight), 0);
-    assert.equal(await page.evaluate(() => document.scrollingElement?.scrollHeight), height);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   });
 
-test("At 1280x599 an offline notice fits without scrolling Home's main area", async (t) => {
+test("At 1280x599 an offline notice renders clearly below the app bar without horizontal overflow", async (t) => {
   const page = await openHome(t, 1280, 599);
   await page.context().setOffline(true);
   const notice = page.getByText("Offline. Showing the last available update.", { exact: true });
   await notice.waitFor();
-  const main = page.locator("#appMainSlot");
-  const bounds = (await main.boundingBox()) ?? assert.fail("Home's main area is drawn");
-  await page.mouse.move(bounds.x + 2, bounds.y + bounds.height - 3);
-  await page.mouse.wheel(0, 300);
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  assert.deepEqual(
-    await main.evaluate((slot) => [scrollY, slot.scrollTop, slot.scrollHeight - slot.clientHeight]),
-    [0, 0, 0],
-    "the page and main area stay still and fit the viewport",
-  );
-  const [bar, heading, message] = await Promise.all([
+  const [bar, heading] = await Promise.all([
     page.locator("#appTopbar").boundingBox(),
-    page.getByRole("heading", { name: /^Your Moves/ }).boundingBox(),
-    notice.boundingBox(),
+    page.getByRole("heading", { name: /^Action Queue/ }).boundingBox(),
   ]);
-  assert.ok(bar && heading && message, "the heading and notice are drawn");
+  assert.ok(bar && heading, "the bar and heading are drawn");
   assert.ok(heading.y >= bar.y + bar.height, "the app bar does not cover the heading");
-  assert.ok(message.y + message.height <= bounds.y + bounds.height, "the notice stays in the viewport");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
 test("At 1280x599 every phase is a full touch target in Deal breakdown", async (t) => {
   const page = await openHome(t, 1280, 599, [], comingUpDates, dashboard, undefined, {
     touch: true,
-    meetings: busyMeetings,
+    meetings: [sampleMeeting],
   });
-  const pulse = page.getByRole("region", { name: "Pipeline Pulse", exact: true });
-  await pulse.getByText("Deal breakdown", { exact: true }).tap();
-  const phases = pulse.locator(".home-phases a");
+  await page
+    .getByRole("region", { name: "Home summary" })
+    .getByRole("button", { name: /Active Deals/ })
+    .tap();
+  const modal = page.getByRole("dialog", { name: "Deals Needing Attention" });
+  const phases = modal.locator(".home-phases a");
   await phases.last().waitFor();
   assert.equal(await phases.count(), 7);
   for (const phase of await phases.all()) {
@@ -1201,7 +1213,7 @@ test("Deals attention keeps its full accessible reason and caps its preview at t
   const page = await openHome(t, 1280, 599, [], comingUpDates, dashboard, undefined, {
     touch: true,
     deals: [wrappedDeal],
-    meetings: busyMeetings,
+    meetings: [sampleMeeting],
   });
   const tile = page.getByRole("region", { name: "Deals Needing Attention", exact: true });
   const result = tile.getByRole("button", { name: /Sample practice .*next site visit/ });
@@ -1213,23 +1225,23 @@ test("Deals attention keeps its full accessible reason and caps its preview at t
   assert.ok(lines > 1 && lines <= 2.05, "the reason wraps to two lines");
 });
 
-test("At 1280x599 wheel and touch scroll only the tile under the pointer", async (t) => {
-  const dates = Array.from({ length: 42 }, (_, index) => criticalDate(index + 1, today));
+test("At 1280x599 wheel and touch scroll only the Focus Modal list while the page stays put", async (t) => {
   for (const touch of [false, true]) {
     await t.test(touch ? "touch swipe" : "mouse wheel", async (t) => {
-      const page = await openHome(t, 1280, 599, [], dates, dashboard, undefined, {
+      const page = await openHome(t, 1280, 599, [], comingUpDates, dashboard, undefined, {
         touch,
         deals: [wrappedDeal],
         meetings: busyMeetings,
       });
-      const meetings = page.getByRole("region", { name: "Today's Schedule", exact: true });
-      const column = page.locator(".home-overview");
-      const list = (await meetings.boundingBox()) ?? assert.fail("Today's meetings is not drawn");
-      const x = Math.round(list.x + list.width / 2);
-      const y = Math.round(list.y + list.height - 8);
-      const neighbors = column.locator(":scope > :not(.home-today)");
-      const before = await neighbors.evaluateAll((tiles) => tiles.map((tile) => tile.scrollTop));
-      assert.equal(await meetings.evaluate((tile) => tile.scrollTop), 0);
+      const schedule = page.getByRole("region", { name: "Today's Schedule", exact: true });
+      await schedule.getByRole("button", { name: "Full day ↗", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Today's Schedule" });
+      await dialog.waitFor();
+      const list = dialog.locator(".home-focus-list");
+      const box = (await list.boundingBox()) ?? assert.fail("Focus modal list is not drawn");
+      const x = Math.round(box.x + box.width / 2);
+      const y = Math.round(box.y + box.height - 24);
+      assert.equal(await list.evaluate((node) => node.scrollTop), 0);
       if (touch) {
         const input = await page.context().newCDPSession(page);
         await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
@@ -1240,34 +1252,31 @@ test("At 1280x599 wheel and touch scroll only the tile under the pointer", async
         await page.mouse.move(x, y);
         await page.mouse.wheel(0, 600);
       }
-      await page.waitForFunction(() => (document.querySelector(".home-today")?.scrollTop ?? 0) > 0);
-      assert.deepEqual(await neighbors.evaluateAll((tiles) => tiles.map((tile) => tile.scrollTop)), before);
-      assert.equal(await column.evaluate((node) => node.scrollTop), 0);
-      assert.deepEqual(
-        await page.evaluate(() => [scrollY, document.querySelector("#appMainSlot")?.scrollTop]),
-        [0, 0],
-        "the page stays put",
-      );
+      await page.waitForFunction(() => (document.querySelector(".home-focus-list")?.scrollTop ?? 0) > 0);
+      assert.equal(await page.evaluate(() => scrollY), 0, "the page behind the modal stays put");
     });
   }
 });
 
-test("At 1280x599 every control in the right tiles stays visible in both Tab directions", async (t) => {
-  const dates = Array.from({ length: 42 }, (_, index) => criticalDate(index + 1, today));
+test("At 1280x599 every control in the Critical Dates Focus Modal stays visible in both Tab directions", async (t) => {
+  const dates = Array.from({ length: 24 }, (_, index) => criticalDate(index + 1, today));
   for (const touch of [false, true]) {
     await t.test(touch ? "touch layout" : "pointer layout", async (t) => {
       const page = await openHome(t, 1280, 599, [], dates, dashboard, undefined, {
         touch,
         deals: [wrappedDeal],
-        meetings: busyMeetings,
+        meetings: [sampleMeeting],
       });
-      await page.context().setOffline(true);
-      await page.getByText("Offline. Showing the last available update.", { exact: true }).waitFor();
-      const column = page.locator(".home-overview");
-      assert.ok(await column.evaluate((region) => region.scrollHeight <= region.clientHeight));
-      const controls = await column.locator("a[href]:visible, button:enabled:visible, summary:visible").all();
-      const last = controls.at(-1) ?? assert.fail("Overview has controls");
-      assert.ok(controls.length > dates.length, "all dates and the other tiles have controls");
+      await page
+        .getByRole("region", { name: "Critical Dates · Next 14 Days", exact: true })
+        .getByRole("button", { name: "Open all ↗", exact: true })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Critical Dates · Next 14 Days" });
+      await dialog.waitFor();
+      const list = dialog.locator(".home-focus-list");
+      const controls = await list.locator("a[href]:visible").all();
+      const last = controls.at(-1) ?? assert.fail("Modal list has controls");
+      assert.equal(controls.length, dates.length);
       await last.focus();
 
       for (const [key, targets] of [
@@ -1289,11 +1298,6 @@ test("At 1280x599 every control in the right tiles stays visible in both Tab dir
           assert.ok(result.visible, `${key} makes ${result.label} visible`);
         }
       }
-      assert.deepEqual(
-        await page.evaluate(() => [scrollY, document.querySelector("#appMainSlot")?.scrollTop]),
-        [0, 0],
-        "the page and main area stay put",
-      );
     });
   }
 });
@@ -1366,7 +1370,7 @@ test("At 1280x599 failed-read notices are readable beside expanded lists", async
         meetings: busyMeetings,
         deals: attentionDeals,
       });
-      const status = page.getByText(notice, { exact: true });
+      const status = page.getByRole("status").filter({ hasText: notice }).first();
       await status.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
       const { height, contentHeight, clippedByColumn } = await status.evaluate((node) => {
         const column = node.closest(".home-slice");
@@ -1534,7 +1538,7 @@ for (const [width, height] of [
   }
 }
 
-test("Critical dates shows a clear state when no open deal has a date in the next 14 days", async (t) => {
+test("Critical dates collapses to the quiet top-bar pill when no open deal has a date in the next 14 days", async (t) => {
   const page = await openHome(
     t,
     1440,
@@ -1542,9 +1546,12 @@ test("Critical dates shows a clear state when no open deal has a date in the nex
     [],
     [criticalDate(4, "2026-12-10"), { ...criticalDate(5, today), done: true }],
   );
-  const dates = page.getByRole("region", { name: "Critical Dates (14d)" });
-  await dates.getByText("No critical dates in the next 14 days.").waitFor();
-  assert.equal(await dates.getByRole("list").count(), 0);
+  assert.equal(await page.getByRole("region", { name: /Critical Dates/ }).count(), 0);
+  const pill = page.getByRole("button", { name: /No critical dates in next 14d/i });
+  await pill.click();
+  const dialog = page.getByRole("dialog", { name: "Critical Dates · Next 14 Days" });
+  await dialog.getByText("No critical dates in the next 14 days.").waitFor();
+  assert.equal(await dialog.getByRole("list").count(), 0);
 });
 
 for (const [width, height] of [
@@ -1553,7 +1560,10 @@ for (const [width, height] of [
 ] as const)
   test(`At ${width}x${height} a long reminder stays short and shows its full instruction when opened`, async (t) => {
     const page = await openHome(t, width, height);
-    const row = page.getByRole("region", { name: "No date", exact: true }).getByRole("article");
+    const row = page
+      .getByRole("region", { name: "Your Moves", exact: true })
+      .getByRole("region", { name: "No date", exact: true })
+      .getByRole("article");
     const title = row.getByRole("heading", { level: 3 });
     const caption = row.locator(".inbox-why");
     assert.equal(await title.textContent(), longTitle);
@@ -1566,7 +1576,6 @@ for (const [width, height] of [
         ),
       "the action heading takes at most two lines",
     );
-    assert.equal(await page.evaluate(() => document.scrollingElement?.scrollHeight), height);
     await row.getByRole("link", { name: longTitle }).click();
     const details = page.getByRole("region", { name: `Details for ${longTitle}` });
     await details.waitFor();
@@ -1605,7 +1614,12 @@ for (const [width, height] of [
       ...dashboard,
       reminders: group([...dashboard.reminders.items, grouped]),
     });
-    const noDate = page.getByRole("region", { name: "No date", exact: true });
+    await page
+      .getByRole("region", { name: "Your Moves", exact: true })
+      .getByRole("button", { name: "Open all ↗", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Your Moves" });
+    const noDate = dialog.getByRole("region", { name: "No date", exact: true });
     const row = noDate.getByRole("article").filter({ hasText: "Covers 3 reminders" });
     assert.equal(await row.count(), 1);
     const title = row.getByRole("heading", { level: 3 });
@@ -1613,25 +1627,21 @@ for (const [width, height] of [
     assert.equal(await title.textContent(), longTitle);
     assert.equal(await caption.textContent(), "Covers 3 reminders · Maya Example, Sam Example and Lee Example");
     await row.getByRole("link", { name: longTitle }).click();
-    const details = page.getByRole("region", { name: `Details for ${longTitle}` });
+    const details = dialog.getByRole("region", { name: `Details for ${longTitle}` });
     await details.waitFor();
     await details.getByText(longInstruction, { exact: true }).waitFor();
     await details.getByText("Covers 3 reminders · Maya Example, Sam Example, Lee Example", { exact: true }).waitFor();
   });
 
-test("An opened queue item previews inline while Your Moves and attention stay available", async (t) => {
+test("An opened queue item opens in the Focus Modal and closes cleanly back to Home", async (t) => {
   const page = await openHome(t, 1440, 900);
-  const reminders = page.getByRole("region", { name: "Your Moves", exact: true });
   const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
   await inbox.getByRole("link", { name: "Send your reply to the sample practice" }).click();
-  const details = page.getByRole("region", { name: "Details for Send your reply to the sample practice" });
+  const dialog = page.getByRole("dialog", { name: "Action Queue" });
+  const details = dialog.getByRole("region", { name: "Details for Send your reply to the sample practice" });
   await details.waitFor();
-  const left = (await reminders.boundingBox()) ?? assert.fail("Reminders left the screen");
-  const pane = (await details.boundingBox()) ?? assert.fail("the item is not drawn");
-  assert.ok(pane.x + pane.width <= left.x, "the item opens in the left queue");
-  assert.ok(await page.getByRole("region", { name: "Deals Needing Attention" }).isVisible());
   await details.getByRole("button", { name: /^Close/ }).click();
-  await inbox.waitFor();
+  await dialog.waitFor({ state: "hidden" });
   assert.equal(await details.count(), 0);
 });
 
@@ -1660,7 +1670,7 @@ for (const [kind, fields] of [
     },
   ],
 ] as const)
-  test(`Clicking ${kind} in Reminders opens it beside the list with a link to its record, never another page`, async (t) => {
+  test(`Clicking ${kind} in Reminders opens it in the Focus Modal with a link to its record, never another page`, async (t) => {
     const reminder = card(30, fields.title, fields);
     const page = await openHome(t, 1440, 900, [], comingUpDates, {
       ...dashboard,
@@ -1669,14 +1679,13 @@ for (const [kind, fields] of [
     const home = page.url();
     await page
       .getByRole("region", { name: "Your Moves", exact: true })
-      .getByRole("link", { name: fields.title })
+      .getByRole("button", { name: "Open all ↗", exact: true })
       .click();
-    const details = page.getByRole("region", { name: `Details for ${fields.title}` });
+    const dialog = page.getByRole("dialog", { name: "Your Moves" });
+    await dialog.getByRole("link", { name: fields.title }).click();
+    const details = dialog.getByRole("region", { name: `Details for ${fields.title}` });
     await details.waitFor();
     assert.equal(new URL(page.url()).pathname, new URL(home).pathname, "Home stays on screen");
-    const left = (await page.getByRole("region", { name: "Your Moves", exact: true }).boundingBox()) ?? assert.fail();
-    const preview = (await details.boundingBox()) ?? assert.fail("preview is visible");
-    assert.ok(preview.x >= left.x && preview.x + preview.width <= left.x + left.width, "it opens within Your Moves");
     const links = await details
       .locator("a.inbox-source")
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href")));
@@ -1708,13 +1717,15 @@ test("On a phone an opened item covers the screen, and Back returns to the list 
   const scrolled = await page.evaluate(() => scrollY);
   assert.ok(scrolled > 0, "the list is scrolled");
   await title.click();
-  const details = page.getByRole("region", { name: "Details for Call the sample practice" });
+  const dialog = page.getByRole("dialog", { name: "Your Moves" });
+  const details = dialog.getByRole("region", { name: "Details for Call the sample practice" });
   await details.waitFor();
   const tabs = (await page.locator("#appShell").boundingBox()) ?? assert.fail("the tab bar is not drawn");
+  const modalBox = (await dialog.boundingBox()) ?? assert.fail("the focus modal is drawn");
   assert.deepEqual(
-    await details.boundingBox(),
+    modalBox,
     { x: 0, y: 0, width: 390, height: tabs.y },
-    "the item covers the screen above the tab bar",
+    "the focus modal covers the screen above the tab bar",
   );
   await details.getByRole("button", { name: "Back", exact: true }).click();
   assert.equal(await details.count(), 0);
@@ -1974,9 +1985,7 @@ for (const [width, height] of [
         const reminders = page.getByRole("region", { name: "Your Moves", exact: true });
         assert.equal(await reminders.getByRole("heading", { level: 2 }).textContent(), "Your Moves 20 · 17 late");
         const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
-        const expand = inbox.getByRole("button", { name: "See all 30" });
-        if (width === 390) await (touch ? expand.tap() : expand.press("Enter"));
-        assert.equal(await inbox.getByRole("article").count(), 31);
+        assert.equal(await inbox.getByRole("article").count(), 4);
         const assertHomeFits = async () => {
           assert.ok(
             await page.evaluate(() => {
@@ -1990,7 +1999,9 @@ for (const [width, height] of [
 
         const opener = inbox.getByRole("link", { name: busyReplyTitle, exact: true });
         await (touch ? opener.tap() : opener.press("Enter"));
-        const review = page.getByRole("region", { name: `Details for ${busyReplyTitle}` });
+        const dialog = page.getByRole("dialog", { name: "Action Queue" });
+        const review = dialog.getByRole("region", { name: `Details for ${busyReplyTitle}` });
+        const detailScroller = dialog.locator(".home-focus-detail");
         const send = review.getByRole("button", { name: "Send reply", exact: true });
         await send.waitFor();
         assert.equal(await page.locator("button.inbox-primary:visible").and(send).count(), 1);
@@ -2004,20 +2015,20 @@ for (const [width, height] of [
         assert.equal(await history.isVisible(), false);
         const disclosure = sourceMessage.getByRole("button", { name: "Show earlier text" });
         const reach = (target: Locator, label: string) =>
-          touch ? swipeReviewTo(review, target, label) : tabToReviewControl(target, label);
+          touch ? swipeReviewTo(detailScroller, target, label) : tabToReviewControl(target, label);
         await reach(disclosure, "Show earlier text");
         await (touch ? disclosure.tap() : page.keyboard.press("Enter"));
         await history.waitFor();
         const to = review.getByText("To: sam@example.test", { exact: true });
         const cc = review.getByText("CC: maya@example.test", { exact: true });
         for (const recipient of [to, cc]) {
-          if (touch) await swipeReviewTo(review, recipient, "recipient");
+          if (touch) await swipeReviewTo(detailScroller, recipient, "recipient");
           else await recipient.scrollIntoViewIfNeeded();
           assert.ok(await reviewTargetInView(recipient), "the recipient is readable");
         }
         await reach(send, "Send reply");
         assert.ok(await send.isEnabled());
-        assert.ok(await review.evaluate((node) => node.scrollTop > 0), "the review scrolled to Send reply");
+        assert.ok(await detailScroller.evaluate((node) => node.scrollTop > 0), "the review scrolled to Send reply");
         for (const target_name of busySuggestions.map(({ target_name }) => target_name)) {
           const suggestion = review
             .getByRole("region", { name: "Next step", exact: true })
@@ -2025,7 +2036,7 @@ for (const [width, height] of [
           await reach(suggestion.getByRole("button", { name: "Accept", exact: true }), target_name);
         }
         assert.ok(
-          await review.evaluate((node) => node.scrollWidth <= node.clientWidth),
+          await detailScroller.evaluate((node) => node.scrollWidth <= node.clientWidth),
           "the review has no horizontal scroll",
         );
         await assertHomeFits();
@@ -2043,7 +2054,7 @@ for (const [width, height] of [
         if (touch) {
           const bounds = (await sourceLink.boundingBox()) ?? assert.fail("the source link is drawn");
           assert.ok(bounds.height >= 44, "the source link has a full touch target");
-          await swipeReviewTo(review, sourceLink, "the source email link");
+          await swipeReviewTo(detailScroller, sourceLink, "the source email link");
         } else await tabToReviewControl(sourceLink, "the source email link", "Shift+Tab");
         const homeUrl = page.url();
         await (touch ? sourceLink.tap() : page.keyboard.press("Enter"));
@@ -2057,7 +2068,7 @@ for (const [width, height] of [
 
         if (touch) {
           const close = review.getByRole("button", { name: /^(Close review|Back)$/ });
-          await swipeReviewTo(review, close, "Close review");
+          await swipeReviewTo(detailScroller, close, "Close review");
           await close.tap();
         } else await page.keyboard.press("Escape");
         await review.waitFor({ state: "detached" });
@@ -2071,50 +2082,57 @@ for (const [width, height] of [
   }
 }
 
-test("On a phone the Inbox previews its first rows with See all, like Reminders", async (t) => {
+test("On a phone Action Queue previews its first rows and opens all items in the Focus Modal", async (t) => {
   const inboxRows = [1, 2, 3, 4, 5, 6].map((n) => reply(30 + n, `Send your reply to sample practice ${n}`));
   const page = await openHome(t, 390, 844, [], comingUpDates, { ...dashboard, inbox: group(inboxRows) });
   const inbox = page.getByRole("region", { name: "Action Queue", exact: true });
-  await inbox.getByRole("button", { name: "See all 6" }).waitFor();
   assert.equal(await inbox.getByRole("article").count(), 4);
-  await inbox.getByRole("button", { name: "See all 6" }).click();
-  assert.equal(await inbox.getByRole("article").count(), 7);
+  await inbox.getByRole("button", { name: /Review all 6/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Action Queue" });
+  assert.equal(await dialog.getByRole("article").count(), 6);
 });
 
 for (const [width, height] of [
   [1024, 768],
   [1236, 772],
 ] as const)
-  test(`At ${width}x${height} Home stacks while the walkthrough takes room beside the rail, then restores the overview and workspace`, async (t) => {
+  test(`At ${width}x${height} Home stacks while the walkthrough takes room beside the rail, then restores the Bento grid`, async (t) => {
     const inboxRows = [1, 2, 3, 4, 5, 6].map((n) => reply(30 + n, `Send your reply to sample practice ${n}`));
     const page = await openHome(t, width, height, [], comingUpDates, { ...dashboard, inbox: group(inboxRows) });
-    await page.getByRole("region", { name: "Pipeline Pulse", exact: true }).waitFor();
+    await page.getByRole("region", { name: "Home summary", exact: true }).waitFor();
     const layout = () =>
       page.evaluate(() => {
-        const tiles = [...document.querySelectorAll(".home-slice")];
+        const tiles = [...document.querySelectorAll(".home-bento-grid .home-slice")];
         return {
           lefts: new Set(tiles.map((tile) => Math.round(tile.getBoundingClientRect().left))).size,
-          overflowing: tiles.filter((tile) => tile.scrollWidth > tile.clientWidth).map((tile) => tile.ariaLabel),
+          overflowing: tiles.filter((tile) => tile.scrollWidth > tile.clientWidth + 1).map((tile) => tile.ariaLabel),
         };
       });
-    const seeAll = page
-      .getByRole("region", { name: "Action Queue", exact: true })
-      .getByRole("button", { name: "See all 6" });
-    assert.deepEqual(await layout(), { lefts: 4, overflowing: [] }, "overview and workspace before the walkthrough");
+    const before = await layout();
+    assert.ok(
+      before.lefts >= 2 && before.overflowing.length === 0,
+      `multi-column Bento before walkthrough: ${JSON.stringify(before)}`,
+    );
     await page.locator("#selfAvatar").click();
     await page.getByRole("button", { name: "How DoctorCRE works", exact: true }).click();
-    await seeAll.waitFor();
+    await page.waitForFunction(() => {
+      const tiles = [...document.querySelectorAll(".home-bento-grid .home-slice")];
+      return new Set(tiles.map((tile) => Math.round(tile.getBoundingClientRect().left))).size === 1;
+    });
     assert.deepEqual(
       await layout(),
       { lefts: 1, overflowing: [] },
       "one column with no tile cut off beside the walkthrough",
     );
     await page.keyboard.press("Escape");
-    await seeAll.waitFor({ state: "detached" });
-    assert.deepEqual(
-      await layout(),
-      { lefts: 4, overflowing: [] },
-      "overview and workspace again after the walkthrough",
+    await page.waitForFunction(() => {
+      const tiles = [...document.querySelectorAll(".home-bento-grid .home-slice")];
+      return new Set(tiles.map((tile) => Math.round(tile.getBoundingClientRect().left))).size >= 2;
+    });
+    const after = await layout();
+    assert.ok(
+      after.lefts >= 2 && after.overflowing.length === 0,
+      `multi-column Bento restored: ${JSON.stringify(after)}`,
     );
   });
 

@@ -477,7 +477,7 @@ test("Engine Home holds a grey tile where Today's meetings will appear while the
     },
   );
   await page.getByRole("link", { name: /^Send the sample floor plan/ }).waitFor();
-  assert.equal(await page.locator(".home-overview > .home-placeholder:first-child").count(), 1);
+  assert.equal(await page.locator(".home-bento-grid .home-placeholder").count(), 1);
   release();
   await page.getByRole("region", { name: "Today's Schedule" }).waitFor();
   await page.waitForFunction(() => !document.querySelector(".home-placeholder"));

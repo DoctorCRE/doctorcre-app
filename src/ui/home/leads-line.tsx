@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { PulseCount } from "./deals-tile";
 
 type Counts = { newFromEmail: number; followUpsLate: number };
 const count = (value: unknown) => (Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : null);
@@ -19,26 +18,35 @@ async function readLeadCounts(signal: AbortSignal): Promise<Counts> {
   return { newFromEmail, followUpsLate };
 }
 
-export function LeadPulse() {
-  const leads = useQuery({
+function useHomeLeads(enabled: boolean) {
+  return useQuery({
     queryKey: ["home-leads"],
     queryFn: ({ signal }) => readLeadCounts(signal),
+    enabled,
     // eslint-disable-next-line no-restricted-syntax -- The Leads counts read once a minute while visible and online.
     refetchInterval: () => (navigator.onLine && document.visibilityState === "visible" ? 60_000 : false),
   });
+}
+
+export function NewLeadsKpiTile({ enabled }: { enabled: boolean }) {
+  const leads = useHomeLeads(enabled);
   const late = leads.data?.followUpsLate ?? 0;
+  const newCount = leads.data?.newFromEmail ?? null;
+  const subtext = leads.isError
+    ? "Lead counts unavailable"
+    : late > 0
+      ? `${late} ${late === 1 ? "follow-up" : "follow-ups"} late`
+      : "Open Leads";
   return (
-    <PulseCount
-      label="New leads"
-      count={leads.data?.newFromEmail ?? null}
-      href="/leads"
-      note={
-        leads.isError
-          ? "Lead counts unavailable"
-          : late
-            ? `${late} ${late === 1 ? "follow-up" : "follow-ups"} late`
-            : undefined
-      }
-    />
+    <a className="home-kpi-tile" href="/leads">
+      <div className="home-kpi-top">
+        <span className="home-kpi-label">New Leads</span>
+        {late > 0 && <span className="home-kpi-badge warn">{late} late</span>}
+      </div>
+      <strong className="home-kpi-num" title={newCount === null ? "New Leads unavailable" : undefined}>
+        {newCount ?? "—"}
+      </strong>
+      <span className="home-kpi-sub">{subtext}</span>
+    </a>
   );
 }
