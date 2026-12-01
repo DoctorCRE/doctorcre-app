@@ -4,12 +4,16 @@ import type { Page } from "@playwright/test";
 import { chromium } from "./browser-harness.mjs";
 import { ownedFixtureServer } from "./fixture-probe.ts";
 
-async function openHome(t: test.TestContext, prepare: (page: Page) => Promise<unknown> = async () => {}) {
+async function openHome(
+  t: test.TestContext,
+  prepare: (page: Page) => Promise<unknown> = async () => {},
+  viewport = { width: 390, height: 844 },
+) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const server = await ownedFixtureServer();
   t.after(() => server.close());
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await browser.newPage({ viewport, hasTouch: viewport.width < 600, isMobile: viewport.width < 600 });
   const responses = new Map<string, Promise<string>>();
   page.on("response", (response) => {
     responses.set(
@@ -46,4 +50,27 @@ test("Home loads call mode once its inbox is ready", async (t) => {
   const callMode = page.waitForResponse("**/js/global-call-mode.js");
   await page.locator("#homeRoot").evaluate((home) => home.dispatchEvent(new Event("doctorcre:home-ready")));
   await callMode;
+});
+
+test("Check call recorder status works on Home before the inbox finishes loading", async (t) => {
+  let probes = 0;
+  const { page } = await openHome(
+    t,
+    async (page) => {
+      await page.route("**/js/ui-inbox.generated.js", (route) => route.abort());
+      await page.route("http://127.0.0.1:4682/**", (route) => {
+        probes++;
+        return route.fulfill({ json: { state: "idle" } });
+      });
+    },
+    { width: 1280, height: 800 },
+  );
+  await page.getByRole("button", { name: /account and settings/i }).click();
+  await page.getByRole("button", { name: "Check call recorder status" }).click();
+  await page.keyboard.press("Escape");
+  const callMode = page.getByRole("button", { name: "Call mode", exact: true });
+  await callMode.waitFor({ state: "visible", timeout: 3000 });
+  assert.equal(probes, 1);
+  await callMode.click();
+  await page.getByRole("dialog", { name: "Call Mode" }).waitFor({ state: "visible", timeout: 3000 });
 });
