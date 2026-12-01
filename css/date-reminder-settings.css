@@ -1,0 +1,105 @@
+/* Contract-date warning settings: token-only styles for light and dark themes
+ * at phone (390px) and desktop (1440px) widths. */
+
+.date-reminder-settings {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.date-reminder-settings__note {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+  line-height: var(--line-height-body);
+}
+
+.date-reminder-settings__meta {
+  margin: 0;
+  color: var(--fg-quiet);
+  font-size: var(--font-size-1);
+  line-height: var(--line-height-body);
+}
+
+.date-reminder-settings__group {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.date-reminder-settings__row {
+  min-width: 0;
+}
+
+.date-reminder-settings__input,
+.date-reminder-settings__time {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: var(--touch);
+  padding: var(--space-1) var(--space-3);
+  border: var(--hairline-width) solid var(--hairline-strong);
+  border-radius: var(--radius-2);
+  background: var(--surface-1);
+  color: var(--fg);
+  font: var(--font-weight-regular) var(--font-size-2) / 1.2 var(--font-text);
+  font-variant-numeric: tabular-nums;
+  transition: border-color var(--duration-hover) var(--ease-out);
+}
+
+.date-reminder-settings__input {
+  width: 13.5rem;
+}
+
+.date-reminder-settings__time {
+  width: 9.5rem;
+}
+
+.date-reminder-settings__input::placeholder {
+  color: var(--fg-quiet);
+}
+
+@media (hover: hover) {
+  .date-reminder-settings__input:not(:disabled):hover,
+  .date-reminder-settings__time:not(:disabled):hover {
+    border-color: var(--fg-quiet);
+  }
+}
+
+.date-reminder-settings__input:focus-visible,
+.date-reminder-settings__time:focus-visible {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.date-reminder-settings__input[aria-invalid="true"],
+.date-reminder-settings__time[aria-invalid="true"] {
+  outline: var(--focus-width) solid var(--status-danger);
+  outline-offset: 1px;
+}
+
+.date-reminder-settings__input:disabled,
+.date-reminder-settings__time:disabled {
+  color: var(--fg-quiet);
+  border-style: dashed;
+}
+
+.date-reminder-settings__field-error,
+.date-reminder-settings__alert {
+  color: var(--status-danger-ink);
+  font-size: var(--font-size-1);
+  line-height: var(--line-height-body);
+  overflow-wrap: anywhere;
+}
+
+.date-reminder-settings__alert {
+  margin: var(--space-2) 0 0;
+}
+
+@media (max-width: 559px) {
+  .date-reminder-settings__input,
+  .date-reminder-settings__time {
+    width: 100%;
+  }
+}
