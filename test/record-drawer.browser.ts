@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import test, { type TestContext } from "node:test";
+import test, { after, type TestContext } from "node:test";
 import { chromium } from "./browser-harness.mjs";
-import { ownedServer as startFixtureServer } from "./fixture-probe.ts";
+import { ownedServer } from "./fixture-probe.ts";
 import { directoryFixture } from "./fixtures/vendor-directory.synthetic.mjs";
+
+let sharedServer: ReturnType<typeof ownedServer> | undefined;
+const startFixtureServer = () => (sharedServer ??= ownedServer());
+after(() =>
+  sharedServer?.then(
+    (server) => server.stop(),
+    () => {},
+  ),
+);
 
 const shots = "out/test-artifacts/record-drawer";
 await mkdir(shots, { recursive: true });
@@ -34,7 +43,6 @@ function heavy(url: string) {
 /** Opens a heavy record's drawer with the Clients and Vendors switch on. */
 async function openDrawer(t: TestContext, dataset: "clients" | "vendors", width: number, height: number) {
   const server = await startFixtureServer();
-  t.after(() => server.stop());
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({

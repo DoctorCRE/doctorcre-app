@@ -35,7 +35,7 @@ test('exact proof CLI passes deployed bytes, contradicts calendar normalization,
     const identity = async sha => ({contentType:'application/json',status:mode==='unavailable'?503:200,body:await(await worker.fetch(new Request('https://synthetic.invalid/app-release'),{APP_ENV:mode==='wrong-environment'?'staging':'production',GIT_SHA:sha.repeat(40)})).text(),...(mode==='timeout'?{hold:'timeout'}:{})});
     routes.set('/app-release',{sequence:[await identity('a'),await identity(mode==='changed'?'b':'a')]});
     server=await startFixture({routes});
-    return ['--origin',server.origin,'--timeout-ms','30000'];
+    return ['--origin',server.origin,'--timeout-ms',mode==='timeout'?'200':'30000'];
   }
   t.after(()=>server?.close());
   for (const [value, expected] of [['pass', 0], ['invalid-calendar', 1], ['changed', 1], ['unavailable', 78], ['wrong-environment', 78], ['asset-unavailable', 78], ['foreign', 78], ['cap', 78]]) {

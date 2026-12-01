@@ -47,7 +47,7 @@ test('exact proof CLI passes deployed modules and refuses contradictions, unavai
   routes.set('/app-release',{sequence:[await identity('a'),await identity(scenario==='changed'?'b':'a')]});
   server=await startFixture({routes});
   const origin=server.origin;
-  const result=await cli(origin);
+  const result=await cli(origin,scenario==='timeout'?'200':'30000');
   assert.equal(result.code,code,JSON.stringify(result));
   const receipt=JSON.parse(result.output);
   console.log(JSON.stringify({scenario,exit:result.code,assertions:receipt.assertions?.length,error:receipt.error}));
