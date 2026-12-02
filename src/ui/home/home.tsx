@@ -44,7 +44,7 @@ import {
   takeCoveredStep,
   undoAutomaticCompletion,
 } from "./dashboard-read";
-import { DealBreakdown, DealsAttention, useHomeDeals } from "./deals-tile";
+import { DealBreakdown, DealsAttention, homeDealsQueryKey, useHomeDeals } from "./deals-tile";
 import { createDraftEdits, type DraftEdits } from "./draft-edits.ts";
 import { DropReason } from "./drop-reason.tsx";
 import { dropCategoryForItem } from "./drop-reasons.ts";
@@ -106,6 +106,7 @@ import { useHomeTabBadge } from "./tab-badge.ts";
 import { ended } from "./today-lines.ts";
 import {
   formatMeetingTime,
+  homeToursQueryKey,
   meetingAttendees,
   meetingDealHref,
   meetingMatches,
@@ -123,12 +124,12 @@ type Undo = { items: readonly InboxItem[] } & (
 );
 const queryKey = ["home-inbox"] as const;
 const liveTileKeys = [
-  queryKey[0],
-  "home-meetings",
-  "home-tours",
-  "home-deals",
-  "home-leads",
-  "home-coming-up",
+  [queryKey[0]],
+  ["home-meetings"],
+  ["home-tours", homeToursQueryKey],
+  ["home-deals", homeDealsQueryKey],
+  ["home-leads"],
+  ["home-coming-up"],
 ] as const;
 const EMPTY_ITEMS: readonly InboxItem[] = [];
 const UNDO_MS = 5_000;
@@ -552,11 +553,35 @@ function Inbox({
   const scheduleModalRows = useMeetingRows(meetings.data, meetingDay);
   useEffect(() => {
     if (!redesigned) return;
-    const unmount = liveTileKeys.map((key) =>
-      mountLiveRefresh(document, [key], () => cache.invalidateQueries({ queryKey: [key] }, { cancelRefetch: false })),
+    const refreshes = new Map<string, "reading" | "queued">();
+    const unmount = liveTileKeys.map(([key, keyForDay]) =>
+      mountLiveRefresh(document, [key], async (notice) => {
+        const today = day(new Date());
+        if (key === "home-tours" && notice?.topic === "day") setMeetingDay(today);
+
+        const filters = { queryKey: keyForDay?.(today) ?? [key], exact: true, type: "active" } as const;
+        const active = cache.getQueryCache().find(filters);
+        if (!active) return;
+
+        const { queryHash } = active;
+        if (refreshes.has(queryHash)) {
+          refreshes.set(queryHash, "queued");
+          return;
+        }
+        try {
+          // eslint-disable-next-line no-restricted-syntax -- Only a new notice queues a follow-up after an active read.
+          do {
+            refreshes.set(queryHash, cache.isFetching(filters) ? "queued" : "reading");
+            await cache.invalidateQueries(filters, { cancelRefetch: false });
+          } while (refreshes.get(queryHash) === "queued");
+        } finally {
+          refreshes.delete(queryHash);
+        }
+      }),
     );
     return () => {
       for (const unsubscribe of unmount) unsubscribe();
+      refreshes.clear();
     };
   }, [cache, redesigned]);
   useEffect(() => {
