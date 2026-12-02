@@ -105,7 +105,7 @@ async function applyStatus(id, session) {
   } else if (session.transferred) {
     await store.patch(scope, id, { audio: null, status: 'transferred' });
     await pending();
-    try { await review(session.session_id); notice('Transfer confirmed. Audio removed from this device.'); }
+    try { await review(session.session_id, { fresh: true }); notice('Transfer confirmed. Audio removed from this device.'); }
     catch { notice('Transfer confirmed. Review is unavailable. Open the saved review link to retry.'); }
   } else if (['pending', 'queued', 'expired'].includes(session.state)) {
     await store.patch(scope, id, { status: session.state, reason: session.reason, open_questions: session.open_questions });
@@ -131,9 +131,21 @@ async function transfer(id) {
 }
 function reviewId(value) { try { return new URL(value).searchParams.get('session'); } catch { return value; } }
 function review(id, { fresh = false } = {}) {
-  if (!fresh && reviewRequest?.id === id) return reviewRequest.promise;
-  const request = { id, promise: readReview(id).finally(() => {
-    if (reviewRequest === request) reviewRequest = null;
+  if (disposed) return Promise.resolve();
+  const active = reviewRequest;
+  if (active?.id === id) {
+    if (fresh && !active.trailing) {
+      const reread = () => {
+        if (reviewRequest !== active) return;
+        reviewRequest = null;
+        return review(id);
+      };
+      active.trailing = active.promise.then(reread, reread);
+    }
+    return active.trailing || active.promise;
+  }
+  const request = { id, trailing: null, promise: readReview(id).finally(() => {
+    if (reviewRequest === request && !request.trailing) reviewRequest = null;
   }) };
   reviewRequest = request;
   return request.promise;
@@ -159,9 +171,12 @@ async function readReview(id) {
   }
   renderReviewQuestions(id, result.review_questions, sameCall);
   const summary = $('phoneReviewSummary');
-  const expanded = sameCall && summary.querySelector('details')?.open;
+  const details = sameCall ? summary.querySelector('details') : null;
+  const expanded = details?.open;
+  const restoreFocus = details?.querySelector('summary') === document.activeElement;
   $('phoneReviewStatus').innerHTML = `${result.report ? '' : `<span class="phone-badge">${esc(Object.hasOwn(labels, result.state) ? labels[result.state] : 'Status unavailable')}</span>`}${statusReason(result) ? `<p>${esc(statusReason(result))}</p>` : ''}<p><a href="${esc(url.pathname + url.search)}">Review link for another authorized device</a></p>`;
   summary.innerHTML = `${result.report ? `<details${expanded ? ' open' : ''}><summary>Call summary and notes</summary><h3>Summary</h3><p>${esc(result.report.summary)}</p>${result.report.decisions.length ? `<h3>Decisions</h3><ul>${result.report.decisions.map(s => `<li>${esc(s)}</li>`).join('')}</ul>` : ''}<p class="phone-hint">Speaker attribution may be ambiguous in a single track.${engineSaves ? '' : ' Check who said what in the review above.'}</p><h3>Assigned actions</h3>${(result.actions || []).map(r => `<div class="phone-row"><strong>${esc(r.action)}</strong><p>${esc(({ joe: 'Joe', dell: 'Dell' })[r.assignee] || r.assignee)} · ${esc(r.due_on || 'No due date')}</p></div>`).join('') || '<p>No assigned actions.</p>'}${engineSaves ? '' : `<h3>Deal changes</h3>${(result.deal_updates || []).map(r => `<div class="phone-row"><p>${esc(r.payload?.text || r.payload?.summary || r.payload?.value || r.kind)}</p></div>`).join('') || '<p>No deal changes.</p>'}`}<h3>Open questions</h3><ul>${result.report.open_questions.map(s => `<li>${esc(s)}</li>`).join('')}</ul></details>` : statusReason(result) ? '' : '<p>The call service is waiting for transfer or processing. Refresh to check again.</p>'}${result.report ? '' : '<button id="phoneRefresh">Refresh review</button>'}<button id="phoneAnother">Open another call</button>`;
+  if (restoreFocus) summary.querySelector('summary')?.focus({ preventScroll: true });
   if (result.report && !engineSaves) {
     try {
       if (!guide) {

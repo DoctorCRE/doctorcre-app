@@ -432,6 +432,56 @@ test('queued upload keeps audio without polling until Check status confirms tran
   assert.equal(await page.locator('audio').count(), 0);
 });
 
+for (const oldReplyFails of [false, true]) test(`transfer confirmation refreshes the report after an earlier ${oldReplyFails ? 'failed' : 'pending'} read`, async t => {
+  const { page } = await open(t, { review: true });
+  const badge = page.locator('#phoneReview .phone-badge');
+  await badge.waitFor();
+  await page.getByLabel('Everyone was told').check();
+  await page.getByLabel('Recording file').setInputFiles({ name: 'synthetic.wav', mimeType: 'audio/wav', buffer: wav() });
+  await page.getByLabel('Recording started').fill('2026-10-30T10:00');
+  await page.getByLabel('Consent announced').fill('2026-10-30T09:59');
+  await page.getByRole('button', { name: 'Save recording' }).click();
+  let transferred = false;
+  const session = state => ({ schema_version: 1, session_id: id, state, transferred: state === 'transferred', filed: false });
+  await page.route('**/api/v1/call-sessions**', route => route.fulfill({
+    json: session(route.request().method() === 'POST' ? 'pending' : transferred ? 'transferred' : 'queued'),
+  }));
+  const firstReport = Promise.withResolvers();
+  const releaseFirstReport = Promise.withResolvers();
+  t.after(releaseFirstReport.resolve);
+  const reports = [];
+  await page.route('**/api/v1/call-sessions/*/report', async route => {
+    const snapshot = session(transferred ? 'transferred' : 'pending');
+    reports.push(snapshot.state);
+    if (reports.length === 1) {
+      firstReport.resolve();
+      await releaseFirstReport.promise;
+      if (oldReplyFails) return route.fulfill({ status: 503, json: {} });
+    }
+    return route.fulfill({ json: { ...snapshot, report: null, actions: [], deal_updates: [] } });
+  });
+  await page.getByRole('button', { name: 'Transfer recording' }).click();
+  await page.getByRole('button', { name: 'Check status' }).waitFor();
+  await page.evaluate(() => {
+    for (const value of ['hidden', 'visible']) {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+  });
+  await firstReport.promise;
+  transferred = true;
+  await page.getByRole('button', { name: 'Check status' }).click();
+  await page.locator('#phonePending').getByRole('link', { name: 'Review call' }).waitFor();
+  assert.equal(await page.locator('#phonePending audio').count(), 0);
+  assert.deepEqual(reports, ['pending'], 'the older read finishes before the next request');
+  releaseFirstReport.resolve();
+
+  await page.locator('#phoneCalls[aria-busy=false]').waitFor();
+  assert.equal(await badge.innerText(), 'Processing');
+  assert.deepEqual(reports, ['pending', 'transferred']);
+  assert.equal(await page.locator('#phoneNotice').textContent(), 'Transfer confirmed. Audio removed from this device.');
+});
+
 test('phone review keeps an unsent answer and its selection when the tab returns', async t => {
   const { page } = await open(t, { review: true });
   const questions = [{ id: 'q1', question: 'Which date?' }];
@@ -457,11 +507,12 @@ test('phone review keeps an unsent answer and its selection when the tab returns
     ['Next Thursday', 5, 13, true]);
 });
 
-test('refreshing a phone report keeps the open summary and the focused review action', async t => {
+for (const focus of ['review action', 'summary toggle']) test(`refreshing a phone report keeps the open summary and the focused ${focus}`, async t => {
   const { page } = await open(t, { review: true, transferred: true });
-  await page.getByText('Call summary and notes', { exact: true }).click();
-  const undo = page.getByRole('button', { name: 'Undo', exact: true });
-  await undo.focus();
+  const toggle = page.getByText('Call summary and notes', { exact: true });
+  await toggle.click();
+  const control = focus === 'summary toggle' ? toggle : page.getByRole('button', { name: 'Undo', exact: true });
+  await control.focus();
   await page.route('**/api/v1/call-sessions/*/report', route => route.fulfill({ json: {
     schema_version: 1, session_id: id, state: 'ready_review', transferred: true, filed: false,
     report: { summary: 'A revised synthetic summary.', decisions: [], open_questions: [] }, actions: [], deal_updates: [],
@@ -474,7 +525,7 @@ test('refreshing a phone report keeps the open summary and the focused review ac
   });
   await page.getByText('A revised synthetic summary.').waitFor({ state: 'attached' });
   assert.equal(await page.getByText('A revised synthetic summary.').isVisible(), true);
-  assert.equal(await undo.evaluate(button => document.activeElement === button), true);
+  assert.equal(await control.evaluate(element => document.activeElement === element), true);
 });
 
 test('phone review shares a pending refresh and ignores its reply after leaving the page', async t => {
