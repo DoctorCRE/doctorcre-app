@@ -274,54 +274,86 @@ type PlanLine = SavePlan["lines"][number];
 type PlanDraft = z.infer<typeof planDraft>;
 type SavedPlanLine = z.infer<typeof savedPlanLine>;
 // Wire shapes from doctorcre-engine@0ec6fd21e8b409d1a18ed0c53823d1333fad3bc5, src/doc-knowledge-draft.ts.
-const optionalKnowledgeText = z.string().nullish();
-const knowledgeAmount = z.union([z.string(), z.number()]).nullish();
-const knowledgeRevision = z.strictObject({
-  title: z.string(),
-  notes: optionalKnowledgeText,
-  measure: optionalKnowledgeText,
-  unit: optionalKnowledgeText,
-  amount: knowledgeAmount,
-  upper_amount: knowledgeAmount,
-  denominator: knowledgeAmount,
-  denominator_unit: optionalKnowledgeText,
-  age_band: optionalKnowledgeText,
-  vendor_party_id: optionalKnowledgeText,
-  loan_program: optionalKnowledgeText,
-  expires_on: optionalKnowledgeText,
-});
-const knowledgeScope = z.strictObject({
-  deal_kind: optionalKnowledgeText,
-  practice_type: optionalKnowledgeText,
-  practice_stage: optionalKnowledgeText,
-  market_id: optionalKnowledgeText,
-  market_city: optionalKnowledgeText,
-  client_party_id: optionalKnowledgeText,
-  deal_id: optionalKnowledgeText,
-  workflow_id: optionalKnowledgeText,
-  todo_key: optionalKnowledgeText,
-  phase: optionalKnowledgeText,
-  concept: optionalKnowledgeText,
-});
-const knowledgeSource = z.strictObject({
-  locator: optionalKnowledgeText,
-  observed_on: optionalKnowledgeText,
-  document_id: optionalKnowledgeText,
-  activity_id: optionalKnowledgeText,
-  deal_id: optionalKnowledgeText,
-});
 const knowledgeGate = z.enum(["advisory", "email_draft", "save_plan", "deal_save", "document_draft"]);
-const knowledgeFields = z.strictObject({
-  revision: knowledgeRevision,
-  scopes: z.array(knowledgeScope),
-  topics: z.array(z.string()),
-  sources: z.array(knowledgeSource),
-  gate_on: z.array(knowledgeGate).optional(),
-  concept_links: z
-    .array(z.strictObject({ concept: z.string(), enforcement: z.enum(["advisory", "mandatory_read"]) }))
-    .optional(),
-  supersedes_item_ids: z.array(z.string()).optional(),
-});
+const knowledgeDecimal = /^\d+(\.\d+)?$/;
+const knowledgeAmountFields = ["amount", "upper_amount", "denominator"] as const;
+
+function knowledgeFieldsFor({ validate }: { validate: boolean }) {
+  const string = z.string();
+  const text = validate ? string.refine((value) => value.trim() !== "" && !value.includes("\0")) : string;
+  const slug = validate ? string.regex(/^[a-z][a-z0-9_]*$/) : string;
+  const uuid = validate ? z.guid() : string;
+  const date = validate ? z.iso.date().refine((value) => !value.startsWith("0000-")) : string;
+  const phase = validate
+    ? z.enum(["pending", "research", "site_selection", "negotiation", "legal", "due_diligence", "closing", "closed"])
+    : string;
+  const amount = z.union([validate ? string.regex(knowledgeDecimal) : string, z.number()]).nullish();
+  const source = z
+    .strictObject({
+      locator: text.nullish(),
+      observed_on: date.nullish(),
+      document_id: uuid.nullish(),
+      activity_id: uuid.nullish(),
+      deal_id: uuid.nullish(),
+    })
+    .refine(
+      ({ locator, document_id, activity_id, deal_id }) =>
+        !validate || [locator, document_id, activity_id, deal_id].filter(Boolean).length === 1,
+    );
+  return z.strictObject({
+    revision: z.strictObject({
+      title: text,
+      notes: text.nullish(),
+      measure: slug.nullish(),
+      unit: slug.nullish(),
+      amount,
+      upper_amount: amount,
+      denominator: amount,
+      denominator_unit: slug.nullish(),
+      age_band: text.nullish(),
+      vendor_party_id: uuid.nullish(),
+      loan_program: text.nullish(),
+      expires_on: date.nullish(),
+    }),
+    scopes: z.array(
+      z.strictObject({
+        deal_kind: slug.nullish(),
+        practice_type: slug.nullish(),
+        practice_stage: slug.nullish(),
+        market_id: uuid.nullish(),
+        market_city: text.nullish(),
+        client_party_id: uuid.nullish(),
+        deal_id: uuid.nullish(),
+        workflow_id: uuid.nullish(),
+        todo_key: slug.nullish(),
+        phase: phase.nullish(),
+        concept: slug.nullish(),
+      }),
+    ),
+    topics: z.array(slug),
+    sources: z.array(source).min(validate ? 1 : 0),
+    gate_on: z
+      .array(knowledgeGate)
+      .refine((gates) => !validate || new Set(gates).size === gates.length)
+      .optional(),
+    concept_links: z
+      .array(z.strictObject({ concept: slug, enforcement: z.enum(["advisory", "mandatory_read"]) }))
+      .optional(),
+    supersedes_item_ids: z
+      .array(uuid)
+      .refine((ids) => !validate || new Set(ids.map((id) => id.toLowerCase())).size === ids.length)
+      .optional(),
+  });
+}
+
+const knowledgeFields = knowledgeFieldsFor({ validate: false });
+const knowledgeRevision = knowledgeFields.shape.revision;
+const knowledgeScope = knowledgeFields.shape.scopes.element;
+const knowledgeSource = knowledgeFields.shape.sources.element;
+const knowledgeValidationFields = knowledgeFieldsFor({ validate: true });
+const knowledgeEditsValidation = knowledgeValidationFields
+  .extend({ revision: knowledgeValidationFields.shape.revision.partial() })
+  .partial();
 const knowledgeDraftProposal = knowledgeFields.extend({
   kind: z.literal("knowledge_draft"),
   knowledge_kind: z.enum([
@@ -3578,7 +3610,7 @@ function KnowledgeDraftCard({
         ? saving
           ? `${draft.command.action === "save_draft" ? "Saving draft" : "Approving live"}…`
           : "Doc couldn’t tell if this saved. Retry the same request or reload the chat."
-        : notice?.message;
+        : undefined;
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -3604,13 +3636,6 @@ function KnowledgeDraftCard({
       delete revision[field];
     } else if (field === "title") {
       revision.title = value;
-    } else if (
-      ["amount", "upper_amount", "denominator"].includes(field) &&
-      /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(value) &&
-      !/^\d+(\.\d+)?$/.test(value) &&
-      Number.isFinite(Number(value))
-    ) {
-      Object.assign(revision, { [field]: Number(value) });
     } else {
       revision[field] = value || null;
     }
@@ -3622,20 +3647,41 @@ function KnowledgeDraftCard({
 
   function confirm(action: KnowledgeCommand["action"]) {
     if (draft.state !== "editing") return;
+    const submittedEdits = { ...edits };
+    if (edits.revision) {
+      const revision = { ...edits.revision };
+      for (const field of knowledgeAmountFields) {
+        const value = revision[field];
+        if (typeof value !== "string" || knowledgeDecimal.test(value)) continue;
+        const amount = Number(value);
+        if (/^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(value) && Number.isFinite(amount)) revision[field] = amount;
+      }
+      submittedEdits.revision = revision;
+    }
     void submit(
       knowledgeDraftCommand.parse({
         action,
         idempotency_key: crypto.randomUUID(),
-        ...(Object.keys(edits).length > 0 && { edits }),
+        ...(Object.keys(submittedEdits).length > 0 && { edits: submittedEdits }),
       }),
     );
   }
 
   async function submit(command: KnowledgeCommand) {
     if (request.current) return;
+    const frozen = { state: "submitted", command } satisfies KnowledgeDraftState;
+    const snapshot = JSON.stringify(frozen);
+    storage.write(snapshot);
+    if (storage.read() !== snapshot) {
+      setNotice({
+        message:
+          "Doc couldn’t store this confirmation for retry. Check that session storage is available and try again.",
+      });
+      return;
+    }
     const controller = new AbortController();
     request.current = controller;
-    write({ state: "submitted", command });
+    setDraft(frozen);
     setSaving(true);
     setNotice(undefined);
     try {
@@ -3652,10 +3698,17 @@ function KnowledgeDraftCard({
       const refusal = saveRefusal.safeParse(error.payload).data;
       const code = refusal?.error ?? "";
       if (error.status === 400 || error.status === 422) {
+        let fields = refusal?.fields;
+        if (fields?.length === 1 && fields[0] === "edits") {
+          const validation = knowledgeEditsValidation.safeParse(command.edits ?? {});
+          fields = validation.success
+            ? undefined
+            : [...new Set(validation.error.issues.map(({ path }) => path.join(".")))];
+        }
         setNotice(
           knowledgeCorrections.get(code) ?? {
             message: "Doc couldn’t save this draft. Check your edits and try again.",
-            fields: refusal?.fields,
+            fields,
           },
         );
         write({ state: "editing", edits });
@@ -3791,9 +3844,9 @@ function KnowledgeDraftCard({
         )}
         {(!lesson || predecessors.length > 0) && listInput("supersedes_item_ids", predecessors)}
       </fieldset>
-      {message && (
+      {(notice || message) && (
         <p role={saving ? "status" : "alert"}>
-          {message} {notice?.fields?.map(knowledgeErrorLabel).join(", ")}
+          {notice?.message ?? message} {notice?.fields?.map(knowledgeErrorLabel).join(", ")}
         </p>
       )}
       <div className="doc-chat__knowledge-actions">

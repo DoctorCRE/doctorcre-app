@@ -1464,6 +1464,42 @@ for (const lesson of [false, true]) {
   });
 }
 
+test("Doc keeps the sign of a Knowledge amount typed one character at a time", async (t) => {
+  const { page, card, writes } = await knowledgeDraftFixture(t);
+  const amount = card.getByRole("textbox", { name: "Amount", exact: true });
+  await amount.fill("");
+  await amount.pressSequentially("-0.25");
+  assert.equal(await amount.inputValue(), "-0.25");
+  await card.getByRole("button", { name: "Approve live now" }).click();
+  await expect(page.getByText("Approved live", { exact: true })).toBeVisible();
+  assert.partialDeepStrictEqual(writes[0], { action: "approve_live", edits: { revision: { amount: -0.25 } } });
+});
+
+test("Doc keeps the Knowledge card editable and sends nothing when session storage is full", async (t) => {
+  const { page, card, writes } = await knowledgeDraftFixture(t);
+  let posts = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === confirmationPath) posts++;
+  });
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (this === window.sessionStorage) throw new DOMException("Storage full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    };
+  });
+  const title = card.getByRole("textbox", { name: "Title" });
+  const approve = card.getByRole("button", { name: "Approve live now" });
+  await title.fill("Example edit with full storage");
+  await approve.click();
+  await expect(card.getByRole("alert")).toContainText(/session storage/i, { timeout: 5000 });
+  await expect(title).toHaveValue("Example edit with full storage");
+  await expect(title).toBeEnabled();
+  await expect(approve).toBeEnabled();
+  assert.equal(posts, 0);
+  assert.equal(writes.length, 0);
+});
+
 test("Doc freezes the exact knowledge confirmation through a lost response and retry", async (t) => {
   const started = Promise.withResolvers<void>();
   const result = Promise.withResolvers<Response>();
@@ -1520,17 +1556,23 @@ test("Doc reloads a Knowledge receipt when the write committed before the respon
 
 for (const status of [400, 422]) {
   test(`Doc keeps knowledge edits after a ${status} and uses a fresh key for the correction`, async (t) => {
+    const invalidTitle = status === 400 ? "" : "Example title to correct";
     const { page, card, writes } = await knowledgeDraftFixture(t, {
-      refuse: () => Response.json({ error: "invalid_field_value", fields: ["revision.title"] }, { status }),
+      refuse: () =>
+        Response.json(
+          { error: "invalid_field_value", fields: [status === 400 ? "edits" : "revision.title"] },
+          { status },
+        ),
     });
     const title = card.getByRole("textbox", { name: "Title" });
     const save = card.getByRole("button", { name: "Save draft for review" });
-    await title.fill("Example title to correct");
+    await title.fill(invalidTitle);
     await save.click();
-    await expect(card.getByRole("alert")).toContainText("Title");
+    await expect(card.getByRole("alert")).toContainText("Title", { timeout: 5000 });
     await expect(title).toBeEnabled();
     await expect(title).toHaveAttribute("aria-invalid", "true");
-    await expect(title).toHaveValue("Example title to correct");
+    await expect(title).toHaveValue(invalidTitle);
+    assert.partialDeepStrictEqual(writes[0], { edits: { revision: { title: invalidTitle } } });
     await title.fill("Corrected example");
     await save.click();
     await expect(page.getByText("Saved as draft", { exact: true })).toBeVisible();
