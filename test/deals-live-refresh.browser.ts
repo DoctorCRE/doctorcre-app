@@ -10,6 +10,19 @@ const dealId = "00000000-0000-4000-8000-000000000021";
 const stepId = "00000000-0000-4000-8000-000000000022";
 const dateId = "00000000-0000-4000-8000-000000000023";
 const suggestionId = "00000000-0000-4000-8000-000000000024";
+const filingId = "00000000-0000-4000-8000-000000000026";
+const email = {
+  activity_id: "00000000-0000-4000-8000-000000000027",
+  sender_name: "Example Broker",
+  subject: "Revised floor plan",
+  happened_at: "2026-11-30T15:00:00Z",
+};
+const emailBody = "The updated floor plan includes the new exam room.";
+const filingTitle = "File the floor plan email";
+const otherFilingId = "00000000-0000-4000-8000-000000000028";
+const otherEmail = { ...email, activity_id: "00000000-0000-4000-8000-000000000029", subject: "Parking plan" };
+const otherBody = "The parking plan shows two reserved spaces.";
+const otherFilingTitle = "File the parking plan email";
 const name = "Example Dental Relocation";
 const client = "Example Dental";
 const initialStep = "Review the floor plan";
@@ -29,9 +42,15 @@ async function scrollBoard(scroller: Locator) {
     .toBe(boardPosition);
 }
 
-async function openDeals(t: TestContext, query = "", viewport = { width: 1440, height: 800 }) {
+async function openDeals(
+  t: TestContext,
+  query = "",
+  { viewport = { width: 1440, height: 800 }, suggestFromEmail = false } = {},
+) {
   const data = { phase: "research", step: initialStep, date: "", attention: "" };
   const counts = { board: 0, detail: 0, concurrentBoard: 0 };
+  const emailReads: string[] = [];
+  const otherEmailReady = Promise.withResolvers<void>();
   let boardPending = 0;
   let heldBoard: PromiseWithResolvers<void> | undefined;
   const deal = () => ({
@@ -85,13 +104,28 @@ async function openDeals(t: TestContext, query = "", viewport = { width: 1440, h
               lost_deals: [],
             });
           }
+          if ([`/api/engine/proposals/${suggestionId}`, `/api/engine/proposals/${filingId}`].includes(pathname)) {
+            emailReads.push(pathname);
+            return Response.json({ thread: [{ ...email, body: emailBody }] });
+          }
+          if (pathname === `/api/engine/proposals/${otherFilingId}`) {
+            emailReads.push(pathname);
+            await otherEmailReady.promise;
+            return Response.json({ thread: [{ ...otherEmail, body: otherBody }] });
+          }
           if (pathname === `/api/engine/deals/${dealId}`) {
             counts.detail++;
             return Response.json({
               ...deal(),
               next_actions: [step()],
               critical_dates: data.date ? [{ id: dateId, kind: "lease_end", due_on: data.date, status: "open" }] : [],
-              email_follow_ups: [],
+              email_follow_ups: suggestFromEmail
+                ? [
+                    { proposal_id: suggestionId, kind: "next_step", title: nextStep, what: nextStep, email },
+                    { proposal_id: filingId, kind: "file_to_deal", title: filingTitle, email },
+                    { proposal_id: otherFilingId, kind: "file_to_deal", title: otherFilingTitle, email: otherEmail },
+                  ]
+                : [],
               workflow_suggestions: [{ proposal_id: suggestionId, what: nextStep, due_on: "2027-03-31" }],
             });
           }
@@ -102,6 +136,7 @@ async function openDeals(t: TestContext, query = "", viewport = { width: 1440, h
   });
   t.after(async () => {
     heldBoard?.resolve();
+    otherEmailReady.resolve();
     await server.close();
   });
   const browser = await chromium.launch();
@@ -134,6 +169,8 @@ async function openDeals(t: TestContext, query = "", viewport = { width: 1440, h
     page,
     data,
     counts,
+    emailReads,
+    releaseOtherEmail: otherEmailReady.resolve,
     sockets,
     closed,
     heartbeat: heartbeat.promise,
@@ -205,6 +242,34 @@ test("a matching saved step leaves the open suggestion draft and keyboard select
   await page.keyboard.press("Escape");
   await expect(suggestion).toHaveCount(0, immediate);
   await expect(saved).toContainText(nextStep);
+});
+
+test("canceling a deferred suggestion edit loads the remaining filing suggestion's email", async (t) => {
+  const { page, data, notice, emailReads, releaseOtherEmail } = await openDeals(t, `&deal=${dealId}`, {
+    suggestFromEmail: true,
+  });
+  const suggestion = page.getByRole("listitem", { name: nextStep });
+  const filing = page.getByRole("listitem", { name: filingTitle });
+  const other = page.getByRole("listitem", { name: otherFilingTitle });
+  await expect(suggestion.getByText(emailBody)).toBeVisible();
+  await expect(filing.getByText(emailBody)).toHaveCount(0);
+  await suggestion.getByRole("button", { name: "Edit" }).click();
+  await suggestion.getByLabel("Next step").fill(draft);
+
+  data.step = nextStep;
+  notice("next_step", stepId);
+  await expect(page.getByRole("list", { name: "Open steps" })).toContainText(nextStep, immediate);
+  releaseOtherEmail();
+  await expect(other.getByText(otherBody)).toBeVisible(immediate);
+  await suggestion.getByRole("button", { name: "Cancel" }).click();
+
+  await expect(suggestion).toHaveCount(0, immediate);
+  await expect(filing.getByText(emailBody)).toBeVisible(immediate);
+  await expect(other.getByText(otherBody)).toBeVisible();
+  assert.deepEqual(
+    emailReads.sort(),
+    [suggestionId, filingId, otherFilingId].map((id) => `/api/engine/proposals/${id}`),
+  );
 });
 
 test("a saved next step keeps keyboard focus on the unchanged client link", async (t) => {
@@ -345,7 +410,7 @@ test("an open deal refreshes phase, new steps and dates while keeping the select
 });
 
 test("a live phase move keeps the open deal's path scroll position on a phone", async (t) => {
-  const { page, data, notice } = await openDeals(t, `&deal=${dealId}`, { width: 390, height: 844 });
+  const { page, data, notice } = await openDeals(t, `&deal=${dealId}`, { viewport: { width: 390, height: 844 } });
   const path = page.locator(".deal-path");
   const current = path.locator("[aria-current=step]");
   await expect(current).toContainText("Research");

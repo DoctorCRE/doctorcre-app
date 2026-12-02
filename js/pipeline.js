@@ -2307,13 +2307,23 @@ function cleanedEmailHtml(email) {
 function loadSuggestionEmails(detail) {
   if (!isEngineDealDetail(detail)) return;
   const slot = id => $('panelBody').querySelector(`[data-suggestion-email="${CSS.escape(id)}"]`);
+  const show = (node, id) => {
+    if (!node) return;
+    const markup = suggestionEmailSlot(node.dataset.fallback, id);
+    if (node.outerHTML !== markup) node.outerHTML = markup;
+  };
   for (const { proposal_id: id, email } of detail.email_follow_ups) {
-    if (suggestionEmails.has(id) || !slot(id)) continue;
+    const node = slot(id);
+    if (!node) continue;
+    const cached = suggestionEmails.get(id);
+    if (cached !== undefined) {
+      if (cached !== null) show(node, id);
+      continue;
+    }
     suggestionEmails.set(id, null);
     void readSuggestionEmail(id).catch(() => null).then(read => {
       suggestionEmails.set(id, cleanedEmailHtml(suggestionEmail(read, email?.activity_id)));
-      const shown = slot(id);
-      if (shown) shown.outerHTML = suggestionEmailSlot(shown.dataset.fallback, id);
+      show(slot(id), id);
     });
   }
 }
@@ -2353,6 +2363,7 @@ function patchSuggestions(current, fresh) {
   for (const { form, replacement } of editors) replacement.replaceWith(form);
   current.replaceWith(fresh);
   restoreDetailFocus(fresh, focused);
+  loadSuggestionEmails(state.panelDetail);
 }
 
 function closeSuggestionEdit(form, focus = true) {
@@ -3076,7 +3087,6 @@ async function readPanel(id) {
       void dealDocumentsPanel?.refresh();
       void dealCatchUpPanel?.refresh();
       void dealSkillsPanel?.refresh();
-      loadSuggestionEmails(detail);
       if ($('panelEvidenceSection')?.open) await refreshEvidence(detail, id, seq);
     }
     if (state.panelDeal !== id || seq !== panelReadSequence) return false;
