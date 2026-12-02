@@ -1,4 +1,3 @@
-import { createPageBudget } from './read-budget.mjs';
 import { watchPresence } from './visibility-poll.mjs';
 import { openPhoneCallAudio, PHONE_CALL_AUDIO_TOUR as tour_id } from '../tours/day-store.js';
 import { createDayRecorder } from '../tours/day-recorder.js';
@@ -14,12 +13,11 @@ const notice = message => { if (!disposed) $('phoneNotice').textContent = messag
 const api = createPhoneCallClient();
 let store, recorder, scope, client, disposed = false, busy = false, currentId = null;
 const answers = new Map(), answering = new Set();
-let reviewGeneration = 0, guide = null;
-let wakeLock = null, wakeGeneration = 0, transferringId = null, pollTimer = null, pollDelay = 30000, pollAttempts = 0;
-const pollPresence = watchPresence({ document, onResume: resumeReads, onWake: resumeReads });
-function resumeReads() {
-  schedulePoll();
-  if (currentId && !disposed) void review(currentId).catch(() => notice('Call review could not be refreshed. Please retry.'));
+let reviewGeneration = 0, guide = null, reviewRequest;
+let wakeLock = null, wakeGeneration = 0, transferringId = null;
+const reviewPresence = watchPresence({ document, onResume: resumeReview, onWake: resumeReview });
+function resumeReview() {
+  if (currentId && !disposed && !reviewRequest) return review(currentId).catch(() => notice('Call review could not be refreshed. Please retry.'));
 }
 async function acquireWakeLock() {
   const generation = ++wakeGeneration;
@@ -103,36 +101,16 @@ async function applyStatus(id, session) {
   if (session.upload_state_unavailable) throw new Error('Upload status is unavailable. Your saved audio stays on this device.');
   if (['held_review', 'needs_attention'].includes(session.state)) {
     await store.patch(scope, id, { ...(session.transferred ? { audio: null } : {}), status: session.state, reason: session.reason, open_questions: session.open_questions });
+    notice(statusReason(session));
   } else if (session.transferred) {
     await store.patch(scope, id, { audio: null, status: 'transferred' });
     await pending();
-    try { await review(session.session_id); notice('Transfer confirmed. Audio removed from this device.'); }
+    try { await review(session.session_id, { fresh: true }); notice('Transfer confirmed. Audio removed from this device.'); }
     catch { notice('Transfer confirmed. Review is unavailable. Open the saved review link to retry.'); }
   } else if (['pending', 'queued', 'expired'].includes(session.state)) {
     await store.patch(scope, id, { status: session.state, reason: session.reason, open_questions: session.open_questions });
+    notice(session.state === 'pending' ? 'Pending transfer. Try again when the call service is available.' : labels[session.state]);
   }
-}
-function schedulePoll() {
-  if (pollTimer || disposed || !store || !pollPresence.active() || pollAttempts >= 10) return;
-  // eslint-disable-next-line no-restricted-syntax -- 10 transfer polling attempts; at most 100 queued status reads per attempt. 30 seconds, doubling each attempt to 120-second ceiling; audio stays local after failure watchPresence checked before scheduling and every row; hidden clears timer; 30-minute idle, pagehide and session invalidation stop; a new transfer explicitly resets the budget
-  pollTimer = setTimeout(async () => {
-    pollTimer = null;
-    if (disposed || !pollPresence.active()) return;
-    pollAttempts++;
-    try {
-    const rows = await store.list(scope, tour_id);
-    const takePage = createPageBudget();
-    // eslint-disable-next-line no-restricted-syntax -- Transfer status consumes takePage before each queued session; a max of 100 status reads per capped poll attempt.
-    for (const row of rows.filter(r => r.status === 'queued' && r.session_id)) {
-      takePage();
-      if (disposed || !pollPresence.active()) return;
-      try { await applyStatus(row.id, await api.status(row.session_id)); } catch { /* Keep the saved audio and retry later. */ }
-    }
-    await pending();
-    pollDelay = Math.min(pollDelay * 2, 120000);
-    if ((await store.list(scope, tour_id)).some(r => r.status === 'queued')) schedulePoll();
-    } catch { notice('Transfer status is unavailable. Check status to try again.'); }
-  }, pollDelay);
 }
 async function transfer(id) {
   const row = (await store.list(scope, tour_id)).find(r => r.id === id);
@@ -143,40 +121,94 @@ async function transfer(id) {
   await store.patch(scope, id, { session_id: admitted.session_id });
   if (row.session_id) {
     const status = await api.status(admitted.session_id);
-    if (status.upload_state_unavailable || status.transferred || ['queued', 'held_review', 'needs_attention'].includes(status.state) || (status.state === 'expired' && row.status !== 'expired')) { await applyStatus(id, status); if (status.state === 'queued') schedulePoll(); return; }
+    if (status.upload_state_unavailable || status.transferred || ['queued', 'held_review', 'needs_attention'].includes(status.state) || (status.state === 'expired' && row.status !== 'expired')) {
+      await applyStatus(id, status);
+      return;
+    }
   }
   notice('Transferring…');
-  pollAttempts = 0; pollDelay = 30000;
-  const result = await api.transfer(admitted.session_id, row.audio, meta.mime_type);
-  if (result.state === 'queued') { await applyStatus(id, result); schedulePoll(); notice('Uploaded — waiting for the Studio'); return; }
-  const confirmed = await api.status(admitted.session_id);
-  await applyStatus(id, confirmed);
-  if (confirmed.state === 'queued') schedulePoll();
-  if (!confirmed.transferred && confirmed.state !== 'queued') notice('Pending transfer. Try again when the call service is available.');
+  await applyStatus(id, await api.transfer(admitted.session_id, row.audio, meta.mime_type));
 }
 function reviewId(value) { try { return new URL(value).searchParams.get('session'); } catch { return value; } }
-async function review(id) {
+function review(id, { fresh = false } = {}) {
+  if (disposed) return Promise.resolve();
+  const active = reviewRequest;
+  if (active?.id === id) {
+    if (fresh && !active.trailing) {
+      const reread = () => {
+        if (reviewRequest !== active) return;
+        reviewRequest = null;
+        return review(id);
+      };
+      active.trailing = active.promise.then(reread, reread);
+    }
+    return active.trailing || active.promise;
+  }
+  const request = { id, trailing: null, promise: readReview(id).finally(() => {
+    if (reviewRequest === request && !request.trailing) reviewRequest = null;
+  }) };
+  reviewRequest = request;
+  return request.promise;
+}
+
+async function readReview(id) {
   if (!sessionId(id)) throw new Error('Enter a valid call session ID.');
   const generation = ++reviewGeneration;
-  const [result, session] = await Promise.all([api.report(id), api.status(id)]);
+  const result = await api.report(id);
   if (disposed || generation !== reviewGeneration) return;
+  const sameCall = currentId === id;
   currentId = id;
   $('phoneCalls').classList.add('has-review');
   const url = new URL(location.href); url.searchParams.set('session', id); history.replaceState(null, '', url);
-  $('phoneSession').value = id;
-  $('phoneOpen').hidden = true;
-  guide?.dispose(); guide = null;
-  $('phoneReview').innerHTML = `${result.report ? '' : `<span class="phone-badge">${esc(Object.hasOwn(labels, result.state) ? labels[result.state] : 'Status unavailable')}</span>`}${statusReason(result) ? `<p>${esc(statusReason(result))}</p>` : ''}<p><a href="${esc(url.pathname + url.search)}">Review link for another authorized device</a></p>${result.report ? `${engineSaves ? '' : '<div id="phoneOutcomes"></div>'}<details><summary>Call summary and notes</summary><h3>Summary</h3><p>${esc(result.report.summary)}</p>${result.report.decisions.length ? `<h3>Decisions</h3><ul>${result.report.decisions.map(s => `<li>${esc(s)}</li>`).join('')}</ul>` : ''}<p class="phone-hint">Speaker attribution may be ambiguous in a single track.${engineSaves ? '' : ' Check who said what in the review above.'}</p><h3>Assigned actions</h3>${(result.actions || []).map(r => `<div class="phone-row"><strong>${esc(r.action)}</strong><p>${esc(({ joe: 'Joe', dell: 'Dell' })[r.assignee] || r.assignee)} · ${esc(r.due_on || 'No due date')}</p></div>`).join('') || '<p>No assigned actions.</p>'}${engineSaves ? '' : `<h3>Deal changes</h3>${(result.deal_updates || []).map(r => `<div class="phone-row"><p>${esc(r.payload?.text || r.payload?.summary || r.payload?.value || r.kind)}</p></div>`).join('') || '<p>No deal changes.</p>'}`}<h3>Open questions</h3><ul>${result.report.open_questions.map(s => `<li>${esc(s)}</li>`).join('')}</ul></details>` : statusReason(result) ? '' : '<p>The call service is waiting for transfer or processing. Refresh to check again.</p>'}${result.report ? '' : '<button id="phoneRefresh">Refresh review</button>'}<button id="phoneAnother">Open another call</button>`;
-  const questions = Array.isArray(session.review_questions) ? session.review_questions : [];
-  $('phoneReview').insertAdjacentHTML('afterbegin', questions.length ? `<section id="phoneQuestions"><h3>Questions to answer</h3>${questions.map(q => `<form class="phone-row" data-question="${esc(q.id)}"><p>${esc(q.question)}</p><label>Answer <textarea name="answer" maxlength="1000" required ${answering.has(id + ':' + q.id) ? 'disabled' : ''} ${answers.has(id + ':' + q.id) ? 'readonly' : ''}>${esc(answers.get(id + ':' + q.id)?.answer || '')}</textarea></label><button type="submit" ${answering.has(id + ':' + q.id) ? 'disabled' : ''}>Submit answer</button><p role="status"></p></form>`).join('')}</section>` : '');
+  if (!sameCall) {
+    $('phoneSession').value = id;
+    $('phoneOpen').hidden = true;
+  }
+  if (!sameCall || !result.report) {
+    guide?.dispose();
+    guide = null;
+    $('phoneOutcomes')?.remove();
+  }
+  renderReviewQuestions(id, result.review_questions, sameCall);
+  const summary = $('phoneReviewSummary');
+  const details = sameCall ? summary.querySelector('details') : null;
+  const expanded = details?.open;
+  const restoreFocus = details?.querySelector('summary') === document.activeElement;
+  $('phoneReviewStatus').innerHTML = `${result.report ? '' : `<span class="phone-badge">${esc(Object.hasOwn(labels, result.state) ? labels[result.state] : 'Status unavailable')}</span>`}${statusReason(result) ? `<p>${esc(statusReason(result))}</p>` : ''}<p><a href="${esc(url.pathname + url.search)}">Review link for another authorized device</a></p>`;
+  summary.innerHTML = `${result.report ? `<details${expanded ? ' open' : ''}><summary>Call summary and notes</summary><h3>Summary</h3><p>${esc(result.report.summary)}</p>${result.report.decisions.length ? `<h3>Decisions</h3><ul>${result.report.decisions.map(s => `<li>${esc(s)}</li>`).join('')}</ul>` : ''}<p class="phone-hint">Speaker attribution may be ambiguous in a single track.${engineSaves ? '' : ' Check who said what in the review above.'}</p><h3>Assigned actions</h3>${(result.actions || []).map(r => `<div class="phone-row"><strong>${esc(r.action)}</strong><p>${esc(({ joe: 'Joe', dell: 'Dell' })[r.assignee] || r.assignee)} · ${esc(r.due_on || 'No due date')}</p></div>`).join('') || '<p>No assigned actions.</p>'}${engineSaves ? '' : `<h3>Deal changes</h3>${(result.deal_updates || []).map(r => `<div class="phone-row"><p>${esc(r.payload?.text || r.payload?.summary || r.payload?.value || r.kind)}</p></div>`).join('') || '<p>No deal changes.</p>'}`}<h3>Open questions</h3><ul>${result.report.open_questions.map(s => `<li>${esc(s)}</li>`).join('')}</ul></details>` : statusReason(result) ? '' : '<p>The call service is waiting for transfer or processing. Refresh to check again.</p>'}${result.report ? '' : '<button id="phoneRefresh">Refresh review</button>'}<button id="phoneAnother">Open another call</button>`;
+  if (restoreFocus) summary.querySelector('summary')?.focus({ preventScroll: true });
   if (result.report && !engineSaves) {
     try {
-      const { mountCallReview } = await import('./ui-call.generated.js');
-      if (disposed || generation !== reviewGeneration || currentId !== id) return;
-      guide = mountCallReview($('phoneOutcomes'), { sessionId: id, client: () => client,
-        describe: callChangeText, dateLabel: dayLabel, undoRefusal });
+      if (!guide) {
+        const { mountCallReview } = await import('./ui-call.generated.js');
+        if (disposed || generation !== reviewGeneration) return;
+        const outcomes = document.createElement('div');
+        outcomes.id = 'phoneOutcomes';
+        summary.before(outcomes);
+        guide = mountCallReview(outcomes, { sessionId: id, client: () => client,
+          describe: callChangeText, dateLabel: dayLabel, undoRefusal });
+      }
       await guide.refresh();
     } catch { if (!disposed && generation === reviewGeneration) notice('Applied changes could not be checked. Refresh review to retry.'); }
+  }
+}
+
+function renderReviewQuestions(id, questions, sameCall) {
+  const panel = $('phoneReviewQuestions');
+  const previousAnswers = sameCall
+    ? new Map(Array.from(panel.querySelectorAll('[data-question]'), form => [form.dataset.question, form.elements.answer]))
+    : new Map();
+  const focused = document.activeElement;
+  panel.innerHTML = Array.isArray(questions) && questions.length ? `<section id="phoneQuestions"><h3>Questions to answer</h3>${questions.map(q => `<form class="phone-row" data-question="${esc(q.id)}"><p>${esc(q.question)}</p><label>Answer <textarea name="answer" maxlength="1000" required ${answering.has(id + ':' + q.id) ? 'disabled' : ''} ${answers.has(id + ':' + q.id) ? 'readonly' : ''}>${esc(answers.get(id + ':' + q.id)?.answer || '')}</textarea></label><button type="submit" ${answering.has(id + ':' + q.id) ? 'disabled' : ''}>Submit answer</button><p role="status"></p></form>`).join('')}</section>` : '';
+  for (const form of panel.querySelectorAll('[data-question]')) {
+    const previous = previousAnswers.get(form.dataset.question);
+    const field = form.elements.answer;
+    if (!previous || field.disabled || field.readOnly) continue;
+    field.value = previous.value;
+    if (previous === focused) {
+      field.focus();
+      field.setSelectionRange(previous.selectionStart, previous.selectionEnd, previous.selectionDirection);
+    }
   }
 }
 async function run(action) {
@@ -188,6 +220,7 @@ async function run(action) {
 async function start() {
   if (resolveDealroomBoot(location).mode !== 'live') { notice('Phone capture needs a signed-in connection. Local previews use synthetic recordings only.'); return; }
   const session = await api.session();
+  if (disposed) return;
   if (!['joe', 'dell'].includes(session.actor?.slug)) throw new Error('Sign in as an authorized partner to capture a call.');
   ({ store, scope } = openPhoneCallAudio(session.actor.slug));
   client = createLiveClient({ selfActor: session.actor.slug });
@@ -200,7 +233,7 @@ async function start() {
   }, onError: (message, note) => { notice(message); if (note) void store.patch(scope, note.id, { interrupted: true, stop_reason: 'error' }).catch(() => {}); } });
   $('phoneSave').disabled = false; $('phoneRecord').disabled = false; notice('');
   await pending();
-  if ((await store.list(scope, tour_id)).some(r => r.status === 'queued')) schedulePoll();
+  if (disposed) return;
   $('phoneImport').onsubmit = event => { event.preventDefault(); void run(async () => {
     const audio = $('phoneFile').files[0]; if (!audio) throw new Error('Choose a recording file.');
     const timestamp = new Date().toISOString();
@@ -213,7 +246,10 @@ async function start() {
   }); };
   $('phoneRecord').onclick = () => { if (!$('phoneConsent').checked) { notice('Confirm that everyone was told before recording.'); return; } void run(async () => { await recorder.start({ scope, tour_id, consent_announced_at: new Date().toISOString() }); await acquireWakeLock(); $('phoneConsent').checked = false; }); };
   $('phoneStop').onclick = () => { recorder.stop(); notice('Recording stopped. Review the saved audio before transferring.'); };
-  $('phoneOpen').onsubmit = event => { event.preventDefault(); void run(() => review(reviewId($('phoneSession').value.trim()))); };
+  $('phoneOpen').onsubmit = event => { event.preventDefault(); void run(async () => {
+    await review(reviewId($('phoneSession').value.trim()));
+    if (!disposed) $('phoneOpen').hidden = true;
+  }); };
   $('phoneCalls').addEventListener('submit', event => {
     const form = event.target.closest('[data-question]'); if (!form) return;
     event.preventDefault();
@@ -226,7 +262,7 @@ async function start() {
     void (async () => {
       let message = '';
       try { await api.answer(id, payload); } catch (error) { message = error.message; if (['invalid_question_answer', 'key_reuse'].includes(error.code)) answers.delete(slot); }
-      try { if (!disposed && currentId === id) await review(id); } catch { message ||= 'Call review could not be refreshed. Please retry.'; }
+      try { if (!disposed && currentId === id) await review(id, { fresh: true }); } catch { message ||= 'Call review could not be refreshed. Please retry.'; }
       answering.delete(slot);
       if (disposed || currentId !== id) return;
       const current = [...$('phoneReview').querySelectorAll('[data-question]')].find(row => row.dataset.question === question_id);
@@ -251,14 +287,21 @@ async function start() {
   });
   const id = new URL(location.href).searchParams.get('session'); if (id) await review(id);
 }
-window.addEventListener('doctorcre-session-invalidated', () => { disposed = true; guide?.dispose(); answers.clear(); answering.clear(); pollPresence.dispose(); clearTimeout(pollTimer); releaseWakeLock(); recorder?.dispose(); void store?.close(); $('phoneCalls').replaceChildren(); }, { once: true });
-// eslint-disable-next-line no-restricted-syntax -- Visibility handler calls clearTimeout for transfer polling when hidden and manages 1 recorder wake lock; it performs 0 status reads.
+window.addEventListener('doctorcre-session-invalidated', () => { disposed = true; guide?.dispose(); answers.clear(); answering.clear(); reviewPresence.dispose(); releaseWakeLock(); recorder?.dispose(); void store?.close(); $('phoneCalls').replaceChildren(); }, { once: true });
+// eslint-disable-next-line no-restricted-syntax -- Visibility changes only manage the active recorder's wake lock.
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') { clearTimeout(pollTimer); pollTimer = null; }
   if (!recorder?.active) return;
   if (!document.hidden) void acquireWakeLock();
   else if (!wakeLock || wakeLock.released) recorder.stop('hidden');
 });
 document.addEventListener('freeze', () => recorder?.stop('hidden'));
-window.addEventListener('pagehide', () => { clearTimeout(pollTimer); pollTimer = null; recorder?.stop('hidden'); releaseWakeLock(); }, { once: true });
+window.addEventListener('pagehide', event => {
+  recorder?.stop('hidden');
+  releaseWakeLock();
+  if (!disposed && !event.persisted) {
+    disposed = true;
+    reviewPresence.dispose();
+    guide?.dispose();
+  }
+});
 void start().catch(error => notice(error.message));

@@ -31,10 +31,14 @@ async function readTours(today: string) {
   return read.entries.filter((entry) => entry.type === "tour");
 }
 
+export function homeToursQueryKey(today: string) {
+  return ["home-tours", today] as const;
+}
+
 export function useTodayTours(enabled: boolean, today: string) {
   return useQuery({
-    queryKey: ["home-tours", today],
-    queryFn: () => readTours(today),
+    queryKey: homeToursQueryKey(today),
+    queryFn: ({ queryKey: [, date] }) => readTours(date),
     enabled,
     // eslint-disable-next-line no-restricted-syntax -- Tours read once a minute while visible and online, like meetings.
     refetchInterval: () => (navigator.onLine && document.visibilityState === "visible" ? 60_000 : false),

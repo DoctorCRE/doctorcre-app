@@ -49,6 +49,8 @@ const view = {
 let client = null;
 let recordPanel = null;
 let scopedUpdates = false;
+let attentionAvailable = false;
+const attentionTier = (tab) => tab === "decide" ? 1 : tab === "sweep" ? 2 : null;
 const tabButtons = [...document.querySelectorAll("[data-updates-tab]")];
 const scopeCounts = new Map();
 const checkingFilings = new Set();
@@ -71,23 +73,25 @@ function scopedPath(tab, unreadOnly, day, before = null) {
   const query = new URLSearchParams();
   if (tab === "partner") query.set("scope", "partner");
   else if (tab === "filings") query.set("day", day);
-  else {
-    if (tab !== "all") query.set("tab", tab);
+  else if (tab !== "quiet") {
+    const tier = attentionTier(tab);
+    if (tier) query.set("attention_tier", String(tier));
+    else if (tab !== "all") query.set("tab", tab);
     if (unreadOnly && tab !== "client_portal") query.set("unread_only", "true");
   }
   if (before) query.set("before", before);
-  const resource = tab === "partner" ? "/changes" : tab === "filings" ? "/filings" : "";
+  const resource = (tab === "partner" || tab === "quiet") ? "/changes" : tab === "filings" ? "/filings" : "";
   return `${FEED_PATH}${resource}${query.size ? `?${query}` : ""}`;
 }
 
 async function readScope(tab, unreadOnly, day, before = null) {
   const payload = await engineRequest(scopedPath(tab, unreadOnly, day, before));
   if (tab === "client_portal" && payload?.available === false) return payload;
-  if (tab === "partner") {
+  if (tab === "partner" || tab === "quiet") {
     const page = parseChangesPage(payload);
     return { changes: page.changes, next_before: page.cursor.before };
   }
-  return tab === "filings" ? parseFilings(payload, day) : parseUpdates(payload);
+  return tab === "filings" ? parseFilings(payload, day) : parseUpdates(payload, { tier: attentionTier(tab) });
 }
 const sources = {
   engine: {
@@ -118,7 +122,7 @@ let draftBaseVersion = null;
 let preferenceSequence = 0;
 let readWrites = Promise.resolve();
 const preferenceInputs = {
-  quiet_from: "quietStart", quiet_until: "quietEnd", push_to_device: "deviceOptIn",
+  quiet_from: "quietStart", quiet_until: "quietEnd", push_to_device: "deviceOptIn", sweep_times: "sweepTimes",
 };
 
 function announceFeed(text) {
@@ -181,18 +185,18 @@ function cardHtml(card) {
   const beside = scopedUpdates && routed && recordPanel?.canOpen(card.kind, card.id, routed) ? card.kind : null;
   const linkTarget = beside ? 'data-open-beside aria-haspopup="dialog"' : 'target="_blank" rel="noopener"';
   const link = routed
-    ? `<span class="note-link" data-link="routed"><a href="${escapeHtml(card.link.href)}" ${linkTarget}${unread && card.kind !== "partner_ask" ? ` data-open-unread="${escapeHtml(card.id)}"` : ""}>${escapeHtml(card.link.label)}</a></span>`
+    ? `<span class="note-link" data-link="routed"><a href="${escapeHtml(card.link.href)}" ${linkTarget}${unread && card.canMarkRead && card.kind !== "partner_ask" ? ` data-open-unread="${escapeHtml(card.id)}"` : ""}>${escapeHtml(card.link.label)}</a></span>`
     : "";
   const unrouted = card.link.path && !routed ? `<p class="note-link" data-link="unrouted">${escapeHtml(card.link.sentence)}</p>` : "";
   const quiet = card.quietSuppressed
     ? `<span class="quiet-mark" data-quiet="suppressed" title="${escapeHtml(QUIET_SUPPRESSED_MARK)}"><span class="sr-only">${escapeHtml(QUIET_SUPPRESSED_MARK)}</span></span>`
     : "";
   const readMark = card.reading
-    ? unread ? "" : `<span class="read-mark" data-read="true">Read at ${escapeHtml(card.readClock)}</span>`
+    ? unread || !card.readClock ? "" : `<span class="read-mark" data-read="true">Read at ${escapeHtml(card.readClock)}</span>`
     : card.read ? `<span class="read-mark" data-read="true">Acknowledged${card.readClock ? ` at ${escapeHtml(card.readClock)}` : ""}</span>` : "";
   const unreadRow = unread || (!card.reading && !card.read);
   const button = card.reading
-    ? unread ? `<button class="btn icon-act" type="button" data-mark-read="${escapeHtml(card.id)}" aria-label="Mark read" title="Mark read">${CHECK_ICON}</button>` : ""
+    ? unread && card.canMarkRead ? `<button class="btn icon-act" type="button" data-mark-read="${escapeHtml(card.id)}" aria-label="Mark read" title="Mark read">${CHECK_ICON}</button>` : ""
     : card.read ? "" : `<button class="btn" type="button" data-ack="${escapeHtml(card.id)}">Acknowledge</button>`;
   return rowHtml({
     key: card.id,
@@ -261,6 +265,7 @@ function onRowClick(event) {
 
 function currentFeedState() {
   const read = view.feed;
+  if (read.refreshFailed) return { state: "unavailable", sentence: "Updates unavailable" };
   const payload = read.state === "read" ? read.payload : null;
   if (payload?.available === false) return { state: "empty", sentence: "Client portal updates are unavailable" };
   if (payload?.filings || payload?.changes) {
@@ -302,7 +307,7 @@ function renderFeed() {
   retry.title = failed ? "" : "Refresh";
   if (failed) retry.removeAttribute("aria-label");
   else retry.setAttribute("aria-label", "Refresh");
-  $("feedStateHint").textContent = FEED_HINT[state.state] || "";
+  $("feedStateHint").textContent = read.refreshFailed ? "Showing the last successful read." : FEED_HINT[state.state] || "";
   block.hidden = state.state === "ready";
   if (view.tab === "all") renderNotificationBadge(payload?.unread_count);
   const markAll = $("markAllRead");
@@ -319,7 +324,7 @@ function renderFeed() {
     const cards = unreadCards(notificationCards(payload, undefined, savedZone()), view.unreadOnly);
     paintList($("feedList"), byDayHtml(cards, rows => rows.map(cardHtml).join("")));
   }
-  $("unreadOnly").hidden = !personalFeed();
+  $("unreadOnly").hidden = !personalFeed() && !attentionTier(view.tab);
   $("unreadOnly").setAttribute("aria-pressed", String(view.unreadOnly));
   $("filingControls").hidden = view.tab !== "filings";
   $("filingDay").value = view.day ?? "";
@@ -365,7 +370,8 @@ function renderPreference() {
   form.hidden = !model && !dirty;
   form.setAttribute("data-disabled", String(saving));
   const retained = commandState[PREFERENCE_OPERATION_KEY];
-  for (const id of ["deviceOptIn", "quietStart", "quietEnd", "prefSave", "prefClear"]) {
+  $("sweepSchedule").hidden = !model?.sweepTimes;
+  for (const id of ["deviceOptIn", "quietStart", "quietEnd", "sweepTimes", "prefSave", "prefClear"]) {
     const field = $(id);
     if (field) field.disabled = saving || !model || (Boolean(retained) && id !== "prefSave");
   }
@@ -374,6 +380,7 @@ function renderPreference() {
   $("deviceOptIn").checked = model.deviceOptIn;
   $("quietStart").value = preferenceTimeLabel(model.start);
   $("quietEnd").value = preferenceTimeLabel(model.end);
+  $("sweepTimes").value = model.sweepTimes?.join(", ") ?? "";
 }
 
 const recordName = (row, className = "") => row.link?.href
@@ -499,15 +506,17 @@ async function takeFeed({ more = false, keepExtent = false, restoreExtent = 0 } 
     view.feed = { state: "read", payload, observed_at: new Date().toISOString() };
   } catch (error) {
     if (view.feed !== pending) return;
-    view.feed = more ? { ...prior, loadingMore: false, moreFailed: true } : classifyReadFailure(error);
+    view.feed = more ? { ...prior, loadingMore: false, moreFailed: true }
+      : (attentionTier(tab) || tab === "quiet") && prior.state === "read" && error?.status !== 401 && error?.status !== 403
+        ? { ...prior, refreshFailed: true } : classifyReadFailure(error);
   }
   renderFeed();
 }
 
 function syncScope(url) {
   const query = url.searchParams;
-  const tab = tabButtons.some(button => button.dataset.updatesTab === query.get("updates")) ? query.get("updates") : "all";
-  const unreadOnly = query.get("unread_only") === "true";
+  const tab = tabButtons.some(button => (!button.hasAttribute("data-attention-tab") || attentionAvailable) && button.dataset.updatesTab === query.get("updates")) ? query.get("updates") : "all";
+  const unreadOnly = tab !== "quiet" && query.get("unread_only") === "true";
   const day = /^\d{4}-\d{2}-\d{2}$/.test(query.get("day") ?? "") ? query.get("day") : businessDay();
   if (tab === view.tab && unreadOnly === view.unreadOnly && day === view.day) return;
   Object.assign(view, { tab, unreadOnly, day, feed: { state: "pending" } });
@@ -544,6 +553,11 @@ async function takePreference() {
     if (preferenceSequence !== sequence) return;
     view.preference = { state: "read", payload, observed_at: new Date().toISOString() };
     if (!preferenceModel()) throw new Error("Preferences unavailable");
+    if (scopedUpdates && !attentionAvailable && preferenceModel()?.sweepTimes) {
+      attentionAvailable = true;
+      for (const button of tabButtons) if (button.hasAttribute("data-attention-tab")) button.hidden = false;
+      syncScope(new URL(location.href));
+    }
     if (dirty) {
       const version = preferenceModel().version;
       if (draftBaseVersion === null) draftBaseVersion = version;
@@ -823,6 +837,7 @@ async function sendPreference(form) {
   const retained = commandState[PREFERENCE_OPERATION_KEY];
   const built = retained ? { ok: true, args: retained.request } : source.preferenceArgs(form, preferenceSaveView(model, draftBaseVersion));
   if (!built.ok) {
+    if (built.field) $(preferenceInputs[built.field]).setAttribute("aria-invalid", "true");
     showPreferenceMessage(built.message);
     return built;
   }
@@ -918,6 +933,7 @@ const formValues = () => ({
   device_opt_in: $("deviceOptIn").checked,
   quiet_hours_start: $("quietStart").value,
   quiet_hours_end: $("quietEnd").value,
+  sweep_times: $("sweepTimes").value,
 });
 
 function mountDock() {

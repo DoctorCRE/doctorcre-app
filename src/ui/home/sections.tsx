@@ -1,7 +1,7 @@
 import { Component, type ReactNode, useState, useSyncExternalStore } from "react";
 import { pageScroller } from "../../../js/touch-layout.js";
 import { draftDelivery, draftReference } from "./engine-review";
-import type { HomeTileName, InboxItem } from "./inbox";
+import type { DashboardSnapshot, HomeTileName, InboxItem } from "./inbox";
 
 const dayFormat = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/Chicago",
@@ -165,6 +165,32 @@ export function HomeTile({
       </header>
       {children}
     </section>
+  );
+}
+
+const sweepClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Chicago",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+export function AttentionSweep({ sweep }: { sweep: NonNullable<DashboardSnapshot["attentionSweep"]> }) {
+  return (
+    <details className="home-slice">
+      <summary>
+        {sweep.label} ·{" "}
+        <time dateTime={sweep.scheduledAt}>{sweepClock.format(new Date(sweep.scheduledAt))} Central</time>
+        {" · "}
+        {sweep.links.length} {sweep.links.length === 1 ? "item" : "items"}
+      </summary>
+      <ul>
+        {sweep.links.map(({ id, title, href }) => (
+          <li key={id}>
+            <a href={href}>{title}</a>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

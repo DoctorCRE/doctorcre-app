@@ -109,3 +109,9 @@ export function routeKey(pathname) {
   return pathname.startsWith(card) && pathname.length > card.length && !pathname.slice(card.length).includes('/') ? '/inbox/card/:item_id' : pathname;
 }
 export const actionLinkRoute = pathname => /^\/a\/[^/]+$/.test(pathname) ? "/a/:ref" : pathname;
+
+export function proposalReviewHref(proposalId, dealId) {
+  return dealId
+    ? `/deals?deal=${encodeURIComponent(dealId)}&proposal=${encodeURIComponent(proposalId)}`
+    : `/inbox/card/${encodeURIComponent(`suggestion:${proposalId}`)}?exact=1`;
+}

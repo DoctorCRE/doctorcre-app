@@ -227,3 +227,25 @@ test('only canonical directives can exempt restricted syntax', () => {
   assert.equal(result.status, 1);
   assert.deepEqual(JSON.parse(result.stdout)[0].messages.map(message => message.line), [4]);
 });
+
+test('only the live channel source may construct a WebSocket', async () => {
+  const lint = new ClientLint();
+  const liveModule = 'src/ui/live-channel.ts';
+  for (const source of [
+    'new WebSocket("/api/engine/live");',
+    'new window.WebSocket("/api/engine/live");',
+    "new window['WebSocket']('/api/engine/live');",
+    '// eslint-disable-next-line no-restricted-syntax -- Only one connection stays open on this tab.\nnew WebSocket("/api/engine/live");',
+  ]) {
+    const [allowed] = await lint.lintText(source, { filePath: liveModule });
+    assert.equal(allowed.errorCount, 0, source);
+    for (const filePath of ['src/ui/other.ts', 'js/live-channel.ts']) {
+      const [denied] = await lint.lintText(source, { filePath });
+      assert.equal(denied.errorCount, 1, source);
+    }
+  }
+  for (const source of ['new EventSource("/events");', 'setInterval(read, 1000);']) {
+    const [denied] = await lint.lintText(source, { filePath: liveModule });
+    assert.equal(denied.errorCount, 1, source);
+  }
+});

@@ -25,7 +25,7 @@ import { submitOnEnter } from './ui-keyboard-input.generated.js';
 import { foldEmailBody } from './ui-email-fold.generated.js';
 import { mountActivityEmailQuote, openActivityFind, renderDealActivity, renderLatestActivity, renderOverviewNoteForm, showActivityFilter } from './ui-deal-activity.generated.js';
 import { filedSendOutcomeHtml } from './ui-send-outcome.generated.js';
-import { dealInvoiceHtml, dealOverviewCatchUpSlotHtml, dealPeopleHtml, mountDealCatchUp, mountDealDate, mountDealSkills } from './ui-deal-overview-side.generated.js';
+import { dealInvoiceHtml, dealOverviewCatchUpSlotHtml, dealPeopleHtml, dealProposalHolders, hasPendingProposalAsk, mountDealCatchUp, mountDealDate, mountDealSkills } from './ui-deal-overview-side.generated.js';
 import { renderDealVendors } from './deal-vendors.js';
 import { openEngineClientWebsite, renderClientPortalLink } from './client-portal-link.js';
 import { clearPrivateTextDrafts, privateSession, privateTextDraft, sessionFetch } from './private-session.js';
@@ -2279,7 +2279,7 @@ function suggestionSource({ sender_name, sender, happened_at }) {
 // Cleaned email HTML by suggestion: null while its one read runs, '' when unreadable.
 const suggestionEmails = new Map();
 const mcpRequest = createMcpRequests();
-async function readSuggestionEmail(id) {
+async function readDealProposal(id) {
   const result = await mcpRequest('read-engine-home-proposal', { id }, { timeoutMs: 10000 });
   return result.kind === 'payload' && !result.isError ? result.payload : null;
 }
@@ -2293,7 +2293,7 @@ function loadSuggestionEmails(detail) {
   for (const { proposal_id: id, email } of detail.email_follow_ups) {
     if (suggestionEmails.has(id) || !slot(id)) continue;
     suggestionEmails.set(id, null);
-    void readSuggestionEmail(id).catch(() => null).then(read => {
+    void readDealProposal(id).catch(() => null).then(read => {
       suggestionEmails.set(id, cleanedEmailHtml(suggestionEmail(read, email?.activity_id)));
       const shown = slot(id);
       if (shown) shown.outerHTML = suggestionEmailSlot(shown.dataset.fallback, id);
@@ -2310,6 +2310,12 @@ function sameSuggestionMarkup(current, fresh) {
     const markup = suggestionFormMarkup.get(forms[index]);
     if (markup !== undefined) form.outerHTML = markup;
   });
+  for (const slot of snapshot.querySelectorAll('[data-proposal-ask]')) slot.hidden = true;
+  for (const button of snapshot.querySelectorAll('[data-proposal-handoff]')) {
+    button.disabled = false;
+    delete button.dataset.pending;
+    button.textContent = 'Hand off';
+  }
   return snapshot.innerHTML === fresh.innerHTML;
 }
 
@@ -2333,7 +2339,74 @@ function suggestionEmailSlot(fallback, id) {
   return `<div class="deal-suggestion-email" data-suggestion-email="${esc(id)}" data-fallback="${esc(fallback)}"${body ? '' : ' hidden'}>${body}</div>`;
 }
 
-function suggestionHtml(row, today, canDecide, showEmail) {
+function proposalAttentionHtml(holder, actionable) {
+  if (!holder) return '';
+  const id = esc(holder.proposal_id);
+  const signedIn = document.documentElement.dataset.partnerSignIn === 'engine';
+  return `<p>With ${esc(holder.display_name)}</p>
+    ${actionable && holder.routing_revision !== '0' ? `<p data-proposal-ask="${id}" hidden>Pending partner ask</p>` : ''}
+    ${actionable && signedIn ? `<button class="btn btn-quiet" type="button" data-proposal-handoff="${id}"
+      data-detail-focus="handoff-${id}">Hand off</button>` : ''}`;
+}
+
+function readProposalAsks(detail) {
+  const holders = dealProposalHolders(detail.proposal_ball_holders);
+  for (const slot of $('panelBody').querySelectorAll('[data-proposal-ask]')) {
+    const holder = holders.get(slot.dataset.proposalAsk);
+    if (!holder) continue;
+    void readDealProposal(holder.proposal_id).then(answer => {
+      if (slot.isConnected && state.panelDetail === detail)
+        slot.hidden = !hasPendingProposalAsk(answer, holder);
+    }).catch(() => {});
+  }
+}
+
+async function handoffProposal(button) {
+  const detail = state.panelDetail;
+  const holder = dealProposalHolders(detail?.proposal_ball_holders).get(button.dataset.proposalHandoff);
+  if (!holder || button.disabled) return;
+  button.disabled = true;
+  try {
+    const id = holder.proposal_id;
+    const path = '/api/engine/home/handoff';
+    const key = `proposal-handoff:${id}`;
+    let args;
+    if (button.dataset.pending !== 'true') {
+      const response = await fetchRead('/api/engine/deals/step-owners');
+      const partners = response.ok ? await response.json() : [];
+      const owner = Array.isArray(partners) && partners.find(row => row?.slug === state.selfActor);
+      const recipients = Array.isArray(partners) ? partners.filter(row => row?.owner_party_id !== holder.user_id &&
+        /^[0-9a-f-]{36}$/i.test(row?.owner_party_id ?? '') && typeof row?.label === 'string') : [];
+      if (!button.isConnected || state.panelDetail !== detail) return;
+      if (owner?.owner_party_id !== holder.user_id || recipients.length !== 1) {
+        showToast('Partner handoff is unavailable.', { error: true });
+        return;
+      }
+      if (!window.confirm(`Hand off to ${recipients[0].label}?`)) return;
+      if (!button.isConnected || state.panelDetail !== detail) return;
+      args = { proposal_id: id, expected_ball_user_id: holder.user_id,
+        expected_routing_revision: holder.routing_revision, recipient_id: recipients[0].owner_party_id };
+    }
+    const result = await state.client.savePartnerRecord(path, key, 'partner_ask_id', args);
+    if (!button.isConnected || state.panelDeal !== detail.deal.id) return;
+    const changed = ['handoff_changed', 'version_conflict'].includes(result.problem?.error);
+    if (result.ok || changed) await refreshPanel({ fresh: true });
+    if (result.ok && result.data.proposal_id === id && result.data.ball_user_id === result.sent.recipient_id)
+      showToast('Proposal handed off.');
+    else if (changed) showToast('The proposal changed. Review the current holder before handing it off.', { error: true });
+    else if (result.pending) {
+      button.dataset.pending = 'true';
+      button.textContent = 'Check handoff';
+      showToast('Handoff outcome unavailable. Check the handoff to retry.', { error: true });
+    } else showToast('Could not hand off this proposal.', { error: true });
+  } catch {
+    if (button.isConnected) showToast('Partner handoff is unavailable.', { error: true });
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function suggestionHtml(row, today, canDecide, showEmail, holder) {
   const workflow = row.kind === 'workflow_step';
   const email = row.email || {};
   const subject = emailSubject(redactEmailAddresses(email.subject || ''));
@@ -2360,31 +2433,38 @@ function suggestionHtml(row, today, canDecide, showEmail) {
     </form>` : '';
   const emailBody = showEmail ? suggestionEmailSlot(redactEmailAddresses(row.evidence || email.summary || ''), row.proposal_id) : '';
   return `<li class="deal-suggestion" aria-labelledby="suggestion-${id}"><div class="deal-suggestion-row">
-      <div><h3 id="suggestion-${id}">${esc(title)}</h3><p>${line}</p></div>${actions}
+      <div><h3 id="suggestion-${id}" tabindex="-1">${esc(title)}</h3><p>${line}</p>${proposalAttentionHtml(holder, Boolean(row.ball_user_id && row.ball_user_id === holder?.user_id))}</div>${actions}
     </div>${emailBody}</li>`;
 }
 
 const stepWording = text => typeof text === 'string' ? text.trim().replace(/\s+/g, ' ').toLowerCase() : '';
 
-function dealSuggestionsHtml({ correspondence, email_follow_ups, workflow_suggestions = [], next_deal_saves }, openSteps, today) {
+function dealSuggestionsHtml({ deal, correspondence, email_follow_ups, workflow_suggestions = [], next_deal_saves, proposal_ball_holders }, openSteps, today) {
+  const scope = new URLSearchParams(location.search);
+  const selected = scope.get('deal') === deal.id ? scope.get('proposal') : null;
+  const isSelected = row => selected !== null && row.proposal_id === selected;
   const filed = new Set(correspondence?.filter(entry => entry.kind === 'email' && entry.activity_id).map(entry => entry.activity_id));
   const openWording = new Set(openSteps.map(step => stepWording(step.description)));
   const emailSuggestions = email_follow_ups.filter(row =>
-    !(row.kind === 'file_to_deal' && filed.has(row.email?.activity_id))
-    && !(row.kind === 'next_step' && openWording.has(stepWording(row.what))));
+    isSelected(row) || (!(row.kind === 'file_to_deal' && filed.has(row.email?.activity_id))
+    && !(row.kind === 'next_step' && openWording.has(stepWording(row.what)))));
   const emailWording = new Set(emailSuggestions.filter(row => row.kind === 'next_step').map(row => stepWording(row.what)).filter(Boolean));
   // Keep the email's evidence and decision when the checklist proposes the same step.
   const checklistSuggestions = workflow_suggestions.filter(row => {
     const wording = stepWording(row.what);
-    return !openWording.has(wording) && !emailWording.has(wording);
+    return isSelected(row) || (!openWording.has(wording) && !emailWording.has(wording));
   }).map(row => ({ ...row, kind: 'workflow_step' }));
+  const holders = dealProposalHolders(proposal_ball_holders);
   const seenEmails = new Set();
   const suggestions = [...emailSuggestions, ...checklistSuggestions].map(row => {
     const email = row.email?.activity_id ?? row.proposal_id;
     const showEmail = row.kind !== 'workflow_step' && !seenEmails.has(email);
     if (showEmail) seenEmails.add(email);
-    return suggestionHtml(row, today, next_deal_saves, showEmail);
+    const holder = holders.get(row.proposal_id);
+    holders.delete(row.proposal_id);
+    return suggestionHtml(row, today, next_deal_saves, showEmail, holder);
   });
+  for (const holder of holders.values()) suggestions.push(`<li class="deal-suggestion" data-proposal-id="${esc(holder.proposal_id)}"><p>Proposal ${esc(holder.proposal_id)}</p>${proposalAttentionHtml(holder, false)}</li>`);
   return suggestions.length ? `<h3 class="deal-steps-group">Suggested</h3>
     <ul class="deal-suggestions" aria-label="Suggested steps" role="list">${suggestions.join('')}</ul>` : '';
 }
@@ -3033,6 +3113,7 @@ async function readPanel(id) {
       void dealCatchUpPanel?.refresh();
       void dealSkillsPanel?.refresh();
       loadSuggestionEmails(detail);
+      readProposalAsks(detail);
       if ($('panelEvidenceSection')?.open) await refreshEvidence(detail, id, seq);
     }
     if (state.panelDeal !== id || seq !== panelReadSequence) return false;
@@ -3229,6 +3310,7 @@ function paintPanel(detail) {
     };
   }
   loadSuggestionEmails(detail);
+  readProposalAsks(detail);
   mountActivityPane(detail);
   const focusedTodo = $('panelBody').querySelector('.deal-path [data-focused] > summary');
   focusedTodo?.focus({ preventScroll: true });
@@ -3481,6 +3563,12 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   pageScroller().scrollTo({ top: 0, behavior: 'instant' });
   $('panelTitle').focus({preventScroll:true});
   await refreshPanel();
+  const proposal = matchesDeal && scope.get('proposal');
+  if (proposal && state.panelDeal === dealId) {
+    const selected = document.getElementById(`suggestion-${proposal}`);
+    selected?.focus({ preventScroll: true });
+    selected?.scrollIntoView({ block: 'center' });
+  }
   if (state.panelDeal === dealId && history.state?.doctorcreDocumentText) {
     openFiledDocumentText(history.state.doctorcreDocumentText, { fromHistory: true });
   } else if (state.panelDeal === dealId && linkedDocument) {
@@ -4122,6 +4210,8 @@ function wire() {
     const opener = e.target.closest('[data-activity-open]');
     if (opener) return showActivityItem(opener.dataset.activityOpen);
     if (e.target.closest('[data-activity-close]')) return showActivityItem(null);
+    const handoff = e.target.closest('[data-proposal-handoff]');
+    if (handoff) return void handoffProposal(handoff);
     if (e.target.closest('[data-activity-retry]') && state.panelDetail) return void loadActivityThread(state.panelDetail);
     if (e.target.closest('[data-activity-full]') && state.panelDetail) {
       activityFullEmails = !activityFullEmails;
