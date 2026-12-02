@@ -86,7 +86,7 @@ function forHtml(entry) {
 }
 
 /** `day` is the cell the chip sits in, so a late step listed under today opens today. */
-function chipHtml(entry, { withDeal, overflow, place, day = entry.day }) {
+function chipHtml(entry, { withDeal, overflow, place, compact = false, day = entry.day }) {
   const near = approach(entry, view.today);
   const byline = [forText(entry), ownerNames(entry)].filter(Boolean).join(" · ");
   const text = [typeLabel(entry), entryText(entry), byline, near.label].filter(Boolean).join(" · ");
@@ -94,7 +94,7 @@ function chipHtml(entry, { withDeal, overflow, place, day = entry.day }) {
   return `<li${overflow ? ' data-overflow="true"' : ""}${place ? ` data-place="${place}"` : ""}><button class="cal-chip" type="button"${draggable} data-entry="${escapeHtml(entry.key)}" data-day="${escapeHtml(day)}" data-kind="${entry.type}" data-band="${near.band}" aria-label="${escapeHtml(text)}" title="${escapeHtml(entryText(entry))}">`
     + `<span class="cal-mark" data-kind="${entry.type}" aria-hidden="true"></span>`
     + `<span class="cal-chip-label">${escapeHtml(entryText(entry))}</span>`
-    + (withDeal && byline ? `<span class="cal-chip-deal">${escapeHtml(byline)}</span>` : "")
+    + (withDeal && !compact && byline ? `<span class="cal-chip-deal">${escapeHtml(byline)}</span>` : "")
     + "</button></li>";
 }
 
@@ -111,7 +111,7 @@ function timelineHtml(day, rows) {
   const timed = timelineBlocks(rows);
   const slot = Math.min(30, ...timed.map(({ start, end }) => end - start));
   const blocks = timed.map(({ entry, start, end, column, columns }) =>
-    chipHtml(entry, { withDeal: true, place: [start, end, column, columns].join(" ") })).join("");
+    chipHtml(entry, { withDeal: true, compact: end - start <= 30, place: [start, end, column, columns].join(" ") })).join("");
   const now = day === view.today ? `<div class="cal-now" aria-hidden="true"></div>` : "";
   return `<div class="cal-timeline" data-slot="${slot}"><ol class="cal-hours" aria-hidden="true">${HOURS}</ol><ul class="cal-blocks">${blocks}</ul>${now}</div>`;
 }

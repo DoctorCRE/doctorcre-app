@@ -219,6 +219,8 @@ test("Today opens a one-day timeline that fits the screen", async (t) => {
           `a 30-minute meeting's chip fills its half hour: ${shortChip.height} in ${short.height}`,
         );
         if (width < 760) assert.ok(shortChip.height >= 44, `a phone chip is a 44px tap target: ${shortChip.height}`);
+        if (width === 390)
+          await expect(page.locator('.cal-blocks [title*="Short call"] .cal-chip-deal')).toHaveCount(0);
         const lane = await box(page, ".cal-blocks");
         const review = await box(page, '.cal-blocks li:has([title*="Lease review"])');
         const lender = await box(page, '.cal-blocks li:has([title*="Lender call"])');
@@ -245,6 +247,18 @@ test("Today opens a one-day timeline that fits the screen", async (t) => {
         await page.locator('.cal-blocks [title*="Lease review"]').click();
         await expect(page.locator("#dayPanel")).toBeVisible();
         await expect(page.locator('#dayPanelBody [data-focus="true"] h3')).toHaveText("Lease review");
+        if (width >= 1280) {
+          const month = page.getByRole("button", { name: "Month", exact: true });
+          const [monthBox, sheetBox] = await Promise.all([
+            month.boundingBox(),
+            page.locator("#dayPanel").boundingBox(),
+          ]);
+          assert.ok(
+            monthBox && sheetBox && monthBox.x + monthBox.width < sheetBox.x,
+            "Month clears the open sheet edge",
+          );
+          await expect(month.locator("span")).toBeInViewport({ ratio: 1 });
+        }
         await page.keyboard.press("Escape");
         await expect(page.locator("#dayPanel")).toBeHidden();
 
@@ -383,6 +397,9 @@ test("A busy Day fits back-to-back meetings and true overlaps", async (t) => {
           assert.ok(short.width >= lane.width - 4, "a back-to-back meeting uses the full lane");
           assert.ok(Math.abs(short.height + 2 - hour.height / 4) <= 1, "a block takes 15 minutes on the timeline");
           if (width === 390) assert.ok(short.height >= 44, "the short meeting is a touch target");
+        }
+        if (width === 390) {
+          for (const short of [firstChip, secondChip]) await expect(short.locator(".cal-chip-deal")).toHaveCount(0);
         }
         assert.ok(first.y + first.height <= second.y, "back-to-back blocks fit one above the other");
         assert.ok(overlap.y + overlap.height > other.y, "truly overlapping blocks occupy the same time");

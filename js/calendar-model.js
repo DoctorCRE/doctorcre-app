@@ -234,7 +234,7 @@ export function criticalDateEntries(deal, detail) {
       kind_label: kindLabel(kind),
       source: typeof row?.source === "string" && row.source ? row.source : null,
       status,
-      settled: status !== null && status !== "open",
+      settled: status === "done",
     };
     (entry.day ? entries : undated).push(entry);
   });
@@ -406,7 +406,7 @@ export async function readCalendar(client, { concurrency = READ_CONCURRENCY, onP
         const detail = await client.getDeal(deal.id);
         if (!Array.isArray(detail?.critical_dates)) throw new Error("critical_dates unreadable");
         const read = criticalDateEntries(deal, {
-          critical_dates: detail.critical_dates.filter(row => row?.status === "open"),
+          critical_dates: detail.critical_dates.filter(row => row?.status === "open" || row?.status === "proposed"),
         });
         const asDate = row => ({ ...row, owner: deal.owner, type: "date", records: [dealRecord(deal.id, row.deal_name)] });
         entries.push(...read.entries.map(asDate));
