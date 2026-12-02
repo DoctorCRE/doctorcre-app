@@ -397,7 +397,7 @@ body[data-directory="clients"] #applyFilters { display: none; }
   body[data-directory="vendors"] [data-fact="Relationship"] { grid-column: 1; }
   body[data-directory="vendors"] [data-fact="Territory"] { grid-column: var(--territory); }
   body[data-directory="vendors"] :is([data-fact="Category"], [data-fact="Location"]) { display: none; }
-  body[data-directory="vendors"] [data-fact="Territory"] .fact-value { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  body[data-directory="vendors"] :is([data-fact="Territory"], [data-fact="Location"]) .fact-value { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   body[data-directory="vendors"] [data-fact="Territory"] wbr { display: none; }
 }
 /* Narrower still, as at 1024 with a card open, Territory goes too: Name, Relationship, Last contacted and Owner stay. */
@@ -696,6 +696,7 @@ body[data-card-open] .app-layout-main { padding-inline-end: calc(clamp(340px, 28
   body[data-directory="clients"] #recordList { grid-template-columns: minmax(11rem, 1.4fr) 7rem minmax(0, 1fr) max-content; }
   body[data-directory="clients"] :is([data-fact="Practice type"], [data-fact="Open deal"], [data-fact="Client type"], .client-deals, .row-updated) { display: none; }
   body[data-directory="clients"] [data-fact="Territory"] { grid-column: 3; }
+  body[data-directory="clients"] [data-fact="Territory"] .fact-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   body[data-directory="clients"] :is(.record-row, .list-head) .row-owner { grid-area: 1 / 4; }
 }
 @container (min-width: 52rem) {

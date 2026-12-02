@@ -198,6 +198,33 @@ test("Inside a tile its chips count and filter its clients, and Clients goes bac
   ]);
 });
 
+test("Client territories stay on one line at 1280px", async (t) => {
+  const { page } = await openClients(t, 1280, 720, "light");
+  const city = "Example North Township and Central Medical District";
+  await page.route("**/api/v1/business/clients?**", (route) => {
+    const payload = directoryFixture(route.request().url());
+    const rows = payload.rows;
+    assert.ok(Array.isArray(rows));
+    const [first, ...rest]: unknown[] = rows;
+    assert.ok(typeof first === "object" && first !== null);
+    return route.fulfill({ json: { ...payload, rows: [{ ...first, city }, ...rest] } });
+  });
+  await page.locator("a.directory-tile", { hasText: "All clients" }).click();
+  const territory = page.locator('.record-row [data-fact="Territory"] .fact-value').filter({ hasText: city });
+  await territory.waitFor();
+  const fit = await territory.evaluate((value) => {
+    const range = document.createRange();
+    range.selectNodeContents(value);
+    const area = value.parentElement?.getBoundingClientRect();
+    return {
+      lines: new Set([...range.getClientRects()].map(({ top }) => top)).size,
+      contained: area !== undefined && value.getBoundingClientRect().right <= area.right,
+    };
+  });
+  assert.deepEqual(fit, { lines: 1, contained: true }, "the long territory stays on one line inside its column");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
 for (const [width, height] of [
   [390, 844],
   [1440, 900],

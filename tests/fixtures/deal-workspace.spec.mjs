@@ -214,7 +214,9 @@ for (const width of [390, 1440]) for (const theme of ['light', 'dark']) test.des
           expect(box.x).toBeGreaterThanOrEqual(clip.x);
           expect(box.x + box.width).toBeLessThanOrEqual(clip.x + clip.width);
         }
-        await expect(facts.locator('dd').first()).toHaveAttribute('title', 'Demo Long Client Name Medical Practice Associates');
+        const client = facts.locator('dd').first();
+        await expect(client).toHaveAttribute('title', 'Demo Long Client Name Medical Practice Associates');
+        expect(await client.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
         expect(await facts.locator('.workspace-facts').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
       }
       if (tab === 'timeline') {

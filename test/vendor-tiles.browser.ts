@@ -157,6 +157,44 @@ test("outside a category the relationship counts and the Quiet count stay away, 
   await expectVendorScreen(page, screenFor(roster, { view }));
 });
 
+test("vendors with deal history keep every 1280px row on one clean line", async (t) => {
+  const historyRoster = vendorRoster();
+  const vendor = historyRoster.rows[0];
+  assert.ok(vendor);
+  vendor.city = "Example North Township and Central Medical District";
+  vendor.territory = "Example North Coastal Region / Example Central River Valley / Example Southern Counties";
+  const { page } = await openVendors(t, historyRoster, { view: banking, width: 1280, height: 720 });
+  await expectVendorScreen(page, screenFor(historyRoster, { view: banking }));
+  const rows = page.locator(".record-row:visible");
+  const fit = await rows.evaluateAll((items) =>
+    items.slice(0, 12).map((row) => {
+      const box = row.getBoundingClientRect();
+      const children = [...row.children]
+        .filter((child) => child.checkVisibility())
+        .map((child) => child.getBoundingClientRect());
+      return {
+        height: box.height,
+        inside: children.every((child) => child.left >= box.left && child.right <= box.right),
+      };
+    }),
+  );
+  assert.ok(fit.length >= 10, "the synthetic history supplies a realistic table");
+  assert.ok(
+    fit.every(({ inside }) => inside),
+    "deal-history facts stay within their vendor row",
+  );
+  assert.equal(
+    new Set(fit.map(({ height }) => Math.round(height))).size,
+    1,
+    "deal-history rows keep one steady height",
+  );
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await rows.filter({ hasText: vendor.name }).click();
+  const partnership = page.getByRole("region", { name: "Partnership" });
+  await partnership.getByText("Deals worked", { exact: true }).waitFor();
+  await partnership.getByText("10", { exact: true }).waitFor();
+});
+
 test("a filter that matches nothing says so and Clear filters brings the category back", async (t) => {
   const view = `${banking}&q=Nobody`;
   const { page } = await openVendors(t, roster, { view, width: 1280, height: 640 });

@@ -477,7 +477,7 @@ button.client-portal-link:disabled { cursor: wait; }
 .deal-workspace [role="tabpanel"] > h2:first-child,
 .deal-workspace [role="tabpanel"] > :first-child > h2:first-child { display: flex; align-items: center; min-block-size: var(--touch); margin-block-start: 0; }
 .workspace-tab-heading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.workspace-tab-heading > h2 { margin: 0; }
+.workspace-tab-heading > h2 { flex: 1 1 auto; margin: 0; }
 #workspace-activity > .workspace-tab-heading { margin-block-end: 0; }
 .deal-workspace .deal-freshness { inline-size: fit-content; margin-inline-start: auto; }
 #timelineType { margin-inline-start: var(--space-2); }
@@ -497,6 +497,9 @@ button.client-portal-link:disabled { cursor: wait; }
   .deal-crumb h1::before { content: none; }
   #workspaceFacts { order: -1; flex-basis: 100%; padding-block: var(--space-1); }
   .workspace-facts { justify-content: flex-start; }
+  .workspace-facts .workspace-client { flex: 1 1 100%; white-space: normal; }
+  .workspace-client dd { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; }
+  .workspace-facts .workspace-client + div::before { content: none; }
   #workspaceTabs { gap: 0; }
   .workspace-tab { padding-inline: var(--space-2); }
 }
