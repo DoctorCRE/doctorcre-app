@@ -2433,23 +2433,26 @@ function suggestionHtml(row, today, canDecide, showEmail, holder) {
     </form>` : '';
   const emailBody = showEmail ? suggestionEmailSlot(redactEmailAddresses(row.evidence || email.summary || ''), row.proposal_id) : '';
   return `<li class="deal-suggestion" aria-labelledby="suggestion-${id}"><div class="deal-suggestion-row">
-      <div><h3 id="suggestion-${id}">${esc(title)}</h3><p>${line}</p>${proposalAttentionHtml(holder, Boolean(row.ball_user_id && row.ball_user_id === holder?.user_id))}</div>${actions}
+      <div><h3 id="suggestion-${id}" tabindex="-1">${esc(title)}</h3><p>${line}</p>${proposalAttentionHtml(holder, Boolean(row.ball_user_id && row.ball_user_id === holder?.user_id))}</div>${actions}
     </div>${emailBody}</li>`;
 }
 
 const stepWording = text => typeof text === 'string' ? text.trim().replace(/\s+/g, ' ').toLowerCase() : '';
 
-function dealSuggestionsHtml({ correspondence, email_follow_ups, workflow_suggestions = [], next_deal_saves, proposal_ball_holders }, openSteps, today) {
+function dealSuggestionsHtml({ deal, correspondence, email_follow_ups, workflow_suggestions = [], next_deal_saves, proposal_ball_holders }, openSteps, today) {
+  const scope = new URLSearchParams(location.search);
+  const selected = scope.get('deal') === deal.id ? scope.get('proposal') : null;
+  const isSelected = row => selected !== null && row.proposal_id === selected;
   const filed = new Set(correspondence?.filter(entry => entry.kind === 'email' && entry.activity_id).map(entry => entry.activity_id));
   const openWording = new Set(openSteps.map(step => stepWording(step.description)));
   const emailSuggestions = email_follow_ups.filter(row =>
-    !(row.kind === 'file_to_deal' && filed.has(row.email?.activity_id))
-    && !(row.kind === 'next_step' && openWording.has(stepWording(row.what))));
+    isSelected(row) || (!(row.kind === 'file_to_deal' && filed.has(row.email?.activity_id))
+    && !(row.kind === 'next_step' && openWording.has(stepWording(row.what)))));
   const emailWording = new Set(emailSuggestions.filter(row => row.kind === 'next_step').map(row => stepWording(row.what)).filter(Boolean));
   // Keep the email's evidence and decision when the checklist proposes the same step.
   const checklistSuggestions = workflow_suggestions.filter(row => {
     const wording = stepWording(row.what);
-    return !openWording.has(wording) && !emailWording.has(wording);
+    return isSelected(row) || (!openWording.has(wording) && !emailWording.has(wording));
   }).map(row => ({ ...row, kind: 'workflow_step' }));
   const holders = dealProposalHolders(proposal_ball_holders);
   const seenEmails = new Set();
@@ -2461,7 +2464,7 @@ function dealSuggestionsHtml({ correspondence, email_follow_ups, workflow_sugges
     holders.delete(row.proposal_id);
     return suggestionHtml(row, today, next_deal_saves, showEmail, holder);
   });
-  for (const holder of holders.values()) suggestions.push(`<li class="deal-suggestion" data-proposal-id="${esc(holder.proposal_id)}">${proposalAttentionHtml(holder, false)}</li>`);
+  for (const holder of holders.values()) suggestions.push(`<li class="deal-suggestion" data-proposal-id="${esc(holder.proposal_id)}"><p>Proposal ${esc(holder.proposal_id)}</p>${proposalAttentionHtml(holder, false)}</li>`);
   return suggestions.length ? `<h3 class="deal-steps-group">Suggested</h3>
     <ul class="deal-suggestions" aria-label="Suggested steps" role="list">${suggestions.join('')}</ul>` : '';
 }
@@ -3560,6 +3563,12 @@ async function openWorkspace(dealId, trigger, { fromHistory = false } = {}) {
   pageScroller().scrollTo({ top: 0, behavior: 'instant' });
   $('panelTitle').focus({preventScroll:true});
   await refreshPanel();
+  const proposal = matchesDeal && scope.get('proposal');
+  if (proposal && state.panelDeal === dealId) {
+    const selected = document.getElementById(`suggestion-${proposal}`);
+    selected?.focus({ preventScroll: true });
+    selected?.scrollIntoView({ block: 'center' });
+  }
   if (state.panelDeal === dealId && history.state?.doctorcreDocumentText) {
     openFiledDocumentText(history.state.doctorcreDocumentText, { fromHistory: true });
   } else if (state.panelDeal === dealId && linkedDocument) {

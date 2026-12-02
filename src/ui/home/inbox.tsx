@@ -1,3 +1,4 @@
+import { proposalReviewHref } from "../../../js/routes.js";
 import { repeatMark } from "../repeat-cadence.ts";
 import type { SendOutcome } from "../send-outcome.ts";
 import { stepChecklist } from "../step-checklist.ts";
@@ -63,6 +64,7 @@ export type InboxItem = BaseItem &
   Readonly<{
     waiting_version?: number;
     partnerAsk?: PartnerAsk;
+    exactProposal?: true;
     engine_marks?: true;
     card_id?: string;
     days_late?: number;
@@ -586,11 +588,12 @@ export type PartnerAsk = Readonly<{
   id: string;
   author_id: string;
   recipient_id: string;
-  target: AskTarget;
-  source: AskSource;
   first_read_at: string | null;
-  resolution: AskResolution | null;
-}>;
+}> &
+  (
+    | Readonly<{ target: AskTarget; source: AskSource; resolution: AskResolution | null }>
+    | Readonly<{ target: AskTarget | null; proposalHref: string }>
+  );
 
 export function askRecordUrl(target: AskTarget) {
   switch (target.kind) {
@@ -668,12 +671,35 @@ function parsePartnerAsk(value: unknown, itemId: string): PartnerAsk {
     throw Error("This ask could not be read.");
   const { id, author_id, recipient_id, first_read_at } = value;
   const target = askTarget(value.target);
+  if (!(first_read_at === null || (typeof first_read_at === "string" && timestamp(first_read_at))))
+    throw Error("This ask could not be read.");
+  if (object(value.source) && value.source.kind === "proposal") {
+    const { proposal_id } = value.source;
+    const destination = value.destination;
+    if (
+      !uuid(proposal_id) ||
+      !(target || value.target === null) ||
+      value.resolution !== null ||
+      !object(destination) ||
+      !(target ? sameAskTarget(destination.target, target) : destination.target === null) ||
+      destination.proposal_id !== proposal_id ||
+      destination.open_url !== `/api/engine/proposals/${proposal_id}`
+    )
+      throw Error("This ask could not be read.");
+    return {
+      id,
+      author_id,
+      recipient_id,
+      first_read_at,
+      target,
+      proposalHref: proposalReviewHref(proposal_id, target?.kind === "deal" ? target.id : undefined),
+    };
+  }
   const source = askSource(value.source);
   const resolution = askResolution(value.resolution);
   if (
     !target ||
     !source ||
-    !(first_read_at === null || (typeof first_read_at === "string" && timestamp(first_read_at))) ||
     (value.resolution !== null && (!resolution || source.kind !== "note" || first_read_at === null)) ||
     !askDestination(value.destination, target, resolution ?? source)
   )
@@ -683,6 +709,7 @@ function parsePartnerAsk(value: unknown, itemId: string): PartnerAsk {
 
 export function parseAskReceipt(value: unknown, ask: PartnerAsk) {
   if (
+    "proposalHref" in ask ||
     !object(value) ||
     value.notice_id !== ask.id ||
     typeof value.first_read_at !== "string" ||
@@ -894,7 +921,7 @@ export type LinkedReview =
 export type InboxClient = {
   review?: ReviewClient<InboxItem>;
   linkedReview: {
-    read(itemId: string, signal?: AbortSignal): Promise<LinkedReview>;
+    read(itemId: string, signal?: AbortSignal, exact?: boolean): Promise<LinkedReview>;
     client: ReviewClient<InboxItem>;
   };
   read(signal?: AbortSignal): Promise<Snapshot>;
@@ -1042,7 +1069,7 @@ export function createInboxClient(
     }
     throw Error("Inbox unavailable. No supported inbox could be verified.");
   }
-  async function readLinkedReview(itemId: string, signal?: AbortSignal): Promise<LinkedReview> {
+  async function readLinkedReview(itemId: string, signal?: AbortSignal, exact = false): Promise<LinkedReview> {
     const [kind, id, extra] = itemId.toLowerCase().split(":");
     const unavailable = () =>
       Object.assign(Error("This review is unavailable."), { payload: { error: "home_review_not_found" } });
@@ -1065,22 +1092,25 @@ export function createInboxClient(
       const refs = Array.isArray(value.suggestions) ? value.suggestions : [];
       const ref: unknown = refs.find((entry: unknown) => object(entry) && entry.id === id);
       const filing = object(ref) && (ref.kind === "file_to_deal" || ref.kind === "possible_new_deal");
-      if (filing || value.requested_item_id === key) {
+      if (exact || filing || value.requested_item_id === key) {
         return {
           state: "active",
-          item: parseEngineDashboardCard(
-            {
-              ...value,
-              item_id: key,
-              source_id: id,
-              reply_draft_id: null,
-              fallback_reply_draft: null,
-              send_outcome: null,
-              review_required: false,
-              suggestions: [ref ?? { id }],
-            },
-            { home_proposal_drop: true },
-          ),
+          item: {
+            ...parseEngineDashboardCard(
+              {
+                ...value,
+                item_id: key,
+                source_id: id,
+                reply_draft_id: null,
+                fallback_reply_draft: null,
+                send_outcome: null,
+                review_required: false,
+                suggestions: [ref ?? { id }],
+              },
+              { home_proposal_drop: true },
+            ),
+            ...(exact && { exactProposal: true as const }),
+          },
         };
       }
     }
@@ -1095,7 +1125,7 @@ export function createInboxClient(
       client: {
         checkFilingReason,
         async current(item) {
-          const current = await readLinkedReview(item.item_id);
+          const current = await readLinkedReview(item.item_id, undefined, item.exactProposal);
           if (current.state !== "active")
             throw Object.assign(Error("This review is finished."), { payload: { error: "home_review_not_found" } });
           return current.item;

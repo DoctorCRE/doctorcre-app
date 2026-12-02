@@ -1,7 +1,7 @@
 // Notifications present only facts returned by the existing read operations.
 // Names are absent from the feed contract: use human record labels rather than
 // guessing a name or fetching a second record. Identifiers stay in Details.
-import { routeContract, docRequestTarget } from "./routes.js";
+import { routeContract, docRequestTarget, proposalReviewHref } from "./routes.js";
 import { BUSINESS_TIME_ZONE, meetingTime } from "./business-date.js";
 
 import { REFUSAL_SENTENCE } from "./status-model.js";
@@ -229,11 +229,16 @@ export function parseUpdates(payload, { tier } = {}) {
         (ask ? ask.destination?.proposal_id === proposal : row.item_id === `suggestion:${proposal}`) ||
       row.item_id === `suggestion:${proposal}` && tier
     ) ? `suggestion:${proposal}` : null;
+    const proposalAsk = ask?.source?.kind === "proposal" && ask.source.proposal_id === proposal;
+    const target = ask?.destination?.target;
+    const deal = proposalAsk && target?.kind === "deal" && UUID.test(target.id) ? target.id : null;
     const draftId = UUID.test(row?.source_id) && row.item_id === `reply_draft:${row.source_id}`
       ? row.item_id : null;
     const exactReview = reviewId || (tier && draftId);
     const link = exactReview
-      ? { path: row.open_url || exactReview, href: `/inbox/card/${encodeURIComponent(exactReview)}`, label: "Open review" }
+      ? { path: row.open_url || exactReview,
+        href: reviewId ? proposalReviewHref(proposal, deal) : `/inbox/card/${encodeURIComponent(exactReview)}`,
+        label: proposalAsk ? "Open proposal" : "Open review" }
       : deepLinkView(row?.open_url);
     const doc = ["doc_skill_question", "doc_skill_result", "doc_child_job"].includes(row?.kind);
     const validLink = ask
@@ -244,7 +249,7 @@ export function parseUpdates(payload, { tier } = {}) {
         (attentionReview ? typeof row.unseen !== "boolean" : readAt !== null && !isDate(readAt))) {
       throw new Error("Invalid update");
     }
-    const unread = tier && typeof row.unseen === "boolean" ? row.unseen : readAt === null;
+    const unread = (tier || proposalAsk) && typeof row.unseen === "boolean" ? row.unseen : readAt === null;
     if (!updates.has(row.source_id)) updates.set(row.source_id, {
       id: row.source_id,
       kind: ask ? "partner_ask" : attentionReview ? "attention_review" : row.kind_label === "Tour feedback" ? "tour_feedback" : "home_update",

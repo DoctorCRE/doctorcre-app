@@ -1,3 +1,4 @@
+import { proposalReviewHref } from "../../../js/routes.js";
 import { saveStepItemProgress } from "../step-item-progress.ts";
 import {
   type AutomaticResolution,
@@ -127,7 +128,7 @@ function readAttentionSweep(value: unknown, items: InboxItem[]): DashboardSnapsh
         {
           id,
           title: item?.title ?? (kind === "suggestion" ? "Open proposal" : "Open reply draft"),
-          href: `/inbox/card/${encodeURIComponent(id)}`,
+          href: kind === "suggestion" ? proposalReviewHref(source) : `/inbox/card/${encodeURIComponent(id)}`,
         },
       ];
     }
@@ -291,6 +292,7 @@ export type AskAction =
 
 export async function savePartnerAsk(ask: PartnerAsk, action: AskAction, key: string) {
   const { kind, ...fields } = action;
+  if (kind !== "read" && "proposalHref" in ask) throw Error("Open the proposal to respond to this ask.");
   const response = await request(`/api/engine/home/partner-asks/${encodeURIComponent(ask.id)}/${kind}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

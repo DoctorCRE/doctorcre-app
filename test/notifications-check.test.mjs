@@ -959,3 +959,16 @@ test("Doc skill Updates accept only their typed same-origin chat destinations", 
   }
   assert.throws(() => parse(base, "checklist_due"), /Invalid update/);
 });
+
+test("Asks honors a settled proposal's unseen flag when no read timestamp exists", () => {
+  const source_id = "00000000-0000-4000-8000-000000000071";
+  const proposal_id = "00000000-0000-4000-8000-000000000072";
+  const open_url = `/api/engine/proposals/${proposal_id}`;
+  const row = {
+    source_id, proposal_id, open_url, unseen: false, activity_at: "2026-11-20T15:00:00Z", kind: "partner_ask",
+    partner_ask: { id: source_id, first_read_at: null, source: { kind: "proposal", proposal_id },
+      destination: { target: null, proposal_id, open_url } },
+  };
+  assert.equal(parseUpdates({ unread_count: 0, updates: [row] }).updates[0].reading.kind, "read");
+  assert.equal(parseUpdates({ unread_count: 1, updates: [{ ...row, unseen: undefined }] }).updates[0].reading.kind, "unread");
+});

@@ -312,6 +312,15 @@ function PartnerAskCard({
       </div>
     );
   const { item, ask, author } = exact.data;
+  if ("proposalHref" in ask)
+    return (
+      <div className="home-partner-ask">
+        <p>Proposal from {author}</p>
+        <a className="inbox-source" href={ask.proposalHref}>
+          Open proposal
+        </a>
+      </div>
+    );
   const note = ask.source.kind === "note";
   const resolved = answer?.kind === "resolved" ? answer : null;
   const resolution = resolved?.receipt.resolution ?? ask.resolution;
@@ -481,6 +490,7 @@ function Inbox({
     async (itemId: string, signal: AbortSignal) => {
       if (itemId.startsWith("partner_ask:")) {
         const { item, ask, author } = await readPartnerAskCard(itemId, signal);
+        if ("proposalHref" in ask) return { title: item.title, content: <a href={ask.proposalHref}>Open proposal</a> };
         const note = ask.source.kind === "note";
         return {
           title: item.context_label ?? item.title,
@@ -3055,15 +3065,17 @@ function LinkedReview({
   client,
   docLinkRequest,
   drafts,
+  exact,
 }: {
   itemId: string;
   client: InboxClient["linkedReview"];
+  exact: boolean;
   docLinkRequest: DocLinkRequest | undefined;
   drafts: DraftEdits;
 }) {
   const { data, isPending, refetch } = useQuery({
-    queryKey: ["home-linked-review", itemId],
-    queryFn: ({ signal }) => client.read(itemId, signal),
+    queryKey: ["home-linked-review", itemId, exact],
+    queryFn: ({ signal }) => client.read(itemId, signal, exact),
   });
 
   useEffect(() => {
@@ -3115,11 +3127,13 @@ function LinkedReview({
 
 function InboxCard({ client, docLinkRequest, drafts }: InboxProps) {
   const { item_id } = useParams();
+  const exact = new URLSearchParams(useLocation().search).get("exact") === "1";
   if (item_id?.startsWith("suggestion:") || item_id?.startsWith("reply_draft:"))
     return (
       <LinkedReview
         key={item_id}
         itemId={item_id}
+        exact={exact}
         client={client.linkedReview}
         docLinkRequest={docLinkRequest}
         drafts={drafts}

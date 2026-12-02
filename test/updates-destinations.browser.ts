@@ -2282,9 +2282,11 @@ test("Attention OS preferences preserve Central sweep times and quiet hours on r
 
 test("Attention OS Updates open exact released items and keep quiet activity outside unread counts", async (t) => {
   let unavailable = false;
+  let historyUnavailable = false;
   const proposal = "55555555-5555-4555-8555-555555555555";
   const { page, sent } = await open(t, 1440, "dark", {
     ...preferenceStore({ ...preferences, sweep_times: ["08:00"] }),
+    [`GET /api/engine/deals/${deal}`]: () => ({ json: { deal_id: deal, name: "Example Dental" } }),
     "GET /api/engine/updates": (request) => {
       const tier = new URL(request.url()).searchParams.get("attention_tier");
       if (tier === "1") return { json: { unread_count: 1, updates: [unread], next_before: null } };
@@ -2309,16 +2311,24 @@ test("Attention OS Updates open exact released items and keep quiet activity out
         };
       return { json: emptyFeed };
     },
-    "GET /api/engine/updates/changes": () => ({
-      json: { changes: [change("Sample actor", "Updated sample wording")], next_before: null },
-    }),
+    "GET /api/engine/updates/changes": (request) =>
+      historyUnavailable
+        ? { status: 503, json: { error: "unavailable" } }
+        : {
+            json: {
+              changes: new URL(request.url()).searchParams.has("scope")
+                ? []
+                : [{ ...change("You", "Updated sample wording"), id: "change:43" }],
+              next_before: null,
+            },
+          },
   });
   await page.goto(server.origin + "/updates?mode=live");
   await page.getByRole("button", { name: "Decide now" }).click();
   await page.locator("#feedList").getByText(unread.title).waitFor();
   await page.getByRole("button", { name: "Sweeps" }).click();
   const sweep = page.locator("#feedList").getByRole("link", { name: "Open review" });
-  assert.equal(await sweep.getAttribute("href"), `/inbox/card/suggestion%3A${proposal}`);
+  assert.equal(await sweep.getAttribute("href"), `/inbox/card/suggestion%3A${proposal}?exact=1`);
   assert.equal(await page.locator("#feedList").getByRole("button", { name: "Mark read" }).count(), 0);
   unavailable = true;
   await page.locator("#retryRead").click();
@@ -2333,6 +2343,14 @@ test("Attention OS Updates open exact released items and keep quiet activity out
   assert.equal(await page.locator("#markAllRead").isVisible(), false);
   assert.ok(sent.some(({ search }) => search === "?attention_tier=1"));
   assert.ok(sent.some(({ search }) => search === "?attention_tier=2"));
+  historyUnavailable = true;
+  await page.locator("#retryRead").click();
+  await page.getByText("Showing the last successful read.").waitFor({ timeout: 5000 });
+  historyUnavailable = false;
+  await page.locator("#feedList").getByRole("button", { name: "Updated sample wording" }).press("Enter");
+  const panel = page.getByRole("dialog");
+  await panel.getByRole("heading", { name: "Example Dental" }).waitFor({ timeout: 5000 });
+  assert.equal(await panel.getByRole("link", { name: "Open record" }).getAttribute("href"), `/deals?deal=${deal}`);
 });
 
 test("Older engine keeps existing Updates and quiet-hours controls", async (t) => {

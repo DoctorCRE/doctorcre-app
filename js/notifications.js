@@ -507,7 +507,7 @@ async function takeFeed({ more = false, keepExtent = false, restoreExtent = 0 } 
   } catch (error) {
     if (view.feed !== pending) return;
     view.feed = more ? { ...prior, loadingMore: false, moreFailed: true }
-      : attentionTier(tab) && prior.state === "read" && error?.status !== 401 && error?.status !== 403
+      : (attentionTier(tab) || tab === "quiet") && prior.state === "read" && error?.status !== 401 && error?.status !== 403
         ? { ...prior, refreshFailed: true } : classifyReadFailure(error);
   }
   renderFeed();

@@ -558,6 +558,16 @@ test("has_more indicator renders and opens the next page", async (t) => {
   await expect(region.getByText("Showing first 2 of 5 changes.")).toBeVisible();
   await expect.poll(() => acknowledgments).toEqual([firstReceipt]);
   assert.equal(reads, 1);
+  await page.evaluate(() => {
+    let visibility = "hidden";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+    document.dispatchEvent(new Event("visibilitychange"));
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(region.getByText("Showing first 2 of 5 changes.")).toBeVisible();
+  assert.equal(reads, 1);
+  assert.deepEqual(acknowledgments, [firstReceipt]);
   await region.getByRole("button", { name: "Open next page" }).click();
   await expect(region.getByText("next page edit")).toBeVisible();
   await expect(region.getByRole("button", { name: "Open next page" })).toHaveCount(0);

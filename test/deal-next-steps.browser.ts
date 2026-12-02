@@ -188,7 +188,19 @@ async function openDeal(
           user_id: handedOff ? recipientId : stepId,
           display_name: handedOff ? "Other partner" : "Sample partner",
           routing_revision: handedOff ? "2" : "1",
-        })),
+        }))
+        .concat(
+          handedOff
+            ? [
+                {
+                  proposal_id: secondSuggestionId,
+                  user_id: recipientId,
+                  display_name: "Other partner",
+                  routing_revision: "2",
+                },
+              ]
+            : [],
+        ),
     }),
     email_follow_ups: attention
       ? suggestions
@@ -210,6 +222,44 @@ async function openDeal(
       fetch: async (request: Request) => {
         const path = new URL(request.url).pathname;
         if (path === "/auth/session") return Response.json(session);
+        if (path === "/api/engine/preferences")
+          return Response.json({
+            time_zone: "America/Chicago",
+            quiet_from: null,
+            quiet_until: null,
+            push_to_device: false,
+            base_version: 0,
+            sweep_times: ["08:00"],
+          });
+        if (path === "/api/engine/updates/count") return Response.json({ unread_count: 0 });
+        if (path === "/api/engine/updates/changes") return Response.json({ changes: [] });
+        if (path === "/api/engine/updates") {
+          const proposal_id = workflow.proposal_id;
+          const open_url = `/api/engine/proposals/${proposal_id}`;
+          const target = { kind: "deal", id: dealId };
+          const updates =
+            workflowWith && new URL(request.url).searchParams.get("attention_tier") === "1"
+              ? [
+                  {
+                    source_id: successorId,
+                    proposal_id,
+                    open_url,
+                    title: "Sample workflow handoff",
+                    unseen: true,
+                    activity_at: "2026-11-24T15:12:00Z",
+                    kind: "partner_ask",
+                    partner_ask: {
+                      id: successorId,
+                      target,
+                      first_read_at: null,
+                      source: { kind: "proposal", proposal_id },
+                      destination: { target, proposal_id, open_url },
+                    },
+                  },
+                ]
+              : [];
+          return Response.json({ updates, unread_count: updates.length });
+        }
         if (handoff && path === "/api/engine/deals/step-owners")
           return Response.json([
             { owner_party_id: stepId, slug: "joe", label: "Sample partner" },
@@ -318,6 +368,7 @@ async function openDeal(
     assets: await appAssetSnapshot(),
     env: {
       ...signedIn,
+      ...(handoff && { WORKSPACE_COMMAND_CENTER_READ_ENABLED: "true" as const }),
       CARR: { fetch: async () => Response.json(session) },
       ENGINE_ROUTING: { get: async () => "on" },
     },
@@ -856,7 +907,10 @@ test("Deal handoff sends the reviewed proposal revision and refreshes its holder
   const selected = tile.getByRole("listitem", { name: "Ask the landlord whether rent can start in March" });
   page.once("dialog", (dialog) => dialog.accept());
   await selected.getByRole("button", { name: "Hand off" }).click({ timeout: 5000 });
-  await tile.getByText("With Other partner", { exact: true }).waitFor({ timeout: 5000 });
+  for (const reference of [suggestionId, secondSuggestionId]) {
+    const row = tile.getByRole("listitem").filter({ hasText: reference });
+    await row.getByText("With Other partner", { exact: true }).waitFor({ timeout: 5000 });
+  }
   assert.equal(await selected.count(), 0);
   assert.deepEqual(writes, [
     [
@@ -869,4 +923,22 @@ test("Deal handoff sends the reviewed proposal revision and refreshes its holder
       },
     ],
   ]);
+});
+
+test("Decide now opens the handed-off workflow proposal and selects its decision", async (t) => {
+  const { page } = await openDeal(t, { width: 1440, height: 900 }, "light", {
+    attention: true,
+    handoff: true,
+    workflowWith: "filing",
+  });
+  await page.goto(new URL("/updates?mode=live&updates=decide", page.url()).href);
+  const row = page.locator("#feedList").getByRole("listitem").filter({ hasText: "Sample workflow handoff" });
+  const href = await row.getByRole("link", { name: "Open proposal" }).getAttribute("href", { timeout: 5000 });
+  assert.ok(href);
+  const destination = new URL(href, page.url());
+  destination.searchParams.set("mode", "live");
+  await page.goto(destination.href);
+  const selected = page.getByRole("listitem", { name: workflow.what });
+  await selected.getByRole("button", { name: "Accept" }).waitFor({ timeout: 5000 });
+  assert.equal(await page.evaluate(() => document.activeElement?.id), `suggestion-${workflow.proposal_id}`);
 });

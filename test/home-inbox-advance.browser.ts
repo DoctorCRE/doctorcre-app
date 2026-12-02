@@ -160,6 +160,10 @@ async function openHome(
       },
     }),
   );
+  await page.route("**/api/engine/home/cards/partner_ask*", (route) => {
+    const item = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
+    return route.fulfill({ json: remote.cards.find((card) => card.item_id === item) ?? null });
+  });
   await page.route("**/api/engine/calendar/critical-dates", (route) =>
     route.fulfill({
       json: {
@@ -776,35 +780,78 @@ test("A live stale-reply refusal keeps the local edit and cannot approve unseen 
   assert.equal(submissions[0]?.review_activity_id, undefined);
 });
 
-test("Home sweep links to the exact released proposal in a grouped review", async (t) => {
-  const first = suggestion(51, "First sample proposal");
-  const second = suggestion(52, "Second sample proposal");
-  const grouped = {
-    ...first,
-    suggestions: [{ id: id(51) }, { id: id(52) }],
-    merged_source_ids: [id(51), id(52)],
-  };
-  const cards = [grouped];
-  const page = await openHome(t, cards, {
-    cards,
-    attentionSweep: {
-      scheduled_at: "2026-11-25T14:00:00Z",
-      label: "Sweep",
-      item_count: 1,
-      item_ids: [second.item_id],
+for (const primary of [true, false]) {
+  test(`Home sweep opens only the released ${primary ? "primary" : "secondary"} proposal`, async (t) => {
+    const first = suggestion(51, "First sample proposal");
+    const second = suggestion(52, "Second sample proposal");
+    const selected = primary ? first : second;
+    const cards = [
+      {
+        ...first,
+        suggestions: [{ id: id(51) }, { id: id(52) }],
+        merged_source_ids: [id(51), id(52)],
+      },
+    ];
+    const page = await openHome(t, cards, {
+      cards,
+      attentionSweep: {
+        scheduled_at: "2026-11-25T14:00:00Z",
+        label: "Sweep",
+        item_count: 1,
+        item_ids: [selected.item_id],
+      },
+    });
+    await page.getByText(/Sweep · 8:00 AM Central/).click();
+    const link = page
+      .locator("details")
+      .filter({ hasText: /Sweep · 8:00 AM Central/ })
+      .getByRole("link", { name: primary ? "First sample proposal" : "Open proposal", exact: true });
+    const path = await link.getAttribute("href");
+    assert.ok(path);
+    assert.equal(new URL(path, server.origin).pathname, `/inbox/card/${encodeURIComponent(selected.item_id)}`);
+    const reads: string[] = [];
+    page.on("request", (request) => {
+      if (!request.url().endsWith("/mcp")) return;
+      const { params } = request.postDataJSON();
+      if (params.name === "read-engine-home-proposal") reads.push(params.arguments.id);
+    });
+    const destination = new URL(path, server.origin);
+    await page.route(destination.href, async (route) => {
+      destination.searchParams.set("mode", "live");
+      await route.fulfill({ status: 302, headers: { location: destination.href } });
+    });
+    await link.click();
+    await page.getByRole("button", { name: "Accept", exact: true }).waitFor();
+    assert.deepEqual(reads, [id(primary ? 51 : 52)]);
+  });
+}
+
+test("Home loads a standalone proposal ask alongside ordinary work", async (t) => {
+  const proposal = id(83);
+  const target = { kind: "deal", id: id(99) };
+  const open_url = `/api/engine/proposals/${proposal}`;
+  const ask = {
+    ...suggestion(82, "Sample proposal handoff"),
+    item_id: `partner_ask:${id(82)}`,
+    card_id: `partner_ask:${id(82)}`,
+    kind: "partner_ask",
+    source_type: "notification",
+    kind_label: "Update",
+    open_url,
+    partner_ask: {
+      id: id(82),
+      author_id: id(6),
+      recipient_id: id(7),
+      target,
+      source: { kind: "proposal", proposal_id: proposal },
+      first_read_at: null,
+      resolution: null,
+      destination: { target, proposal_id: proposal, open_url },
     },
-  });
-  await page.getByText(/Sweep · 8:00 AM Central/).click();
-  const link = page.getByRole("link", { name: "Open proposal" });
-  const path = `/inbox/card/${encodeURIComponent(second.item_id)}`;
-  assert.equal(await link.getAttribute("href"), path);
-  const reads: string[] = [];
-  page.on("request", (request) => {
-    if (!request.url().endsWith("/mcp")) return;
-    const { params } = request.postDataJSON();
-    if (params.name === "read-engine-home-proposal") reads.push(params.arguments.id);
-  });
-  await page.goto(new URL(`${path}?mode=live`, server.origin).href);
-  await page.getByRole("button", { name: "Accept", exact: true }).waitFor();
-  assert.deepEqual(reads, [id(52)]);
+  };
+  const page = await openHome(t, [ask, step(81, "Ordinary sample reminder")]);
+  await page.getByText("Ordinary sample reminder", { exact: true }).waitFor();
+  await page.getByRole("link", { name: "Sample proposal handoff" }).click();
+  const link = await page.getByRole("link", { name: "Open proposal" }).getAttribute("href");
+  assert.equal(link, `/deals?deal=${target.id}&proposal=${proposal}`);
 });

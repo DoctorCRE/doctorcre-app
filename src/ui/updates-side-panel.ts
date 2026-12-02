@@ -36,6 +36,7 @@ const listedSource = (kind: string): kind is keyof typeof sourceScope => Object.
 function selectionFor(kind: string, id: string, href: string): PanelSelection | null {
   if (!href.startsWith("/") || href.startsWith("//")) return null;
   const { pathname, searchParams } = new URL(href, location.origin);
+  if (searchParams.has("proposal")) return null;
   const route = recordRoutes.get(pathname);
   const vendor =
     pathname === "/relationships" && kind === "partner_ask"
@@ -74,12 +75,20 @@ function sameSelection(selected: PanelSelection, exact: PanelSelection | null) {
 const unavailable = { kind: "unavailable" } as const;
 const missing = (error: unknown) => object(error) && error.status === 404;
 
-async function findSource(request: RequestJson, kind: keyof typeof sourceScope, id: string, signal: AbortSignal) {
+async function findSource(
+  request: RequestJson,
+  kind: keyof typeof sourceScope,
+  id: string,
+  signal: AbortSignal,
+  quiet: boolean,
+) {
   const scope = sourceScope[kind];
   const path = scope === "partner" ? "/api/engine/updates/changes" : "/api/engine/updates";
   const field = scope === "partner" ? "changes" : "updates";
   const idField = scope === "partner" ? "id" : "source_id";
-  const query = new URLSearchParams(scope === "partner" ? { scope } : scope ? { tab: scope } : undefined);
+  const query = new URLSearchParams(
+    scope === "partner" ? (quiet ? undefined : { scope }) : scope ? { tab: scope } : undefined,
+  );
   const takePage = createPageBudget();
   // eslint-disable-next-line no-restricted-syntax -- The shared read budget stops after at most 100 pages.
   for (;;) {
@@ -119,7 +128,9 @@ function control(text: string, run: () => void) {
   return button;
 }
 
-function askLabel(ask: PartnerAsk) {
+type RecordAsk = Exclude<PartnerAsk, { proposalHref: string }>;
+
+function askLabel(ask: RecordAsk) {
   const selected = ask.resolution ?? ask.source;
   return selected.kind === "reply"
     ? "Open reply"
@@ -164,7 +175,7 @@ export function mountUpdatesPanel({
   const rowOf = (id: string | null) => (id ? main.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`) : null);
   const extent = () => feedList.querySelectorAll(".update-row[data-row]").length;
 
-  function renderAsk(body: HTMLElement, title: string, ask: PartnerAsk, signal: AbortSignal) {
+  function renderAsk(body: HTMLElement, title: string, ask: RecordAsk, signal: AbortSignal) {
     const chosen = ask.resolution ?? ask.source;
     const href = askResultUrl(ask.target, chosen);
     body.replaceChildren();
@@ -279,7 +290,7 @@ export function mountUpdatesPanel({
         const raw = await request(`/api/engine/home/cards/${id}`, { signal });
         const card = parseEngineDashboardCard(raw, {});
         const ask = card.partnerAsk;
-        if (!ask || card.item_id !== id || !object(raw)) return unavailable;
+        if (!ask || "proposalHref" in ask || card.item_id !== id || !object(raw)) return unavailable;
         const href = askResultUrl(ask.target, ask.resolution ?? ask.source);
         if (!sameSelection(selection, selectionFor(source.kind, source.id, href))) return unavailable;
         const title = card.context_label ?? "Partner ask";
@@ -329,7 +340,13 @@ export function mountUpdatesPanel({
       }
       if (!source || !listedSource(source.kind)) return unavailable;
       const kind = source.kind;
-      const row = await findSource(request, kind, source.id, signal);
+      const row = await findSource(
+        request,
+        kind,
+        source.id,
+        signal,
+        currentHost.searchParams.get("updates") === "quiet",
+      );
       if (
         !row ||
         typeof row.open_url !== "string" ||
