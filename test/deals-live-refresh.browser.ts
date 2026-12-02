@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { expect } from "@playwright/test";
+import type { Locator, WebSocketRoute } from "playwright";
+import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
+import { startWorkerFixture } from "../scripts/fixture-http.mjs";
+import { chromium } from "./browser-harness.mjs";
+
+const dealId = "00000000-0000-4000-8000-000000000021";
+const stepId = "00000000-0000-4000-8000-000000000022";
+const dateId = "00000000-0000-4000-8000-000000000023";
+const name = "Example Dental Relocation";
+const initialStep = "Review the floor plan";
+const nextStep = "Send the revised floor plan";
+const draft = "Keep this unsent edit";
+const immediate = { timeout: 2500 };
+const boardPosition = 140;
+
+async function scrollBoard(scroller: Locator) {
+  await expect
+    .poll(() =>
+      scroller.evaluate((node, position) => {
+        node.scrollTop = position;
+        return node.scrollTop;
+      }, boardPosition),
+    )
+    .toBe(boardPosition);
+}
+
+async function openDeals(t: TestContext, query = "", viewport = { width: 1440, height: 800 }) {
+  const data = { phase: "research", step: initialStep, date: "", attention: "" };
+  const counts = { board: 0, detail: 0, concurrentBoard: 0 };
+  let boardPending = 0;
+  let heldBoard: PromiseWithResolvers<void> | undefined;
+  const deal = () => ({
+    id: dealId,
+    deal_id: dealId,
+    name,
+    phase: data.phase,
+    owner: "joe",
+    seen: 1,
+    operating_state: "active",
+    attention: data.attention ? { reason: data.attention } : null,
+  });
+  const step = () => ({
+    id: data.step === initialStep ? "00000000-0000-4000-8000-000000000020" : stepId,
+    owner: "dell",
+    description: data.step,
+    status: "open",
+    change_id: 1,
+  });
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(),
+    env: {
+      PARTNER_SIGN_IN: "engine",
+      ENGINE_ROUTING: { get: async () => "on" },
+      PARTNER_APP: {
+        async fetch(request: Request) {
+          const { pathname } = new URL(request.url);
+          if (pathname === "/auth/session") return Response.json({ actor: { slug: "joe" }, csrf_token: "synthetic" });
+          if (pathname.endsWith("/prospects")) return Response.json({ count: 0, prospects: [] });
+          if (pathname === "/api/engine/deals") {
+            const snapshot = { ...deal(), open_actions: [step()] };
+            counts.board++;
+            counts.concurrentBoard = Math.max(counts.concurrentBoard, ++boardPending);
+            await heldBoard?.promise;
+            boardPending--;
+            return Response.json({
+              schema_version: "local-deals-board.v2",
+              actor: "joe",
+              deals: [
+                snapshot,
+                ...Array.from({ length: 18 }, (_, index) => ({
+                  ...snapshot,
+                  id: `sample-${index}`,
+                  name: `Example Practice ${index + 1}`,
+                  phase: "research",
+                })),
+              ],
+              closed_deals: [],
+              lost_deals: [],
+            });
+          }
+          if (pathname === `/api/engine/deals/${dealId}`) {
+            counts.detail++;
+            return Response.json({
+              ...deal(),
+              next_actions: [step()],
+              critical_dates: data.date ? [{ id: dateId, kind: "lease_end", due_on: data.date, status: "open" }] : [],
+              email_follow_ups: [],
+            });
+          }
+          return new Response(null, { status: 404 });
+        },
+      },
+    },
+  });
+  t.after(async () => {
+    heldBoard?.resolve();
+    await server.close();
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport });
+  const connected = Promise.withResolvers<WebSocketRoute>();
+  await page.routeWebSocket("**/api/engine/live", (socket) => {
+    socket.onMessage((message) => {
+      if (message === "ping") socket.send("pong");
+    });
+    connected.resolve(socket);
+  });
+  await page.goto(`${server.origin}/deals?mode=live${query}`);
+  const socket = await connected.promise;
+  socket.send(JSON.stringify({ type: "hello", epoch: "synthetic", seq: 0 }));
+  let seq = 0;
+  return {
+    page,
+    data,
+    counts,
+    holdBoard() {
+      heldBoard = Promise.withResolvers<void>();
+      return () => {
+        heldBoard?.resolve();
+        heldBoard = undefined;
+      };
+    },
+    notice(topic: "deal" | "next_step" | "critical_date", id: string) {
+      socket.send(JSON.stringify({ type: "notice", topic, id, seq: ++seq, version: seq + 1 }));
+    },
+  };
+}
+
+test("Deals board moves a card and refreshes attention from live notices while a dialog is open", async (t) => {
+  const { page, data, notice } = await openDeals(t);
+  const research = page.locator('.kanban-column[data-column="research"]');
+  await expect(research.getByRole("button", { name, exact: true })).toBeVisible();
+  await page.locator("#addDealOpen").click();
+  const input = page.getByLabel("Deal name", { exact: true });
+  await input.fill(draft);
+  await scrollBoard(research);
+  data.phase = "legal";
+  notice("deal", dealId);
+  const moved = page.locator(`.kanban-column[data-column="legal"] [data-id="${dealId}"]`);
+  await expect(moved).toBeVisible(immediate);
+  assert.equal(await research.evaluate((column) => column.scrollTop), boardPosition);
+  data.attention = "A next step is late.";
+  notice("next_step", stepId);
+  await expect(moved.getByRole("button", { name: /needs attention/i })).toBeVisible(immediate);
+  data.attention = "";
+  notice("critical_date", dateId);
+  await expect(moved.getByRole("button", { name: /needs attention/i })).toHaveCount(0, immediate);
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(draft);
+});
+
+test("Deals List refreshes each topic and coalesces notices during a board read", async (t) => {
+  const { page, data, counts, holdBoard, notice } = await openDeals(t, "&view=list");
+  const row = page.locator(`.deal-row[data-id="${dealId}"]`);
+  await expect(row).toContainText(initialStep);
+  const list = page.locator("#kanban");
+  await scrollBoard(list);
+  data.phase = "legal";
+  notice("deal", dealId);
+  await expect(page.locator('.deal-list-phase[data-column="legal"]').locator(row)).toBeVisible(immediate);
+  assert.equal(await list.evaluate((main) => main.scrollTop), boardPosition);
+
+  const started = counts.board;
+  const release = holdBoard();
+  data.step = nextStep;
+  notice("next_step", stepId);
+  try {
+    await expect.poll(() => counts.board, immediate).toBe(started + 1);
+    data.attention = "A critical date is near.";
+    notice("critical_date", dateId);
+    notice("critical_date", dateId);
+    await page.evaluate(() => undefined);
+  } finally {
+    release();
+  }
+  await expect(row).toContainText(nextStep, immediate);
+  await expect(row).toContainText("Needs attention", immediate);
+  assert.equal(counts.board, started + 2);
+  assert.equal(counts.concurrentBoard, 1);
+});
+
+test("an open deal refreshes phase, new steps and dates while keeping the selected tab and unsent input", async (t) => {
+  const { page, data, counts, notice } = await openDeals(t, `&deal=${dealId}`);
+  const notes = page.locator("#overviewNoteForm textarea");
+  await notes.fill(draft);
+  const activity = page.getByRole("tab", { name: "Activity" });
+  await activity.click();
+  const started = counts.detail;
+  data.phase = "legal";
+  notice("deal", "another-deal");
+  await expect(page.locator(`.kanban-column[data-column="legal"] [data-id="${dealId}"]`)).toHaveCount(1, immediate);
+  await expect(page.locator("#workspaceFacts")).toContainText("Research");
+  notice("deal", dealId);
+  await expect(page.locator("#workspaceFacts")).toContainText("Legal", immediate);
+  await expect(activity).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await expect(notes).toHaveValue(draft);
+  data.step = nextStep;
+  data.attention = "A next step is late.";
+  notice("next_step", stepId);
+  await expect(page.getByRole("list", { name: "Open steps" })).toContainText(nextStep, immediate);
+  await expect(page.getByRole("region", { name: "Next steps" })).toContainText("A next step is late.", immediate);
+  await page.getByRole("button", { name: "Add date" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add critical date" });
+  const source = dialog.getByLabel("Where did this date come from?");
+  await source.fill(draft);
+  data.date = "2027-03-31";
+  notice("critical_date", dateId);
+  await expect(page.getByRole("button", { name: "Lease expiration" })).toBeVisible(immediate);
+  await expect(dialog).toBeVisible();
+  await expect(source).toHaveValue(draft);
+  await expect(source).toBeFocused();
+  assert.equal(counts.detail, started + 3);
+});
+
+test("a live phase move keeps the open deal's path scroll position on a phone", async (t) => {
+  const { page, data, notice } = await openDeals(t, `&deal=${dealId}`, { width: 390, height: 844 });
+  const path = page.locator(".deal-path");
+  const current = path.locator("[aria-current=step]");
+  await expect(current).toContainText("Research");
+  data.phase = "legal";
+  notice("deal", dealId);
+  await expect(current).toContainText("Legal", immediate);
+  const position = await path.evaluate((node) => {
+    node.scrollLeft = node.scrollWidth;
+    return node.scrollLeft;
+  });
+  assert.ok(position > 0);
+  data.phase = "due_diligence";
+  notice("deal", dealId);
+  await expect(current).toContainText("Due Diligence", immediate);
+  assert.equal(await path.evaluate((node) => node.scrollLeft), position);
+});

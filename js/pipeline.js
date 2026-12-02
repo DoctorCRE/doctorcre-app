@@ -34,6 +34,7 @@ import { createCommandDock } from './command-dock.js';
 import { readWithDeadline } from './auto-refresh.mjs';
 import { createCurrentRead, fetchRead } from './current-read.mjs';
 import { preserveBoardFocus } from './board-focus.mjs';
+import { mountLiveRefresh } from './ui-live-channel.generated.js';
 import { showScrollThumbs } from './ui-scroll-thumb.generated.js';
 import { performCommand, pendingCommand } from './command-feedback.mjs';
 import { createLiveClient, dealTypeLabel } from './live-client.js';
@@ -619,6 +620,11 @@ function renderBoard() {
   const focusedStage = board.contains(document.activeElement) ? document.activeElement?.dataset?.collapseStage : null;
   const lane = $('prospectsLane');
   const list = state.view === 'list';
+  const scroller = pageScroller();
+  const pageTop = scroller.scrollTop;
+  const boardTop = board.scrollTop;
+  const columnTops = new Map([...board.querySelectorAll('.kanban-column')]
+    .map(column => [column.dataset.column, column.scrollTop]));
   preserveBoardFocus({ board, document, announce, paint() {
     for (const child of [...board.children]) if (child !== lane) child.remove();
     const insert = list ? 'beforebegin' : 'afterend';
@@ -643,7 +649,10 @@ function renderBoard() {
   showProspects();
   const stage = focusedStage ?? linkedColumn;
   linkedColumn = null;
-  if (stage) board.querySelector(`[data-collapse-stage="${CSS.escape(stage)}"]`)?.focus();
+  for (const column of board.querySelectorAll('.kanban-column')) column.scrollTop = columnTops.get(column.dataset.column) ?? 0;
+  board.scrollTop = boardTop;
+  scroller.scrollTop = pageTop;
+  if (stage) board.querySelector(`[data-collapse-stage="${CSS.escape(stage)}"]`)?.focus({ preventScroll: Boolean(focusedStage) });
   renderPendingWrites();
 }
 
@@ -847,7 +856,7 @@ function mountDealListViews() {
   listViewsTrigger.hidden = true;
 }
 
-function applyBoardSnapshot(board) {
+function applyBoardSnapshot(board, { ticket }) {
   const previousPanelRow = state.deals.get(state.panelDeal);
   const previousActor = state.selfActor;
   const firstRead = !state.boardRead;
@@ -912,8 +921,10 @@ function applyBoardSnapshot(board) {
       if (section === 'path') revealCurrentPhase();
     }
   }
-  if (state.panelDeal && !$('recordPanel')?.hidden && ((state.panelDetail && saveSwitchChanged)
-    || (previousPanelRow && JSON.stringify(previousPanelRow) !== JSON.stringify(state.deals.get(state.panelDeal))))) {
+  if (!state.panelDeal || $('recordPanel')?.hidden) return;
+  const rowChanged = ticket.reason !== 'live-notice' && previousPanelRow
+    && JSON.stringify(previousPanelRow) !== JSON.stringify(state.deals.get(state.panelDeal));
+  if ((state.panelDetail && saveSwitchChanged) || rowChanged) {
     void refreshPanel({changed:true});
   }
 }
@@ -2479,7 +2490,7 @@ function dealNextStepsHtml(detail, today, { addStep, callReview, askDoc }) {
   const openSteps = dealOwnerFirstSteps(detail.deal, detail.next_actions);
   const checklists = (detail.next_actions ?? []).filter(step => step.title && step.status === 'open' && stepChecklist(step));
   return `<section class="deal-next-steps" aria-labelledby="deal-next-steps-heading">
-    <h2 id="deal-next-steps-heading">Next steps</h2>${attentionLineHtml(detail.deal)}${addStep}
+    <h2 id="deal-next-steps-heading">Next steps</h2><div data-detail-read="step-attention">${attentionLineHtml(detail.deal)}</div>${addStep}
     <div class="deal-open-steps" data-detail-read="open-steps">${openDealStepsHtml(detail, [...openSteps, ...checklists], today)}</div>
     <div data-detail-read="suggested">${dealSuggestionsHtml(detail, openSteps, today)}</div>
     ${callReview}${askDoc}
@@ -2977,6 +2988,7 @@ async function readPanel(id) {
           const dateAsks = [...current.querySelectorAll('[data-date-decision] .date-reason:not([hidden])')].map(n => [
             n.closest('form').dataset.dateDecision, n.querySelector('[type="submit"]').value, n.querySelector('input').value]);
           const oldScroll = current.scrollLeft;
+          const pathScroll = current.querySelector('.deal-path')?.scrollLeft;
           const activityScroll = current.querySelector('.activity-list')?.scrollTop ?? null;
           const openTodos = new Set([...current.querySelectorAll('[data-todo] > details[open]')].map(n => n.parentElement.dataset.todo));
           if (fresh.dataset.detailRead === 'suggested') {
@@ -3005,7 +3017,8 @@ async function readPanel(id) {
             if (list) list.scrollTop = activityScroll;
           }
           fresh.querySelectorAll('[data-todo] > details').forEach(n => { n.open ||= openTodos.has(n.parentElement.dataset.todo); });
-          if (fresh.dataset.detailRead === 'path') revealCurrentPhase();
+          const path = fresh.querySelector('.deal-path');
+          if (path && pathScroll !== undefined) path.scrollLeft = pathScroll;
           if (historyOpen && fresh.querySelector('.updates-history')) fresh.querySelector('.updates-history').open = true;
           fresh.querySelectorAll('.deal-note').forEach(n => { if (expanded.has(n.dataset.id)) n.querySelector('details').open = true; });
           fresh.querySelectorAll('details[data-meeting-id]').forEach(n => { n.open = openMeetings.has(n.dataset.meetingId); });
@@ -4465,7 +4478,7 @@ async function boot() {
     readBoard: () => state.client.getBoard({ workspace: 'team' }),
     readChanges: (cursor) => state.client.getChanges(cursor),
     usesChangeFeed: () => !state.boardFromEngine && !state.nextDealSaves && state.client.changeFeedEnabled !== false,
-    applyBoard: (board) => { applyBoardSnapshot(board); },
+    applyBoard: applyBoardSnapshot,
     onStatus: renderStatus,
   });
   quickAddDeals.forms = {
@@ -4516,8 +4529,15 @@ async function boot() {
   mountVisibilityPoll({ lifecycle: true, poll: async () => { await refreshPanel(); } });
   mountVisibilityPoll({ poll: () => { return pollOnce().catch(() => false); } });
   mountVisibilityPoll({ lifecycle: state.client.changeFeedEnabled === false, poll: () => state.boardSync.requestRefresh('periodic') });
-
-
+  if (state.mode === 'live') {
+    const unsubscribe = mountLiveRefresh(document, ['pipeline'], notice => {
+      void state.boardSync.requestRefresh('live-notice');
+      // Step and date notices carry child IDs, including records the open deal has yet to read.
+      if (notice?.topic !== 'deal' || notice.id === state.panelDeal) void refreshPanel({ changed: true });
+    });
+    window.addEventListener('doctorcre-session-invalidated', unsubscribe, { once: true });
+    window.addEventListener('pagehide', event => { if (!event.persisted) unsubscribe(); });
+  }
 }
 
 if (globalThis.document) boot();
