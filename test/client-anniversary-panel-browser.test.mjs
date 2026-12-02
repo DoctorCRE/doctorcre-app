@@ -1,3 +1,5 @@
+import { ensureBrowserAssets } from './browser-assets.ts';
+await ensureBrowserAssets();
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
@@ -6,7 +8,7 @@ test('leases publishes an automatically opened anniversary island', async () => 
 });
 import { transformSync, stop } from 'esbuild';
 import { readFileSync } from 'node:fs';
-import * as ui from '../js/ui-client-anniversaries.generated.js';
+const ui = await import('../js/ui-client-anniversaries.generated.js');
 after(() => stop());
 import { createHash } from 'node:crypto';
 import { chromium } from './browser-harness.mjs';

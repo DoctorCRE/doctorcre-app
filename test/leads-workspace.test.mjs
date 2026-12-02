@@ -1,5 +1,7 @@
+import { ensureBrowserAssets } from './browser-assets.ts';
+await ensureBrowserAssets();
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {JSDOM} from 'jsdom';
-import {mountLeadsWorkspace} from '../js/leads-workspace-app.js';import {workspace,detail,id} from './leads-workspace-fixture.mjs';
+const {mountLeadsWorkspace} = await import('../js/leads-workspace-app.js');import {workspace,detail,id} from './leads-workspace-fixture.mjs';
 import {createLeadBoardClient,validateLeadDetail,validateLeadWorkspace} from '../js/leads-client.js';
 import {chromium, settles} from './browser-harness.mjs';
 import {routeLeads} from './leads-browser-fixture.mjs';

@@ -1,8 +1,10 @@
+import { ensureBrowserAssets } from './browser-assets.ts';
+await ensureBrowserAssets();
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
-import { mountLeadsWorkspace } from "../js/leads-workspace-app.js";
+const { mountLeadsWorkspace } = await import("../js/leads-workspace-app.js");
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 

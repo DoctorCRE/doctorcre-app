@@ -1,3 +1,5 @@
+import { ensureBrowserAssets } from './browser-assets.ts';
+await ensureBrowserAssets();
 // Workspace slice S1: the React node host moves a page's original node into a
 // React-managed container. Nothing is cloned or re-rendered, so identity,
 // listeners, drafts and ids survive the move ("nothing reloads when it moves").

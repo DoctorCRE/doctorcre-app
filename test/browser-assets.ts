@@ -1,4 +1,4 @@
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { UI_ENTRIES, uiAssets } from "../scripts/ui-bundle.mjs";
 
 const root = new URL("../", import.meta.url);
@@ -22,9 +22,10 @@ export async function ensureBrowserAssets() {
   }
   const assets = await uiAssets((path) => readFile(new URL(path, root), "utf8"));
   const entries = new Set(Object.keys(UI_ENTRIES).map((name) => `js/${name}.generated.js`));
+  await mkdir(new URL("node_modules/.cache/", root), { recursive: true });
   for (const [path, bytes] of [...assets].sort(([a], [b]) => Number(entries.has(a)) - Number(entries.has(b)))) {
     const target = new URL(path, root);
-    const temporary = new URL(`${path}.${process.pid}.tmp`, root);
+    const temporary = new URL(`node_modules/.cache/${path.replaceAll("/", "_")}.${process.pid}.tmp`, root);
     await writeFile(temporary, bytes);
     await rename(temporary, target);
   }
