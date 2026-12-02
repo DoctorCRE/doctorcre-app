@@ -14,6 +14,29 @@ const session = { actor: { slug: "joe" }, csrf_token: "synthetic-session" };
 const oldName = "Example Original Practice";
 const confirmedName = "Example Confirmed Practice";
 const newName = "Example Updated Practice";
+const stepDay = "2026-10-20";
+const stepId = "demo-step";
+
+const calendarPayload = (name: string, dueOn = stepDay, version = 0) => ({
+  schema_version: "calendar-critical-dates.v1",
+  critical_dates: [],
+  next_steps: [
+    {
+      id: stepId,
+      what: name,
+      owner: "joe",
+      record_kind: "deal",
+      record_id: "demo-deal",
+      record_label: "Example lease",
+      due_on: dueOn,
+      display_on: dueOn,
+      days_late: 0,
+      open_url: "/deals?deal=demo-deal",
+      movable: true,
+      change_id: version,
+    },
+  ],
+});
 
 type Surface = {
   path: string;
@@ -28,23 +51,7 @@ const surfaces: Record<string, Surface> = {
     path: "/calendar?view=day&d=2026-10-20",
     topic: "critical_date",
     endpoint: "/api/engine/calendar/critical-dates",
-    payload: (name) => ({
-      schema_version: "calendar-critical-dates.v1",
-      critical_dates: [],
-      next_steps: [
-        {
-          id: "demo-step",
-          what: name,
-          owner: "joe",
-          record_kind: "deal",
-          record_label: "Example lease",
-          due_on: "2026-10-20",
-          display_on: "2026-10-20",
-          days_late: 0,
-          open_url: "/deals?deal=demo-deal",
-        },
-      ],
-    }),
+    payload: calendarPayload,
   },
   Search: {
     path: "/search?q=Example",
@@ -177,14 +184,14 @@ test("signed-in pages reread their own records on live notices", async (t) => {
       );
       let name = oldName;
       let payloadOverride: object | undefined;
-      let liveResponse: Promise<void> | undefined;
+      let holdCalendarRead: (() => Promise<void>) | undefined;
       await page.route(/\/(mcp|api\/engine\/.*|api\/v1\/business\/relationships)(\?|$)/, async (route) => {
         const request = route.request();
         const { pathname } = new URL(request.url());
         const rpc = pathname === "/mcp" ? request.postDataJSON() : null;
         if (pathname === surface.endpoint && (!surface.tool || rpc?.params?.name === surface.tool)) {
           const payload = payloadOverride ?? surface.payload(name);
-          if (liveResponse) await liveResponse;
+          if (holdCalendarRead) await holdCalendarRead();
           return route.fulfill({ json: rpc ? mcp(rpc.id, payload) : payload });
         }
         if (pathname === "/api/engine/calendar/meetings") {
@@ -212,7 +219,7 @@ test("signed-in pages reread their own records on live notices", async (t) => {
       if (label === "Calendar") {
         const manualName = "Example Manually Refreshed Practice";
         const { promise, resolve } = Promise.withResolvers<void>();
-        liveResponse = promise;
+        holdCalendarRead = () => promise;
         try {
           const requested = page.waitForRequest((request) => new URL(request.url()).pathname === surface.endpoint);
           await frame(page, notice(surface.topic, 2));
@@ -223,11 +230,51 @@ test("signed-in pages reread their own records on live notices", async (t) => {
           assert.equal(await reads(), "3", "Refresh Calendar waits for the live read");
           name = manualName;
         } finally {
-          liveResponse = undefined;
+          holdCalendarRead = undefined;
           resolve();
         }
         await expect(page.getByText(manualName, { exact: true }).first()).toBeVisible();
         assert.equal(await reads(), "4", "two clicks request one follow-up read");
+
+        await t.test("confirms a moved step when its notice overlaps the save readback", async () => {
+          const destination = "2026-10-21";
+          await page.route(`**/api/engine/next-steps/${stepId}/changes`, (route) => {
+            assert.equal(route.request().postDataJSON().due_on, destination);
+            payloadOverride = calendarPayload(manualName, destination, 1);
+            return route.fulfill({ json: { next_step_id: stepId, change_id: 1 } });
+          });
+          await page.getByRole("button", { name: "Week", exact: true }).click();
+          await page
+            .locator("#calGrid")
+            .getByRole("button", { name: new RegExp(manualName) })
+            .click();
+          await page.getByRole("button", { name: "Move step", exact: true }).click();
+          const editor = page.getByRole("dialog", { name: "Move step" });
+          await editor.getByLabel("Due date").fill(destination);
+
+          const readback = Promise.withResolvers<void>();
+          const trailing = Promise.withResolvers<void>();
+          let saveReads = 0;
+          holdCalendarRead = () => (++saveReads === 1 ? readback.promise : trailing.promise);
+          try {
+            const requested = page.waitForRequest((request) => new URL(request.url()).pathname === surface.endpoint);
+            await editor.getByRole("button", { name: "Save date" }).click();
+            await requested;
+            await frame(page, notice("next_step", 3));
+            readback.resolve();
+            await expect(editor).toBeHidden();
+            await expect(page.locator("#calStepStatus")).toHaveText("Moved next step to Wed, Oct 21, 2026.", {
+              timeout: 2_000,
+            });
+          } finally {
+            holdCalendarRead = undefined;
+            readback.resolve();
+            trailing.resolve();
+          }
+          await expect(
+            page.locator(`#calGrid [data-day="${destination}"] .cal-chip`).filter({ hasText: manualName }),
+          ).toHaveCount(1);
+        });
         return;
       }
       if (label === "Search") {
