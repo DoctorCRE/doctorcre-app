@@ -59,6 +59,14 @@ function makeChange(overrides: Partial<VisitChange> = {}): VisitChange {
   };
 }
 
+const receiptFor = (kind: RecordKind) =>
+  ({
+    deal: "A",
+    lead: "B",
+    client: "C",
+    vendor: "D",
+  })[kind].repeat(42) + "Q";
+
 function makeSnapshot(kind: RecordKind, overrides: Partial<RecordVisitSnapshot> = {}): RecordVisitSnapshot {
   const id = IDS[kind];
   return {
@@ -69,7 +77,7 @@ function makeSnapshot(kind: RecordKind, overrides: Partial<RecordVisitSnapshot> 
     last_seen_at: "2026-11-27T18:00:00.000Z",
     baseline_established_at: "2026-11-20T15:00:00.000Z",
     snapshot_change_id: "701",
-    snapshot_receipt: `receipt-${kind}-701`,
+    snapshot_receipt: receiptFor(kind),
     unseen_count: 1,
     has_more: false,
     changed_fields: ["closed_value"],
@@ -249,7 +257,7 @@ test("all 4 record kinds render summary, details, and exact ack in both overview
           post.path === `/api/engine/records/${kind}/${IDS[kind]}/visits` &&
           typeof post.body === "object" &&
           post.body !== null &&
-          Reflect.get(post.body, "snapshot_receipt") === `receipt-${kind}-701` &&
+          Reflect.get(post.body, "snapshot_receipt") === receiptFor(kind) &&
           Reflect.get(post.body, "snapshot_change_id") === "701",
       ),
     );
@@ -508,6 +516,9 @@ test("record switch cancels stale fetch and never acknowledges record A against 
 test("has_more indicator renders and opens the next page", async (t) => {
   const page = await openHarness(t);
   let reads = 0;
+  const firstReceipt = "A".repeat(43);
+  const nextReceipt = "B".repeat(42) + "Q";
+  const acknowledgments: unknown[] = [];
 
   await page.route(`${origin}/api/engine/records/**`, async (route) => {
     if (route.request().method() === "GET") {
@@ -518,7 +529,7 @@ test("has_more indicator renders and opens the next page", async (t) => {
             unseen_count: 5,
             has_more: true,
             snapshot_change_id: "702",
-            snapshot_receipt: "receipt-p1",
+            snapshot_receipt: firstReceipt,
             changes: [
               makeChange({ change_id: "change:702", numeric_change_id: "702", summary: "first page edit" }),
               makeChange({ change_id: "change:701", numeric_change_id: "701", summary: "second edit" }),
@@ -532,22 +543,25 @@ test("has_more indicator renders and opens the next page", async (t) => {
           unseen_count: 1,
           has_more: false,
           snapshot_change_id: "700",
-          snapshot_receipt: "receipt-p2",
+          snapshot_receipt: nextReceipt,
           changes: [makeChange({ change_id: "change:700", numeric_change_id: "700", summary: "next page edit" })],
         }),
       });
       return;
     }
+    acknowledgments.push(route.request().postDataJSON().snapshot_receipt);
     await route.fulfill({ json: ackPayload("deal", IDS.deal, reads === 1 ? "702" : "700") });
   });
 
   await mountInPage(page, { recordKind: "deal", recordId: IDS.deal, mode: "overview", limit: 2 });
   const region = page.locator("section.since-last-visit");
   await expect(region.getByText("Showing first 2 of 5 changes.")).toBeVisible();
+  await expect.poll(() => acknowledgments).toEqual([firstReceipt]);
+  assert.equal(reads, 1);
   await region.getByRole("button", { name: "Open next page" }).click();
-  await region.getByRole("button", { name: "Show changes" }).click();
   await expect(region.getByText("next page edit")).toBeVisible();
   await expect(region.getByRole("button", { name: "Open next page" })).toHaveCount(0);
+  await expect.poll(() => acknowledgments).toEqual([firstReceipt, nextReceipt]);
 });
 
 test("error retry, 403/404 unavailable, and session invalidation clear private state", async (t) => {

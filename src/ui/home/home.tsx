@@ -84,6 +84,7 @@ import { MeetingReview, readMeetings, useMeetingOutcomes } from "./meetings";
 import { ReviewCard, ReviewEvidence, reviewDispositionLabel } from "./review-card";
 import { recordPages, recordRoutes } from "./routes";
 import {
+  AttentionSweep,
   CardTile,
   cardKey,
   completionLabel,
@@ -1068,6 +1069,7 @@ function Inbox({
     inbox: useTileRows(tiles.inbox, pinnedTile === "inbox" ? reviewing : null),
     waiting: useTileRows(tiles.waiting, pinnedTile === "waiting" ? reviewing : null),
   };
+  const attentionSweep = query.data && "attentionSweep" in query.data ? query.data.attentionSweep : undefined;
   const homeLoaded = query.data != null;
   useHomeTabBadge(home, homeLoaded ? tiles.reminders.length + tiles.inbox.length : null);
   // The open item's tile as drawn, which Next and moving on after a save walk.
@@ -2478,6 +2480,7 @@ function Inbox({
       {redesigned && (
         <div className="home-surface" inert={Boolean(focusModal) || undefined}>
           <HomeGrid redesigned snapshot={query.data} calendar={meetings.data}>
+            {attentionSweep && <AttentionSweep sweep={attentionSweep} />}
             <section className="home-kpi-strip" aria-label="Home summary">
               <button
                 type="button"

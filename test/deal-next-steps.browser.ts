@@ -51,6 +51,8 @@ async function openDeal(
     progress,
     secondProgress,
     repeat = false,
+    attention = false,
+    handoff = false,
   }: {
     holdEmail?: boolean;
     workflowWith?: "filing" | "email" | "open";
@@ -59,6 +61,8 @@ async function openDeal(
     progress?: ReturnType<typeof stepItemProgressFixture>;
     secondProgress?: ReturnType<typeof stepItemProgressFixture>;
     repeat?: boolean;
+    attention?: boolean;
+    handoff?: boolean;
   } = {},
 ) {
   const successor = repeat ? stepItemProgressFixture(successorId, 81) : undefined;
@@ -68,6 +72,8 @@ async function openDeal(
     [successorId, successor],
   ]);
   const writes: [string, unknown][] = [];
+  let handedOff = false;
+  const recipientId = "00000000-0000-4000-8000-00000000a104";
   const emailReads: string[] = [];
   let releaseEmail = () => {};
   const emailHeld = holdEmail ? new Promise<void>((resolve) => (releaseEmail = resolve)) : Promise.resolve();
@@ -174,7 +180,23 @@ async function openDeal(
       }),
     critical_dates: [],
     vendors: [],
-    email_follow_ups: suggestions,
+    ...(attention && {
+      proposal_ball_holders: suggestions
+        .filter((row) => row.proposal_id === suggestionId)
+        .map((row) => ({
+          proposal_id: row.proposal_id,
+          user_id: handedOff ? recipientId : stepId,
+          display_name: handedOff ? "Other partner" : "Sample partner",
+          routing_revision: handedOff ? "2" : "1",
+        })),
+    }),
+    email_follow_ups: attention
+      ? suggestions
+          .filter((row) => !handedOff || row.proposal_id !== suggestionId)
+          .map((row) =>
+            row.proposal_id === suggestionId ? { ...row, ball_user_id: stepId, routing_revision: "1" } : row,
+          )
+      : suggestions,
     ...(workflowWith ? { workflow_suggestions: workflowSuggestions } : {}),
     correspondence: [],
     documents: [],
@@ -187,6 +209,26 @@ async function openDeal(
     ENGINE: {
       fetch: async (request: Request) => {
         const path = new URL(request.url).pathname;
+        if (path === "/auth/session") return Response.json(session);
+        if (handoff && path === "/api/engine/deals/step-owners")
+          return Response.json([
+            { owner_party_id: stepId, slug: "joe", label: "Sample partner" },
+            { owner_party_id: recipientId, slug: "dell", label: "Other partner" },
+          ]);
+        if (handoff && path === "/api/engine/home/handoff" && request.method === "POST") {
+          assert.equal(request.headers.get("x-carr-csrf"), session.csrf_token);
+          const { idempotency_key, ...body } = await request.json();
+          assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+          writes.push([path, body]);
+          handedOff = true;
+          return Response.json({
+            ok: true,
+            proposal_id: suggestionId,
+            ball_user_id: recipientId,
+            partner_ask_id: successorId,
+            routing_revision: "2",
+          });
+        }
         const decided = /^\/api\/engine\/proposals\/([^/]+)\/decision$/.exec(path);
         if (request.method === "POST" && decided) {
           const { idempotency_key: _key, ...decision } = await request.json();
@@ -255,6 +297,13 @@ async function openDeal(
               { activity_id: emailId, happened_at: email.happened_at, sender_name: email.sender_name, body, folded },
             ],
             source_activity: { subject: email.subject },
+            ...(attention &&
+              path.endsWith(suggestionId) && {
+                proposal_id: suggestionId,
+                ball_user_id: stepId,
+                routing_revision: "1",
+                partner_ask_id: successorId,
+              }),
           });
         }
         if (path === `/api/engine/deals/${dealId}`) return Response.json(deal());
@@ -264,9 +313,14 @@ async function openDeal(
       },
     },
   };
+  const signedIn = handoff ? { PARTNER_SIGN_IN: "engine" as const, PARTNER_APP: env.ENGINE } : {};
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
-    env: { CARR: { fetch: async () => Response.json(session) }, ENGINE_ROUTING: { get: async () => "on" } },
+    env: {
+      ...signedIn,
+      CARR: { fetch: async () => Response.json(session) },
+      ENGINE_ROUTING: { get: async () => "on" },
+    },
   });
   t.after(() => server.close());
   const browser = await chromium.launch();
@@ -293,7 +347,7 @@ async function openDeal(
         headers: await request.allHeaders(),
         ...(posted === null ? {} : { body: posted }),
       }),
-      env,
+      { ...env, ...signedIn },
     );
     await route.fulfill({
       status: reply.status,
@@ -781,4 +835,38 @@ test("Same-title Deal steps show their own instructions and save each checklist 
     secondProgress.writes.map(({ item }) => item),
     [secondProgress.firstId],
   );
+});
+
+test("Deal shows the holder and pending ask on the exact suggestion until it is settled", async (t) => {
+  const { tile } = await openDeal(t, { width: 1440, height: 900 }, "light", { attention: true });
+  const selected = tile.getByRole("listitem", { name: "Ask the landlord whether rent can start in March" });
+  await selected.getByText("With Sample partner", { exact: true }).waitFor();
+  await selected.getByText("Pending partner ask", { exact: true }).waitFor();
+  assert.equal(await tile.getByText("With Sample partner", { exact: true }).count(), 1);
+  await selected.getByRole("button", { name: "Dismiss" }).click();
+  await selected.waitFor({ state: "detached" });
+  assert.equal(await tile.getByText("Pending partner ask", { exact: true }).count(), 0);
+});
+
+test("Deal handoff sends the reviewed proposal revision and refreshes its holder", async (t) => {
+  const { page, tile, writes } = await openDeal(t, { width: 1440, height: 900 }, "light", {
+    attention: true,
+    handoff: true,
+  });
+  const selected = tile.getByRole("listitem", { name: "Ask the landlord whether rent can start in March" });
+  page.once("dialog", (dialog) => dialog.accept());
+  await selected.getByRole("button", { name: "Hand off" }).click({ timeout: 5000 });
+  await tile.getByText("With Other partner", { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await selected.count(), 0);
+  assert.deepEqual(writes, [
+    [
+      "/api/engine/home/handoff",
+      {
+        proposal_id: suggestionId,
+        expected_ball_user_id: stepId,
+        expected_routing_revision: "1",
+        recipient_id: "00000000-0000-4000-8000-00000000a104",
+      },
+    ],
+  ]);
 });

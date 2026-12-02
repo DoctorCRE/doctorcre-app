@@ -243,7 +243,16 @@ export function taskCommand(action: "complete" | "reopen", item: InboxItem, rece
   };
 }
 
-export type DashboardSnapshot = Readonly<{ grouped: true; engine_marks: true; items: InboxItem[] }>;
+export type DashboardSnapshot = Readonly<{
+  grouped: true;
+  engine_marks: true;
+  items: InboxItem[];
+  attentionSweep?: {
+    scheduledAt: string;
+    label: string;
+    links: { id: string; title: string; href: string }[];
+  };
+}>;
 export type InboxSnapshot = Snapshot | DashboardSnapshot;
 type Readback = () => Promise<InboxSnapshot>;
 export type ItemResult = { snapshot?: InboxSnapshot } & (
@@ -1056,7 +1065,7 @@ export function createInboxClient(
       const refs = Array.isArray(value.suggestions) ? value.suggestions : [];
       const ref: unknown = refs.find((entry: unknown) => object(entry) && entry.id === id);
       const filing = object(ref) && (ref.kind === "file_to_deal" || ref.kind === "possible_new_deal");
-      if (filing || (value.requested_item_id === key && !ref)) {
+      if (filing || value.requested_item_id === key) {
         return {
           state: "active",
           item: parseEngineDashboardCard(

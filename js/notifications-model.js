@@ -172,6 +172,7 @@ function updateCard(row, zone) {
   return {
     id: row.id,
     kind: row.kind,
+    canMarkRead: row.kind !== "attention_review",
     // Every row is an update, so only another kind, such as Tour feedback, is labeled.
     severityLabel: row.label === "Update" ? null : row.label,
     reason: row.title,
@@ -216,31 +217,43 @@ function isDocUpdateLink(href, kind) {
   return !params.has("question") || (kind === "doc_skill_question" && params.has("child_job"));
 }
 
-export function parseUpdates(payload) {
+export function parseUpdates(payload, { tier } = {}) {
   if (!isCount(payload?.unread_count) || !Array.isArray(payload.updates)) throw new Error("Invalid update list");
   const updates = new Map();
   for (const row of payload.updates) {
-    const link = deepLinkView(row?.open_url);
     const ask = row?.kind === "partner_ask" ? row.partner_ask : null;
     const readAt = ask ? ask.first_read_at : row?.read_at;
-    const docSkill = row?.kind === "doc_skill_question" || row?.kind === "doc_skill_result";
+    const proposal = ask ? row.proposal_id : row?.source_id;
+    const reviewId = UUID.test(proposal) && (
+      row.open_url === `/api/engine/proposals/${proposal}` &&
+        (ask ? ask.destination?.proposal_id === proposal : row.item_id === `suggestion:${proposal}`) ||
+      row.item_id === `suggestion:${proposal}` && tier
+    ) ? `suggestion:${proposal}` : null;
+    const draftId = UUID.test(row?.source_id) && row.item_id === `reply_draft:${row.source_id}`
+      ? row.item_id : null;
+    const exactReview = reviewId || (tier && draftId);
+    const link = exactReview
+      ? { path: row.open_url || exactReview, href: `/inbox/card/${encodeURIComponent(exactReview)}`, label: "Open review" }
+      : deepLinkView(row?.open_url);
+    const doc = ["doc_skill_question", "doc_skill_result", "doc_child_job"].includes(row?.kind);
     const validLink = ask
       ? ask.id === row.source_id && ask.destination?.open_url === row.open_url
-      : docSkill ? isDocUpdateLink(row.open_url, row.kind) : link.href?.startsWith("/deals?deal=");
-    if (!UUID.test(row?.source_id) || !link.href || !isDate(row.activity_at) ||
-        (readAt !== null && !isDate(readAt)) ||
-        !validLink) {
+      : exactReview || (doc ? isDocUpdateLink(row.open_url, row.kind) : link.href?.startsWith("/deals?deal="));
+    const attentionReview = tier && !ask && (exactReview || row.kind === "doc_child_job");
+    if (!UUID.test(row?.source_id) || !link.href || !isDate(row.activity_at) || !validLink ||
+        (attentionReview ? typeof row.unseen !== "boolean" : readAt !== null && !isDate(readAt))) {
       throw new Error("Invalid update");
     }
+    const unread = tier && typeof row.unseen === "boolean" ? row.unseen : readAt === null;
     if (!updates.has(row.source_id)) updates.set(row.source_id, {
       id: row.source_id,
-      kind: ask ? "partner_ask" : row.kind_label === "Tour feedback" ? "tour_feedback" : "home_update",
+      kind: ask ? "partner_ask" : attentionReview ? "attention_review" : row.kind_label === "Tour feedback" ? "tour_feedback" : "home_update",
       title: isText(row.title) ? row.title : "Deal update",
       why: isText(row.why) ? row.why : isText(row.context_label) ? row.context_label : "",
       label: isText(row.kind_label) ? row.kind_label : "Update",
       at: row.activity_at,
-      link: { ...link, label: isText(row.primary_action) ? row.primary_action : link.label },
-      reading: readAt === null ? { kind: "unread" } : { kind: "read", at: readAt },
+      link: { ...link, label: !exactReview && isText(row.primary_action) ? row.primary_action : link.label },
+      reading: unread ? { kind: "unread" } : { kind: "read", at: readAt ?? null },
     });
   }
   const cursor = payload.next_before ?? null;
@@ -523,16 +536,25 @@ export function preferenceTimeLabel(value) {
   return `${Number(hour) % 12 || 12}:${minute} ${Number(hour) < 12 ? "AM" : "PM"}`;
 }
 
+const ENGINE_CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const isSweepTimes = (times) => Array.isArray(times) && times.length >= 1 && times.length <= 4 &&
+  times.every((time, index) => typeof time === "string" && ENGINE_CLOCK.test(time) &&
+    (index === 0 || times[index - 1] < time));
+
+const SWEEP_TIMES_REFUSAL = "Enter one to four sweep times in order, using HH:MM and commas.";
+
 export function parseEnginePreference(payload) {
   if (!isText(payload?.time_zone) || typeof payload.push_to_device !== "boolean" ||
       !isCount(payload.base_version) ||
-      ![payload.quiet_from, payload.quiet_until].every((value) => value === null || /^([01]\d|2[0-3]):[0-5]\d$/.test(value)))
+      (payload.sweep_times !== undefined && !isSweepTimes(payload.sweep_times)) ||
+      ![payload.quiet_from, payload.quiet_until].every((value) => value === null || ENGINE_CLOCK.test(value)))
     throw new Error("Invalid preferences");
   return {
     deviceOptIn: payload.push_to_device,
     start: payload.quiet_from,
     end: payload.quiet_until,
     timezone: payload.time_zone,
+    ...(payload.sweep_times !== undefined && { sweepTimes: payload.sweep_times }),
     version: payload.base_version,
     quietHoursSet: payload.quiet_from !== null && payload.quiet_until !== null,
   };
@@ -562,7 +584,8 @@ export function preferenceSummary(view) {
   const window = view.quietHoursSet
     ? `Quiet hours ${preferenceTimeLabel(view.start)} to ${preferenceTimeLabel(view.end)}`
     : "No quiet hours set";
-  return `${window} · device push ${view.deviceOptIn ? "on" : "off"}`;
+  const schedule = view.sweepTimes ? ` · Sweeps ${view.sweepTimes.join(", ")} Central` : "";
+  return `${window} · device push ${view.deviceOptIn ? "on" : "off"}${schedule}`;
 }
 
 /** The five states the panel can be in, each with the sentence it renders. */
@@ -641,7 +664,12 @@ export function enginePreferenceArgs(form = {}, view = null) {
   if ((from && !quiet_from) || (until && !quiet_until)) return { ok: false, message: TIME_REFUSAL };
   if ((quiet_from === null) !== (quiet_until === null) || (quiet_from && quiet_from === quiet_until))
     return { ok: false, message: QUIET_PAIR_REFUSAL };
+  const sweep_times = view.sweepTimes && (typeof form.sweep_times === "string"
+    ? form.sweep_times.split(",").map(time => time.trim())
+    : view.sweepTimes);
+  if (sweep_times && !isSweepTimes(sweep_times)) return { ok: false, message: SWEEP_TIMES_REFUSAL, field: "sweep_times" };
   return { ok: true, args: {
+    ...(sweep_times && { sweep_times }),
     base_version: view.version,
     time_zone: view.timezone,
     quiet_from,

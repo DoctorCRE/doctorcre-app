@@ -15,6 +15,7 @@ type Preferences = {
   quiet_until: string | null;
   push_to_device: boolean;
   base_version: number;
+  sweep_times?: string[];
 };
 const preferences: Preferences = {
   time_zone: "America/Chicago",
@@ -2241,4 +2242,109 @@ test("SP-V9 Updates: unsupported-parent fallback and separate filing review, fil
     sent.filter(({ key }) => key.startsWith("POST ")).map(({ key }) => key),
     [`POST /api/engine/home/partner-asks/${askId}/read`],
   );
+});
+
+test("Attention OS preferences preserve Central sweep times and quiet hours on reload", async (t) => {
+  const { page, sent } = await open(
+    t,
+    390,
+    "dark",
+    preferenceStore({
+      ...preferences,
+      sweep_times: ["08:00", "12:30", "16:30"],
+    }),
+  );
+  await page.goto(server.origin + "/settings?mode=live");
+  const schedule = page.getByLabel("Sweep times (Central)");
+  await schedule.waitFor();
+  assert.equal(await schedule.inputValue(), "08:00, 12:30, 16:30");
+  await schedule.fill("12:30, 08:00");
+  await page.getByRole("button", { name: "Save preferences" }).click();
+  await page.getByText("Enter one to four sweep times in order").waitFor();
+  assert.equal(
+    sent.some(({ key }) => key === "POST /api/engine/preferences"),
+    false,
+  );
+  await schedule.fill("09:00, 15:30");
+  await page.getByLabel("Quiet hours start").fill("10:00 PM");
+  await page.getByLabel("Quiet hours end").fill("7:00 AM");
+  await page.getByRole("button", { name: "Save preferences" }).click();
+  await page.locator("#prefMessage").getByText("Saved", { exact: true }).waitFor();
+  const saved = sent.find(({ key }) => key === "POST /api/engine/preferences")?.body;
+  assert.deepEqual(saved?.sweep_times, ["09:00", "15:30"]);
+  assert.equal(saved?.quiet_from, "22:00");
+  assert.equal(saved?.quiet_until, "07:00");
+  await page.reload();
+  await schedule.waitFor();
+  assert.equal(await schedule.inputValue(), "09:00, 15:30");
+  assert.equal(await page.getByLabel("Quiet hours start").inputValue(), "10:00 PM");
+});
+
+test("Attention OS Updates open exact released items and keep quiet activity outside unread counts", async (t) => {
+  let unavailable = false;
+  const proposal = "55555555-5555-4555-8555-555555555555";
+  const { page, sent } = await open(t, 1440, "dark", {
+    ...preferenceStore({ ...preferences, sweep_times: ["08:00"] }),
+    "GET /api/engine/updates": (request) => {
+      const tier = new URL(request.url()).searchParams.get("attention_tier");
+      if (tier === "1") return { json: { unread_count: 1, updates: [unread], next_before: null } };
+      if (tier === "2" && unavailable) return { status: 503, json: { error: "unavailable" } };
+      if (tier === "2")
+        return {
+          json: {
+            unread_count: 1,
+            updates: [
+              {
+                source_id: proposal,
+                item_id: `suggestion:${proposal}`,
+                title: "Review the sample proposal",
+                kind: "proposal",
+                open_url: `/api/engine/proposals/${proposal}`,
+                unseen: true,
+                activity_at: unread.activity_at,
+              },
+            ],
+            next_before: null,
+          },
+        };
+      return { json: emptyFeed };
+    },
+    "GET /api/engine/updates/changes": () => ({
+      json: { changes: [change("Sample actor", "Updated sample wording")], next_before: null },
+    }),
+  });
+  await page.goto(server.origin + "/updates?mode=live");
+  await page.getByRole("button", { name: "Decide now" }).click();
+  await page.locator("#feedList").getByText(unread.title).waitFor();
+  await page.getByRole("button", { name: "Sweeps" }).click();
+  const sweep = page.locator("#feedList").getByRole("link", { name: "Open review" });
+  assert.equal(await sweep.getAttribute("href"), `/inbox/card/suggestion%3A${proposal}`);
+  assert.equal(await page.locator("#feedList").getByRole("button", { name: "Mark read" }).count(), 0);
+  unavailable = true;
+  await page.locator("#retryRead").click();
+  await page.getByText("Showing the last successful read.").waitFor();
+  assert.equal(await sweep.isVisible(), true);
+  await page.getByRole("button", { name: "Quiet activity" }).click();
+  await page
+    .locator("#feedList")
+    .getByText(/Updated sample wording/)
+    .waitFor();
+  assert.equal(await page.locator("#unreadLine").textContent(), "");
+  assert.equal(await page.locator("#markAllRead").isVisible(), false);
+  assert.ok(sent.some(({ search }) => search === "?attention_tier=1"));
+  assert.ok(sent.some(({ search }) => search === "?attention_tier=2"));
+});
+
+test("Older engine keeps existing Updates and quiet-hours controls", async (t) => {
+  const { page, sent } = await open(t, 390, "dark");
+  await page.goto(server.origin + "/updates?mode=live&updates=sweep");
+  await page.getByRole("button", { name: "All updates" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Sweeps" }).isVisible(), false);
+  assert.equal(
+    sent.some(({ search }) => search.includes("attention_tier")),
+    false,
+  );
+  await page.goto(server.origin + "/settings?mode=live");
+  await page.getByLabel("Quiet hours start").waitFor();
+  assert.equal(await page.getByLabel("Sweep times (Central)").isVisible(), false);
 });

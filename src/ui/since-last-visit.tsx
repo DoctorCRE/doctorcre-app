@@ -480,7 +480,12 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
     return { currentGen: generation, signal: controller.signal };
   }
 
-  async function postAck(ack: PendingAck, currentGen: number, signal: AbortSignal): Promise<boolean> {
+  async function postAck(
+    ack: PendingAck,
+    currentGen: number,
+    signal: AbortSignal,
+    reloadRejectedReceipt = true,
+  ): Promise<boolean> {
     if (disposed || currentGen !== generation || !isVisibleNow()) return false;
     const path = buildVisitRequestUrl(ack.recordKind, ack.recordId);
     const response = await config.request(path, {
@@ -506,6 +511,22 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
       setState({ status: "unavailable" });
       return false;
     }
+    if (response.status === 400) {
+      const refusal = z
+        .object({ error: z.literal("invalid_field_value"), fields: z.array(z.string()) })
+        .safeParse(await response.json().catch(() => null));
+      if (disposed || currentGen !== generation || !isVisibleNow()) return false;
+      if (refusal.success && refusal.data.fields.includes("snapshot_receipt")) {
+        pendingAck = null;
+        if (reloadRejectedReceipt) {
+          startLoad(false);
+          await settledPromise;
+        } else {
+          setState({ status: "error" });
+        }
+        return false;
+      }
+    }
     if (!response.ok) {
       throw new Error("Could not save visit acknowledgment");
     }
@@ -524,7 +545,7 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
     return true;
   }
 
-  function startLoad() {
+  function startLoad(reloadRejectedReceipt = true) {
     if (!isVisibleNow()) {
       generation += 1;
       abortInFlight();
@@ -583,7 +604,7 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
         pendingAck = ack;
         setState({ status: "quiet", baseline: true, ackStatus: "pending" });
         try {
-          await postAck(ack, currentGen, signal);
+          await postAck(ack, currentGen, signal, reloadRejectedReceipt);
         } catch {
           if (disposed || currentGen !== generation || signal.aborted) return;
           setState({ status: "quiet", baseline: true, ackStatus: "failed" });
@@ -606,10 +627,10 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
       };
       pendingAck = ack;
       config.onHighlightFields?.(snapshot.changed_fields);
-      setState({ status: "ready", snapshot, ackStatus: "pending" });
+      flushSync(() => setState({ status: "ready", snapshot, ackStatus: "pending" }));
 
       try {
-        await postAck(ack, currentGen, signal);
+        await postAck(ack, currentGen, signal, reloadRejectedReceipt);
       } catch {
         if (disposed || currentGen !== generation || signal.aborted) return;
         if (state.status === "ready") {
@@ -935,7 +956,14 @@ function SinceLastVisitView({
           <p className="slv-pagination-note">
             Showing first {snapshot.changes.length} of {snapshot.unseen_count} changes.
           </p>
-          <button type="button" className="slv-btn" onClick={() => controller.loadNextPage()}>
+          <button
+            type="button"
+            className="slv-btn"
+            onClick={() => {
+              setExpanded(true);
+              controller.loadNextPage();
+            }}
+          >
             Open next page
           </button>
         </div>
@@ -1027,7 +1055,7 @@ export function mountSinceLastVisit(container: HTMLElement, initial: SinceLastVi
   container.ownerDocument.addEventListener(
     "visibilitychange",
     () => {
-      if (disposed || container.ownerDocument.visibilityState !== "visible") return;
+      if (disposed) return;
       controller.setVisible(current.visible !== false);
     },
     { signal: lifetime.signal },

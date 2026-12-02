@@ -921,3 +921,52 @@ test("field-restore routes stay gated behind deals-saves-from-engine under legac
   }
   assert.equal(forwarded, 2);
 });
+
+test("Attention OS uses the signed-in proxy for sweep preferences, tier cursors, handoff, and opaque receipts", async () => {
+  const id = "00000000-0000-4000-8000-000000000011";
+  const key = "00000000-0000-4000-8000-000000000012";
+  const token = "A".repeat(43);
+  const cookie = "__Host-doctorcre_session=fixture";
+  const csrf = "fixture-csrf";
+  const visits = `/api/engine/records/deal/${id}/visits`;
+  const writes = new Map([
+    ["/api/engine/preferences", { idempotency_key: key, base_version: 0, time_zone: "America/Chicago",
+      sweep_times: ["08:00", "12:30", "16:30"], quiet_from: null, quiet_until: null, push_to_device: false }],
+    ["/api/engine/home/handoff", { idempotency_key: key, proposal_id: id, expected_ball_user_id: id,
+      expected_routing_revision: "1", recipient_id: key }],
+    [visits, { idempotency_key: key, snapshot_receipt: token, snapshot_change_id: "41" }],
+  ]);
+  const requests = [];
+  const env = { ...environment(), PARTNER_SIGN_IN: "engine", PARTNER_APP: {
+    async fetch(req) {
+      const url = new URL(req.url);
+      assert.equal(req.headers.get("cookie"), cookie);
+      assert.equal(req.headers.get("x-carr-csrf"), req.method === "POST" ? csrf : null);
+      requests.push([req.method, url.pathname + url.search, req.method === "POST" ? await req.json() : null]);
+      return Response.json(url.pathname === visits ? { snapshot_receipt: token } : { ok: true });
+    },
+  } };
+  const reads = [
+    "/api/engine/preferences",
+    "/api/engine/updates?attention_tier=2&before=sample%7Etier-2",
+    "/api/engine/updates/count?attention_tier=1",
+    "/api/engine/home/inbox?view=dashboard&contract=home-inbox.v6",
+    visits + "?limit=1",
+  ];
+  for (const path of reads) {
+    const response = await handleDoctorcreRequest(request(path, { headers: { cookie } }), env);
+    assert.equal(response.status, 200);
+    if (path.startsWith(visits)) assert.equal((await response.json()).snapshot_receipt, token);
+  }
+  for (const [path, body] of writes) {
+    const response = await handleDoctorcreRequest(request(path, {
+      method: "POST", headers: { cookie, "content-type": "application/json", "x-carr-csrf": csrf },
+      body: JSON.stringify(body),
+    }), env);
+    assert.equal(response.status, 200);
+  }
+  assert.deepEqual(requests, [
+    ...reads.map(path => ["GET", path, null]),
+    ...[...writes].map(([path, body]) => ["POST", path, body]),
+  ]);
+});

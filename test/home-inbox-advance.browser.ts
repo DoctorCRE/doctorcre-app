@@ -107,6 +107,7 @@ const draftCard = (version: number): Card => ({
 });
 type HomeFixture = {
   cards: Card[];
+  attentionSweep?: { scheduled_at: string; label: string; item_count: number; item_ids: string[] };
   thread?: typeof thread;
   draft?: { version: number; subject: string; body: string } & Record<string, unknown>;
   submit?: (args: Record<string, unknown>) => unknown;
@@ -152,6 +153,7 @@ async function openHome(
         schema_version: "home-inbox.v6",
         home_mark_drop: true,
         home_proposal_drop: true,
+        ...(remote.attentionSweep && { attention_sweep: remote.attentionSweep }),
         reminders: group("reminders"),
         inbox: group("inbox"),
         waiting: group("waiting"),
@@ -197,8 +199,16 @@ async function openHome(
       );
       result = { next_step_id: args.id, status: "done", change_id: 2 };
     }
-    if (name === "read-engine-home-card")
-      result = remote.cards.find((card) => card.item_id === args.item_id) ?? { state: "done", item_id: args.item_id };
+    if (name === "read-engine-home-card") {
+      const grouped = remote.cards.find((card) =>
+        card.suggestions?.some(({ id }) => `suggestion:${id}` === args.item_id),
+      );
+      result =
+        remote.cards.find((card) => card.item_id === args.item_id) ??
+        (remote.attentionSweep && grouped
+          ? { ...grouped, requested_item_id: args.item_id }
+          : { state: "done", item_id: args.item_id });
+    }
     if (name === "read-engine-home-draft" && args.id === replyId && remote.draft)
       result = {
         draft_id: replyId,
@@ -764,4 +774,37 @@ test("A live stale-reply refusal keeps the local edit and cannot approve unseen 
   assert.equal(await send.isDisabled(), true);
   assert.equal(submissions.length, 1);
   assert.equal(submissions[0]?.review_activity_id, undefined);
+});
+
+test("Home sweep links to the exact released proposal in a grouped review", async (t) => {
+  const first = suggestion(51, "First sample proposal");
+  const second = suggestion(52, "Second sample proposal");
+  const grouped = {
+    ...first,
+    suggestions: [{ id: id(51) }, { id: id(52) }],
+    merged_source_ids: [id(51), id(52)],
+  };
+  const cards = [grouped];
+  const page = await openHome(t, cards, {
+    cards,
+    attentionSweep: {
+      scheduled_at: "2026-11-25T14:00:00Z",
+      label: "Sweep",
+      item_count: 1,
+      item_ids: [second.item_id],
+    },
+  });
+  await page.getByText(/Sweep · 8:00 AM Central/).click();
+  const link = page.getByRole("link", { name: "Open proposal" });
+  const path = `/inbox/card/${encodeURIComponent(second.item_id)}`;
+  assert.equal(await link.getAttribute("href"), path);
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    if (!request.url().endsWith("/mcp")) return;
+    const { params } = request.postDataJSON();
+    if (params.name === "read-engine-home-proposal") reads.push(params.arguments.id);
+  });
+  await page.goto(new URL(`${path}?mode=live`, server.origin).href);
+  await page.getByRole("button", { name: "Accept", exact: true }).waitFor();
+  assert.deepEqual(reads, [id(52)]);
 });
