@@ -175,9 +175,10 @@ export function renderCriticalDates(detail, now = Date.now(), dateDecisions = fa
     ...view.dates.filter(unsettled).map(d => datedTile(d, now, dateDecisions)),
     ...view.undated.filter(unsettled).map(undatedTile),
   ];
+  const addDate = 'type="button" popovertarget="addDatePanel" data-detail-focus="add-date"';
   const body = tiles.length
-    ? `${tiles.join('')}${canAdd ? '<button type="button" class="critical-date-add" popovertarget="addDatePanel" aria-label="Add date">+</button>' : ''}`
-    : `<p class="critical-dates-empty">No critical dates${canAdd ? '<button type="button" class="btn" popovertarget="addDatePanel">+ Add date</button>' : ''}</p>`;
+    ? `${tiles.join('')}${canAdd ? `<button ${addDate} class="critical-date-add" aria-label="Add date">+</button>` : ''}`
+    : `<p class="critical-dates-empty">No critical dates${canAdd ? `<button ${addDate} class="btn">+ Add date</button>` : ''}</p>`;
   return `<section class="critical-dates" data-detail-read="dates" aria-label="Critical dates">${body}</section>`;
 }
 
