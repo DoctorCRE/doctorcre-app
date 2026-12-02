@@ -442,6 +442,25 @@ test('Search deals retain their own optional reference and open by ID', () => {
   assert.ok(validSearchRecords(dentalSearch));
 });
 
+test('Search deal display filters UUID-shaped references and trims readable references', () => {
+  const references = [
+    [undefined, undefined],
+    ['  ABCDEF01-2345-6789-ABCD-EF0123456789  ', undefined],
+    ['abcdef01-2345-6789-abcd-ef0123456789', undefined],
+    [' D-104 ', 'D-104'],
+    ['  ', undefined],
+  ];
+  const shown = references.map(([ref]) => {
+    const deals = [{ ...dentalSearch.deals[0], ref }];
+    const parties = [{ ...dentalSearch.parties[0], deals: [{ ...otherDeal, ref }] }];
+    const groups = displaySearchGroups({ ...dentalSearch, deals, parties });
+    const [deal] = groups.find(group => group.id === 'deals').rows;
+    const [linked] = groups.find(group => group.id === 'clients').rows[0].deals;
+    return [deal.ref, linked.ref];
+  });
+  assert.deepEqual(shown, references.map(([, label]) => [label, label]));
+});
+
 test('a deal listed under Deals is not listed again under its client', () => {
   assert.deepEqual(shownNames(displaySearchGroups(dentalSearch)), ['Demo Dental', otherDeal.name, listedDeal.name]);
 });

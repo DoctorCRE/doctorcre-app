@@ -220,6 +220,49 @@ test('Global Search shows openable records with one count in both themes', async
   }
 });
 
+test('Search shows readable deal references and opens deals by canonical ID', async t => {
+  const server = await fixtureServer();
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  const readable = { id: '00000000-0000-4000-8000-000000000001', name: 'Demo Dental Relocation', ref: 'D-104' };
+  const copied = { id: '00000000-0000-4000-8000-000000000002', name: 'Demo Dental Expansion', ref: '  ABCDEF01-2345-6789-ABCD-EF0123456789  ' };
+  const fallback = { id: 'abcdef01-2345-6789-abcd-ef012345678a', name: 'Demo Dental Renewal', ref: 'abcdef01-2345-6789-abcd-ef012345678a' };
+  const missing = { id: '00000000-0000-4000-8000-000000000004', name: 'Demo Dental Move' };
+  const deals = [readable, missing, copied, fallback];
+  const payload = {
+    schema_version: 'search.v1',
+    deals: deals.map(deal => ({ ...deal, phase: 'site_selection', owner: 'joe' })),
+    parties: [{ id: 'demo-party', name: 'Demo Dental', kind: 'company', roles: ['client'], city: null, lead_id: null, deals }],
+  };
+  await page.route('**/mcp', route => {
+    const { id, params } = route.request().postDataJSON();
+    const result = params.name === 'find' ? payload : {};
+    return route.fulfill({ json: { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(result) }] } } });
+  });
+  await page.route('**/{auth/session,api/system-work/session}', route => route.fulfill({ json: { actor: { slug: 'joe' }, csrf_token: 'synthetic' } }));
+  const results = page.locator('#searchResults');
+  const href = deal => `/deals?deal=${deal.id}`;
+  await t.test('direct deals', async () => {
+    await page.goto(`${server.origin}/search?mode=live&q=Demo`);
+    for (const deal of deals) {
+      const heading = page.getByRole('heading', { name: deal.name, exact: true });
+      const row = results.locator('.search-row').filter({ has: heading });
+      assert.equal(await row.getByRole('link').getAttribute('href'), href(deal));
+      assert.equal(await row.locator('.search-meta').textContent(), deal === readable ? 'Deal · D-104 · Site Selection · Joe' : 'Deal · Site Selection · Joe', deal.name);
+    }
+  });
+  await t.test('deals linked from a party', async () => {
+    await page.goto(`${server.origin}/search?mode=live&q=Demo&kinds=deals_via_link`);
+    for (const deal of deals) {
+      const link = results.locator(`.search-deal-links a[href="${href(deal)}"]`);
+      assert.equal(await link.textContent(), deal === readable ? 'Demo Dental Relocation · D-104' : deal.name, deal.name);
+    }
+  });
+});
+
 test('Back restores a typed search and scope, and clearing removes it', async t => {
   const server = await fixtureServer();
   t.after(() => server.close());
