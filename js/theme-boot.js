@@ -1,6 +1,18 @@
 // Runs in <head> before first paint: put the saved theme and Color Assist on <html>
 // so css/tokens.css paints the right ground at once. js/shell.js keeps them current.
 (() => {
+  document.addEventListener("error", event => {
+    if (!(event.target instanceof HTMLScriptElement) || !event.target.matches("script[data-page-entry]")) return;
+    const loading = document.querySelector(".app-first-loading");
+    if (!loading) return;
+    const reload = document.createElement("button");
+    reload.type = "button";
+    reload.className = "btn";
+    reload.textContent = "Reload";
+    reload.addEventListener("click", () => location.reload());
+    loading.replaceChildren("This page couldn’t load. ", reload);
+    document.documentElement.setAttribute("data-first-paint", "");
+  }, true);
   document.addEventListener("load", event => {
     const link = event.target;
     if (link instanceof HTMLLinkElement && link.matches('link[data-font-stylesheet="early"][rel="preload"][as="style"]')) {

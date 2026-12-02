@@ -287,6 +287,34 @@ test("Deals and Clients keep the rail steady and show controls only after the pa
   }
 });
 
+test("Deals and Clients offer Reload when their page entry script fails", async (t) => {
+  for (const screen of [
+    { name: "Deals", path: "/deals", entry: "/js/pipeline.js" },
+    { name: "Clients", path: "/clients", entry: "/js/workspace-business.js" },
+  ]) {
+    await t.test(screen.name, async (t) => {
+      const page = await browser.newPage();
+      t.after(() => page.close());
+      let requests = 0;
+      await page.route(`**${screen.entry}`, async (route) => {
+        requests += 1;
+        if (requests === 1) await route.fulfill({ status: 500, contentType: "text/javascript", body: "" });
+        else await route.continue();
+      });
+
+      await page.goto(origin + screen.path);
+      const reload = page.getByRole("button", { name: "Reload" });
+      await reload.waitFor();
+      assert.equal(await page.getByRole("status").filter({ hasText: "This page couldn’t load." }).count(), 1);
+
+      await Promise.all([page.waitForEvent("load"), reload.click()]);
+      await page.locator("#appLayout").waitFor();
+      assert.equal(requests, 2);
+      assert.equal(await reload.count(), 0);
+    });
+  }
+});
+
 test("A Plan deep link waits for the engine deal before showing optional tabs", async (t) => {
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(join(outDir, "site")),
