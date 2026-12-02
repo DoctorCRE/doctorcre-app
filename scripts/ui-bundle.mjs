@@ -46,6 +46,7 @@ export const UI_ENTRIES = {
   'ui-card-due': 'card-due',
   'ui-scroll-thumb': 'scroll-thumb',
   'ui-new-version': 'new-version',
+  'ui-live-channel': 'live-channel',
   'ui-quick-add': 'quick-add',
   'ui-quick-switcher': 'quick-switcher',
   'ui-switcher-history': 'switcher-history',

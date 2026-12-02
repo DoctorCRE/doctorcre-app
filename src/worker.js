@@ -125,6 +125,12 @@ async function engineFetch(request, env) {
     if (value !== null) headers.set(key, value);
   }
   const path = new URL(request.url).pathname;
+  if (path === '/api/engine/live' && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+    for (const key of ['upgrade', 'connection', 'sec-websocket-key', 'sec-websocket-version']) {
+      const value = request.headers.get(key);
+      if (value !== null) headers.set(key, value);
+    }
+  }
   const googleCallback = request.method === 'GET' && path === '/auth/callback/google';
   // Better Auth checks the browser's OAuth state on the Google return.
   const cookies = requestCookies(request)
@@ -134,7 +140,8 @@ async function engineFetch(request, env) {
   if ((request.method === 'GET' || request.method === 'HEAD') && path === '/api/engine/find' &&
       request.headers.get('x-doctorcre-search') === 'search.v1')
     headers.set('x-doctorcre-search', 'search.v1');
-  return noStore(await env.PARTNER_APP.fetch(new Request(request, { headers, redirect: 'manual' })));
+  const response = await env.PARTNER_APP.fetch(new Request(request, { headers, redirect: 'manual' }));
+  return response.status === 101 ? response : noStore(response);
 }
 
 function shellMessage(request, status, { title, heading, action, style }) {
@@ -1512,7 +1519,10 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
 export async function handleDoctorcreRequest(request, env) {
   let response;
   try {
-    response = clearInactiveSignInCookies(request, await handleRequest(request, env), env);
+    response = await handleRequest(request, env);
+    // Rebuilding a 101 response would lose the WebSocket attached by the engine.
+    if (response.status === 101) return response;
+    response = clearInactiveSignInCookies(request, response, env);
   } catch { response = json({ error: 'internal_error' }, 500); }
   return stampVersion(response, env);
 }
