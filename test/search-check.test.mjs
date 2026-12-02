@@ -21,7 +21,7 @@ import {
   readSavedViews, recordRecentSearch, refusalDetail, renameView, retiredSummary,
   saveView, scopeChips, searchAddress, searchPhase, truncationNotes, validSearchPayload,
   visibleCount, writeRecentSearches, writeSavedViews, toggleSearchScope, SEARCH_GROUP_IDS,
-  displaySearchGroups,
+  displaySearchGroups, validSearchRecords,
 } from "../js/search-model.js";
 import { carrInterface } from "./carr-contract.mjs";
 
@@ -426,6 +426,40 @@ const dentalSearch = {
   deals: [{ ...listedDeal, phase: 'site_selection', owner: 'joe' }],
 };
 const shownNames = groups => groups.flatMap(group => group.rows.flatMap(row => [row.name, ...(row.deals || []).map(deal => deal.name)]));
+
+test('Search deals retain their own optional reference and open by ID', () => {
+  const deals = [{ ...dentalSearch.deals[0], ref: 'D-010', client_ref: 'C-013' }];
+  const parties = [{ ...dentalSearch.parties[0], deals: [listedDeal, { ...otherDeal, ref: 'D-011' }] }];
+  const groups = displaySearchGroups({ ...dentalSearch, deals, parties });
+  const [deal] = groups.find(group => group.id === 'deals').rows;
+  assert.equal(deal.ref, 'D-010');
+  assert.equal(deal.link, '/deals?deal=demo-deal-1');
+  const [linked] = groups.find(group => group.id === 'clients').rows[0].deals;
+  assert.equal(linked.ref, 'D-011');
+  assert.equal(linked.link, '/deals?deal=demo-deal-2');
+  assert.ok(validSearchRecords({ ...dentalSearch, deals, parties }));
+  assert.equal(validSearchRecords({ ...dentalSearch, deals: [{ ...deals[0], ref: 10 }] }), false);
+  assert.ok(validSearchRecords(dentalSearch));
+});
+
+test('Search deal display filters UUID-shaped references and trims readable references', () => {
+  const references = [
+    [undefined, undefined],
+    ['  ABCDEF01-2345-6789-ABCD-EF0123456789  ', undefined],
+    ['abcdef01-2345-6789-abcd-ef0123456789', undefined],
+    [' D-104 ', 'D-104'],
+    ['  ', undefined],
+  ];
+  const shown = references.map(([ref]) => {
+    const deals = [{ ...dentalSearch.deals[0], ref }];
+    const parties = [{ ...dentalSearch.parties[0], deals: [{ ...otherDeal, ref }] }];
+    const groups = displaySearchGroups({ ...dentalSearch, deals, parties });
+    const [deal] = groups.find(group => group.id === 'deals').rows;
+    const [linked] = groups.find(group => group.id === 'clients').rows[0].deals;
+    return [deal.ref, linked.ref];
+  });
+  assert.deepEqual(shown, references.map(([, label]) => [label, label]));
+});
 
 test('a deal listed under Deals is not listed again under its client', () => {
   assert.deepEqual(shownNames(displaySearchGroups(dentalSearch)), ['Demo Dental', otherDeal.name, listedDeal.name]);

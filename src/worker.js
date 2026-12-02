@@ -1,6 +1,6 @@
 import carrSchema from "../contracts/carr-interface.v1/schema.json" with { type: "json" };
 import carrVersion from "../contracts/carr-interface.v1/version.json" with { type: "json" };
-import { routeContract, routeKey, actionLinkRoute, isRetiredPage } from "../js/routes.js";
+import { routeContract, routeKey, actionLinkRoute, isRetiredPage, isLegacyDirectoryRef } from "../js/routes.js";
 import { appShellMarkup, navigationItems } from '../js/navigation.js';
 import { isEngineDealDetail } from '../js/local-deals-model.js';
 import {
@@ -478,7 +478,7 @@ const ENGINE_READS = new Map([
   ['/api/v1/business/vendors/summary', { key: CLIENTS_VENDORS, path: '/api/engine/vendors/summary', listOnly: true }],
   ['/api/v1/business/relationships', { key: RELATIONSHIPS, path: '/api/engine/relationships', listOnly: true }],
 ]);
-const BUSINESS_GET = /^(\/api\/v1\/business\/(?:vendors\/summary|[a-z]+))(\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i;
+const BUSINESS_GET = /^(\/api\/v1\/business\/(?:vendors\/summary|[a-z]+))(?:\/([^/]+))?$/i;
 
 const isCalendarAnswer = (verb, args) => verb === 'answer-board-question' && args?.board_id === 'calendar-agenda';
 
@@ -523,9 +523,12 @@ async function legacyInvoiceReceipt(response) {
 // The registered read a request asks for: a business GET, or a tool call with its arguments.
 function engineRead(request, url, call) {
   if (request.method === 'GET') {
-    const [, path, record = ''] = BUSINESS_GET.exec(url.pathname) ?? [null, url.pathname];
+    const [, path, id] = BUSINESS_GET.exec(url.pathname) ?? [null, url.pathname];
     const read = ENGINE_READS.get(path);
-    return read && !(read.listOnly && record) ? { read, record } : null;
+    if (!read) return null;
+    if (!id) return { read, record: '' };
+    if (read.listOnly || (!isUuid(id) && !isLegacyDirectoryRef(path.split('/').at(-1), id))) return null;
+    return { read, record: `/${id}` };
   }
   const read = call?.method === 'tools/call' && ENGINE_READS.get(call.params?.name);
   const args = call?.params?.arguments === undefined ? {} : call.params.arguments;

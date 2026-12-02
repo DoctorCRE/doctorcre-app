@@ -25,6 +25,33 @@ test('W5 owner and territory survive canonical navigation; client territory is d
   assert.equal(parseViewState('/clients','?owner=other').query.owner,'all');
 });
 
+test('older client and vendor addresses keep their directory reference', () => {
+  for (const [dataset, query, ref] of [
+    ['clients', '?record=C-013', 'C-013'],
+    ['vendors', '?id=V-102', 'V-102'],
+    ['vendors', '?record=V-CPA-006', 'V-CPA-006'],
+  ]) {
+    const state = parseViewState(`/${dataset}`, query);
+    assert.equal(state.recordId, ref);
+    assert.equal(viewHref(state.query, state.recordId, state), `/${dataset}?record=${ref}`);
+  }
+  for (const record of ['V-013', 'C-013/extra', 'C-013?other=1', 'C-013\n', 'C-']) {
+    assert.equal(parseViewState('/clients', `?record=${encodeURIComponent(record)}`).recordId, null);
+  }
+});
+
+test('directory reads can resolve an older reference to a current UUID', () => {
+  for (const [dataset, ref] of [['clients', 'C-013'], ['vendors', 'V-CPA-006']]) {
+    const base = `https://example.test/api/v1/business/${dataset}`;
+    const { rows: [row] } = directoryFixture(base);
+    const payload = directoryFixture(`${base}/${row.id}`);
+    assert.ok(validRecordPayload(payload, dataset, ref));
+    assert.equal(validRecordPayload(payload, dataset, '00000000-0000-4000-8000-000000000099'), false);
+    assert.equal(validRecordPayload(payload, dataset, 'C-013/extra'), false);
+    assert.equal(validRecordPayload({ ...payload, record: { ...payload.record, id: ref } }, dataset, ref), false);
+  }
+});
+
 test('Quiet vendors is a filter on the same vendor list that a second press removes', () => {
   const quiet=parseViewState('/vendors','?quiet=true&owner=dell').query;
   assert.equal(quiet.quiet,'true');

@@ -12,6 +12,7 @@
 // It also never fills a blank. A missing value reads "Not recorded", never 0,
 // never an empty string that reads as "none", and never a guessed label.
 
+import { isLegacyDirectoryRef } from "./routes.js";
 import { partnerName } from "./visual-system.js";
 
 const DATASETS = ["clients", "vendors"];
@@ -128,11 +129,11 @@ export function parseViewState(pathname, search) {
   query.owner = ["joe", "dell"].includes(params.get("owner")) ? params.get("owner") : "all";
   query.territory = dataset === "vendors" ? (params.get("territory") || "").slice(0,80) : "";
   const record = params.get("record") ?? (dataset === "vendors" ? params.get("id") : null);
-  if (record && UUID.test(record)) {
+  if (record && (UUID.test(record) || isLegacyDirectoryRef(dataset, record))) {
     return {
       dataset,
       query,
-      recordId: record.toLowerCase(),
+      recordId: UUID.test(record) ? record.toLowerCase() : record,
       recordView: params.get("record-view") === "page" ? "page" : "native",
     };
   }
@@ -624,7 +625,7 @@ export function validRecordPayload(payload, dataset, id = null, { people = false
   if (withPeople && !peopleValid(record.people)) return false;
   if (typeof record.name !== "string" || !record.name) return false;
   if (!validRevision(record.revision) || !relationshipValid(record.relationship) || (record.loan_programs !== undefined && record.loan_programs !== null && (!Array.isArray(record.loan_programs) || !record.loan_programs.every(program => typeof program === 'string')))) return false;
-  return id === null || record.id.toLowerCase() === id.toLowerCase();
+  return id === null || record.id.toLowerCase() === id.toLowerCase() || isLegacyDirectoryRef(dataset, id);
 }
 
 // ------------------------------------------------------------ presentation

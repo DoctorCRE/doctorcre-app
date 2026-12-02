@@ -113,11 +113,11 @@ test('Global Search shows openable records with one count in both themes', async
   const artifacts = new URL('../out/test-artifacts/global-search/', import.meta.url);
   await mkdir(artifacts, { recursive: true });
   const id = n => `00000000-0000-4000-8000-00000000000${n}`;
-  const deal = { id: 'd01', name: 'Demo Dental North', phase: 'site_selection', owner: 'joe' };
+  const deal = { id: 'd01', name: 'Demo Dental North', phase: 'site_selection', owner: 'joe', ref: 'D-010', client_ref: 'C-013' };
   const [lead] = leads;
   const record = (n, name, roles, kind = 'person') => ({ id: id(n), name, roles, kind, city: null, lead_id: roles.includes("lead") ? id(n) : null, deals: [] });
   const parties = [
-    { ...record(2, 'Demo Practice 02', ['client', 'lead']), deals: [{ id: deal.id, name: deal.name }] },
+    { ...record(2, 'Demo Practice 02', ['client', 'lead']), deals: [{ id: deal.id, name: deal.name, ref: deal.ref }] },
     { ...record(3, lead.doctor_name, ['lead']), id: lead.party_id, lead_id: lead.id },
     { ...record(4, 'Demo Therapy Group', [], 'company'), id: 'demo-therapy' },
     record(5, 'Demo Partner 05', ['vendor'], 'company'),
@@ -176,7 +176,10 @@ test('Global Search shows openable records with one count in both themes', async
       assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
       assert.equal(await page.getByRole('link', { name: parties[0].name, exact: true }).count(), 1);
       assert.match(await page.locator('#searchResults').innerText(), /Client · Lead/);
-      assert.match(await page.locator('#searchResults').innerText(), /Site Selection · Joe/);
+      const dealRow = page.locator('.search-row').filter({ has: page.getByRole('heading', { name: deal.name, exact: true }) });
+      assert.match(await dealRow.innerText(), /D-010/);
+      assert.match(await dealRow.innerText(), /Site Selection · Joe/);
+      assert.doesNotMatch(await dealRow.innerText(), /C-013|d01/);
       assert.doesNotMatch(await page.locator('main').innerText(), /Ref |00000000|site_selection|Multiple matches|retired aliases/);
       const links = [
         [parties[0].name, `/clients?record=${id(2)}`, '#recordTitle'],
@@ -199,12 +202,14 @@ test('Global Search shows openable records with one count in both themes', async
         await page.goto(searchUrl);
         const results = page.locator('#searchResults');
         await page.locator('[data-view="Linked deals"]').click();
-        await results.getByRole('link', { name: deal.name, exact: true }).waitFor();
+        const linkedDeal = results.getByRole('link', { name: `${deal.name} · ${deal.ref}`, exact: true });
+        await linkedDeal.waitFor();
+        assert.equal(await linkedDeal.getAttribute('href'), '/deals?deal=d01');
         assert.equal(await results.getByRole('heading', { name: lead.doctor_name, exact: true }).count(), 0);
         const savedAddress = new URL(page.url());
         savedAddress.searchParams.set('mode', 'live');
         await page.goto(savedAddress.href);
-        await results.getByRole('link', { name: deal.name, exact: true }).waitFor();
+        await linkedDeal.waitFor();
         await page.locator('[data-view="Legacy linked deals"]').click();
         await results.getByRole('heading', { name: deal.name, exact: true }).waitFor();
         await page.locator('[data-view="Connections"]').click();
@@ -213,6 +218,49 @@ test('Global Search shows openable records with one count in both themes', async
       });
     });
   }
+});
+
+test('Search shows readable deal references and opens deals by canonical ID', async t => {
+  const server = await fixtureServer();
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  const readable = { id: '00000000-0000-4000-8000-000000000001', name: 'Demo Dental Relocation', ref: 'D-104' };
+  const copied = { id: '00000000-0000-4000-8000-000000000002', name: 'Demo Dental Expansion', ref: '  ABCDEF01-2345-6789-ABCD-EF0123456789  ' };
+  const fallback = { id: 'abcdef01-2345-6789-abcd-ef012345678a', name: 'Demo Dental Renewal', ref: 'abcdef01-2345-6789-abcd-ef012345678a' };
+  const missing = { id: '00000000-0000-4000-8000-000000000004', name: 'Demo Dental Move' };
+  const deals = [readable, missing, copied, fallback];
+  const payload = {
+    schema_version: 'search.v1',
+    deals: deals.map(deal => ({ ...deal, phase: 'site_selection', owner: 'joe' })),
+    parties: [{ id: 'demo-party', name: 'Demo Dental', kind: 'company', roles: ['client'], city: null, lead_id: null, deals }],
+  };
+  await page.route('**/mcp', route => {
+    const { id, params } = route.request().postDataJSON();
+    const result = params.name === 'find' ? payload : {};
+    return route.fulfill({ json: { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(result) }] } } });
+  });
+  await page.route('**/{auth/session,api/system-work/session}', route => route.fulfill({ json: { actor: { slug: 'joe' }, csrf_token: 'synthetic' } }));
+  const results = page.locator('#searchResults');
+  const href = deal => `/deals?deal=${deal.id}`;
+  await t.test('direct deals', async () => {
+    await page.goto(`${server.origin}/search?mode=live&q=Demo`);
+    for (const deal of deals) {
+      const heading = page.getByRole('heading', { name: deal.name, exact: true });
+      const row = results.locator('.search-row').filter({ has: heading });
+      assert.equal(await row.getByRole('link').getAttribute('href'), href(deal));
+      assert.equal(await row.locator('.search-meta').textContent(), deal === readable ? 'Deal · D-104 · Site Selection · Joe' : 'Deal · Site Selection · Joe', deal.name);
+    }
+  });
+  await t.test('deals linked from a party', async () => {
+    await page.goto(`${server.origin}/search?mode=live&q=Demo&kinds=deals_via_link`);
+    for (const deal of deals) {
+      const link = results.locator(`.search-deal-links a[href="${href(deal)}"]`);
+      assert.equal(await link.textContent(), deal === readable ? 'Demo Dental Relocation · D-104' : deal.name, deal.name);
+    }
+  });
 });
 
 test('Back restores a typed search and scope, and clearing removes it', async t => {
@@ -241,8 +289,6 @@ test('Back restores a typed search and scope, and clearing removes it', async t 
   const destination = await result.getAttribute('href');
   await page.route(`**${destination}`, route => route.fulfill({ contentType: 'text/html', body: '<title>Record</title>' }));
   await result.click();
-  // Back sent while the record page is still loading reaches a document Chromium is detaching.
-  await page.waitForURL(new URL(destination, server.origin).href);
   await page.goBack();
   await page.waitForFunction(() => document.querySelector('#searchQuery')?.value === 'Demo', null, { timeout: 3000 });
   await page.locator(`#searchChips [data-chip="${selected}"][aria-pressed="false"]`).waitFor();
@@ -494,13 +540,46 @@ test('Search holds still on a computer: one title, one-line rows, results scroll
   assert.ok((await page.locator('#saveViewButton').boundingBox()).y + 32 <= 640);
 });
 
+test('older Client and Vendor links open the card at its current address', async t => {
+  const server = await fixtureServer();
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const id = '00000000-0000-4000-8000-000000000001';
+  await page.route('**/{auth/session,api/system-work/session}', route => route.fulfill({ json: { actor: { slug: 'joe' }, csrf_token: 'synthetic' } }));
+  for (const [dataset, parameter, ref, name] of [
+    ['clients', 'record', 'C-013', 'Demo Practice 01'],
+    ['vendors', 'id', 'V-CPA-006', 'Demo Partner 01'],
+  ]) {
+    const recordReads = [];
+    await page.route(`**/api/v1/business/${dataset}**`, route => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith(`/${ref}`)) {
+        recordReads.push(ref);
+        url.pathname = `/api/v1/business/${dataset}/${id}`;
+      } else if (url.pathname.endsWith(`/${id}`)) {
+        recordReads.push(id);
+      }
+      return route.fulfill({ json: directoryFixture(url.href) });
+    });
+    await page.goto(`${server.origin}/${dataset}?owner=joe&${parameter}=${ref}`);
+    await page.locator('#recordTitle').filter({ hasText: name }).waitFor({ timeout: 4000 });
+    const url = new URL(page.url());
+    assert.equal(url.searchParams.get('record'), id);
+    assert.equal(url.searchParams.get('owner'), 'joe');
+    assert.equal(url.searchParams.has('id'), false);
+    assert.deepEqual(recordReads, [ref]);
+  }
+});
+
 for (const [width, height] of [[390, 844], [900, 700]]) {
   test(`Search rows with long names stay inside a ${width}-wide window`, async t => {
     const server = await fixtureServer();
     t.after(() => server.close());
     const browser = await chromium.launch();
     t.after(() => browser.close());
-    const page = await browser.newPage({ viewport: { width, height } });
+    const page = await browser.newPage({ viewport: { width, height }, hasTouch: width === 390 });
     const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
     const deals = [{ id: id(90), name: 'Demo Deal Alpha With A Very Long Linked Deal Name Here' }, { id: id(91), name: 'Demo Deal Beta With Another Long Name' }];
     const parties = Array.from({ length: 4 }, (_, n) => ({ id: id(n + 1), name: `Demo Practice With A Long Made Up Name Number ${n + 1}`, kind: 'company', roles: ['client'], city: 'Demo City', lead_id: null, deals }));
@@ -520,6 +599,15 @@ for (const [width, height] of [[390, 844], [900, 700]]) {
     assert.ok(fit.page <= fit.inner, `the page does not scroll sideways (${fit.page} > ${fit.inner})`);
     assert.equal(fit.results, 0, 'the results do not scroll sideways');
     assert.ok(fit.linkRight <= fit.inner, 'the second linked deal sits inside the window');
+    if (width === 390) {
+      const [first, second] = await page.locator('.search-deal-links').first().getByRole('link').evaluateAll(links =>
+        links.map(link => {
+          const { top, bottom, height } = link.getBoundingClientRect();
+          return { top, bottom, height };
+        }));
+      assert.ok(first.height >= 44 && second.height >= 44, 'each linked deal has a 44px touch target');
+      assert.ok(second.top >= first.bottom && second.top - first.bottom <= 4, 'stacked links have at most 4px of vertical gap');
+    }
   });
 }
 

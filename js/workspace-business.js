@@ -1836,7 +1836,7 @@ async function loadRecord(id, { focusOnOpen = false, relationshipRuling = null }
   const focusEmail = focusOnOpen || view.record.status === "error";
   view.role = { id: null, value: null };
   selectDocRecord(view.dataset, id);
-  const docTicket = pageDocContext?.begin('businessRecord', [{ dataset:view.dataset, id }]);
+  let docTicket = pageDocContext?.begin('businessRecord', [{ dataset:view.dataset, id }]);
   view.record.id = id;
   if (view.record.payload?.record?.id !== id) { view.record.status = "loading"; view.record.payload = null; }
   view.record.code = null;
@@ -1844,11 +1844,23 @@ async function loadRecord(id, { focusOnOpen = false, relationshipRuling = null }
   if (focusOnOpen) focusWithoutScrolling(dom.panelTitle);
   const settle = (status, code, payload = null) => {
     if (!acceptsResponse(view.record.sequence, sequence) || view.recordId !== id) return;
+    const recordId = payload && !UUID.test(id) ? payload.record.id.toLowerCase() : id;
+    if (recordId !== id) {
+      const url = new URL(window.location.href);
+      url.searchParams.set("record", recordId);
+      window.history.replaceState(window.history.state, "", url);
+      view.recordId = recordId;
+      view.record.id = recordId;
+      selectDocRecord(view.dataset, recordId);
+      docTicket = pageDocContext?.begin('businessRecord', [{ dataset: view.dataset, id: recordId }]);
+    }
     view.record.status = status;
     if (status === 'ready') pageDocContext?.finish(docTicket, payload); else pageDocContext?.fail(docTicket);
     view.record.code = code;
     view.record.payload = payload;
+    if (recordId !== id) renderList();
     renderRecordPanel();
+    return recordId;
   };
   try {
     const response = await fetchRead(recordRequestUrl(view.dataset, id, { people: view.dataset === 'vendors' }), { headers: { accept: "application/json" }, cache: "no-store" });
@@ -1871,8 +1883,8 @@ async function loadRecord(id, { focusOnOpen = false, relationshipRuling = null }
       const details = await (await dealroomClient()).getFixtureLoanPrograms(id);
       if (details) payload.record.loan_program_details = details;
     }
-    settle("ready", null, payload);
-    if (acceptsResponse(view.record.sequence, sequence) && view.recordId === id) {
+    const recordId = settle("ready", null, payload);
+    if (recordId && acceptsResponse(view.record.sequence, sequence) && view.recordId === recordId) {
       const email = view.email;
       if (email) {
         const entryId = view.filedEmail ?? email;
@@ -1883,10 +1895,10 @@ async function loadRecord(id, { focusOnOpen = false, relationshipRuling = null }
           entry?.scrollIntoView({ block: "center", behavior: "instant" });
           focusWithoutScrolling(details?.querySelector("summary"));
         }
-        if (view.filedEmail) void loadVendorEmail(id, view.filedEmail, sequence);
+        if (view.filedEmail) void loadVendorEmail(recordId, view.filedEmail, sequence);
       }
-      loadActivity(id, payload.record);
-      void loadRole(id, relationshipRuling);
+      loadActivity(recordId, payload.record);
+      void loadRole(recordId, relationshipRuling);
     }
   } catch {
     settle("error", "DEPENDENCY_UNAVAILABLE");
