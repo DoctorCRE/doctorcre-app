@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import test, { after, before, type TestContext } from "node:test";
-import type { Page } from "playwright";
+import { expect } from "@playwright/test";
+import type { Page, Request, WebSocketRoute } from "playwright";
 import { buildArtifact } from "../scripts/artifact.mjs";
 import { temporaryDirectory } from "../scripts/temp-directory.mjs";
 import { chromium } from "./browser-harness.mjs";
@@ -200,6 +201,7 @@ type OpenOptions = {
   leadCounts?: unknown;
   onMark?: (body: Record<string, unknown>) => void;
   failMark?: (body: Record<string, unknown>) => number | null;
+  prepare?: (page: Page) => Promise<void>;
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -505,6 +507,7 @@ async function openBentoHome(t: TestContext, options: OpenOptions): Promise<Page
     });
   });
 
+  await options.prepare?.(page);
   const response = await page.goto(`${server.origin}/?mode=live`, { waitUntil: "domcontentloaded" });
   assert.equal(response?.status(), 200);
   await page.locator("#homeRoot[data-home-ready]").waitFor();
@@ -520,6 +523,119 @@ async function openBentoHome(t: TestContext, options: OpenOptions): Promise<Page
   ]);
   return page;
 }
+
+test("Home live notices refresh matching tiles and preserve an open draft until Home unmounts", async (t) => {
+  const inbox = [replyDraftCard(11, "Send reply on tour times")];
+  const steps = [stepCard(100, "Check the first tour plan")];
+  const { promise: connected, resolve: connect } = Promise.withResolvers<WebSocketRoute>();
+  const dashboard = "/api/engine/home/inbox";
+  const meetings = "/api/engine/home/today";
+  const tours = "/api/engine/calendar/meetings";
+  const deals = "/api/engine/weekly-reviews";
+  const leads = "/api/engine/leads/counts";
+  const dates = "/api/engine/calendar/critical-dates";
+  const tiles = [dashboard, meetings, tours, deals, leads, dates];
+  const reads: string[] = [];
+  let inboxReads = 0;
+  const isInboxRead = (request: Request) =>
+    new URL(request.url()).pathname === "/mcp" && request.postDataJSON()?.params?.name === "read-home-inbox-v5";
+  const page = await openBentoHome(t, {
+    width: 1440,
+    height: 900,
+    inbox,
+    reminders: steps,
+    prepare: async (page) => {
+      await page.routeWebSocket("**/api/engine/live", connect);
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (tiles.includes(path)) reads.push(path);
+        if (isInboxRead(request)) inboxReads++;
+      });
+    },
+  });
+  const socket = await connected;
+  function readResponse(path: string) {
+    return page.waitForResponse((response) => new URL(response.url()).pathname === path, { timeout: 5000 });
+  }
+  const rereads = tiles.map(readResponse);
+  reads.length = 0;
+  socket.send(JSON.stringify({ type: "hello", epoch: "test", seq: 0 }));
+  await Promise.all(rereads);
+  assert.deepEqual(reads.sort(), [...tiles].sort());
+
+  const queue = page.getByRole("region", { name: "Action Queue", exact: true });
+  await queue.getByRole("link", { name: "Send reply on tour times" }).click();
+  const dialog = page.getByRole("dialog", { name: "Action Queue" });
+  await dialog.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = dialog.getByRole("textbox", { name: "Message", exact: true });
+  await editor.fill("Unsaved reply");
+  await expect(editor).toBeFocused();
+
+  function sendNotice(seq: number, topic: string) {
+    socket.send(JSON.stringify({ type: "notice", seq, topic, id: id(100), version: seq }));
+  }
+  const { promise: holdRead, resolve: releaseRead } = Promise.withResolvers<void>();
+  await page.route(
+    `**${dashboard}?*`,
+    async (route) => {
+      await holdRead;
+      await route.fallback();
+    },
+    { times: 1 },
+  );
+  inbox.push(replyDraftCard(101, "Review revised availability"));
+  reads.length = 0;
+  const started = page.waitForRequest((request) => new URL(request.url()).pathname === dashboard, { timeout: 5000 });
+  sendNotice(1, "reply_draft");
+  try {
+    await started;
+    const refreshedDates = readResponse(dates);
+    sendNotice(2, "reply_draft");
+    sendNotice(3, "critical_date");
+    await refreshedDates;
+    assert.deepEqual(reads, [dashboard, dates]);
+  } finally {
+    releaseRead();
+  }
+  await dialog.getByRole("link", { name: "Review revised availability" }).waitFor({ timeout: 5000 });
+  await expect(editor).toHaveValue("Unsaved reply");
+  await expect(editor).toBeFocused();
+
+  for (const [seq, topic, expected] of [
+    [4, "deal", [dashboard, deals]],
+    [5, "calendar_agenda", [dashboard, meetings]],
+    [6, "tour_plan", [tours]],
+    [7, "lead", [dashboard, leads]],
+  ] as const) {
+    reads.length = 0;
+    const responses = expected.map(readResponse);
+    sendNotice(seq, topic);
+    await Promise.all((await Promise.all(responses)).map((response) => response.finished()));
+    assert.deepEqual(reads.sort(), [...expected].sort(), topic);
+  }
+  await page.keyboard.press("Escape");
+  steps.push(stepCard(102, "Send updated tour plan"));
+  sendNotice(8, "next_step");
+  await page
+    .getByRole("region", { name: "Your Moves", exact: true })
+    .getByRole("link", { name: "Send updated tour plan" })
+    .waitFor({ timeout: 5000 });
+
+  await page.evaluate(() => {
+    history.pushState(null, "", "/inbox?mode=live");
+    dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await page.locator(".inbox-footer").waitFor({ state: "attached" });
+  const inboxResponse = page.waitForResponse((response) => isInboxRead(response.request()), { timeout: 5000 });
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await (await inboxResponse).finished();
+  await page.locator("#homeRoot [data-inbox-row]").first().waitFor();
+  const readsAfterUnmount = inboxReads;
+  assert.ok(readsAfterUnmount > 0);
+  sendNotice(9, "home_update");
+  await page.clock.runFor(1000);
+  assert.equal(inboxReads, readsAfterUnmount);
+});
 
 for (const [width, height] of [
   [1440, 900],

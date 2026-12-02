@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { showToast } from "../../../js/toast.js";
 import type { DocLinkRequest } from "../doc-link";
+import { mountLiveRefresh } from "../live-channel";
 import type { mountRecordPanel } from "../record-panel";
 import { SendOutcomeBadge } from "../send-outcome-badge";
 import { HomeWatchDetail } from "../watches/home-detail.tsx";
@@ -120,7 +121,15 @@ type Undo = { items: readonly InboxItem[] } & (
   | { mark: MarkUndo }
   | { action: Action | "reopen"; until?: string; receipt?: TaskReceipt }
 );
-const queryKey = ["home-inbox"];
+const queryKey = ["home-inbox"] as const;
+const liveTileKeys = [
+  queryKey[0],
+  "home-meetings",
+  "home-tours",
+  "home-deals",
+  "home-leads",
+  "home-coming-up",
+] as const;
 const EMPTY_ITEMS: readonly InboxItem[] = [];
 const UNDO_MS = 5_000;
 const cardDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", dateStyle: "medium" });
@@ -541,6 +550,15 @@ function Inbox({
   }, []);
   const meetingOutcomes = useMeetingOutcomes(meetings.data, meetingDay, handledMeetings);
   const scheduleModalRows = useMeetingRows(meetings.data, meetingDay);
+  useEffect(() => {
+    if (!redesigned) return;
+    const unmount = liveTileKeys.map((key) =>
+      mountLiveRefresh(document, [key], () => cache.invalidateQueries({ queryKey: [key] }, { cancelRefetch: false })),
+    );
+    return () => {
+      for (const unsubscribe of unmount) unsubscribe();
+    };
+  }, [cache, redesigned]);
   useEffect(() => {
     const host = document.getElementById("homeRoot");
     if (home && !query.isPending && host) markHomeReady(host);
