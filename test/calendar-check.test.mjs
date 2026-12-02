@@ -524,3 +524,39 @@ test("a calendar entry's owner byline names a partner by first name", () => {
   assert.equal(ownerNames({ owners: ["joe", "dell"] }), "Joe and Dell");
   assert.equal(ownerNames({ owner: "Quinn Sample" }), "Quinn");
 });
+
+const exampleDeal = { id: "example-deal", name: "Example lease", owner: "joe" };
+
+test("a proposed critical date stays active", () => {
+  const { entries } = criticalDateEntries(exampleDeal, {
+    critical_dates: [{ id: "proposed-date", kind: "lease_expiration", due_on: "2026-11-01", status: "proposed" }],
+  });
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].status, "proposed");
+  assert.equal(entries[0].settled, false);
+});
+
+test("the per-deal fallback reads open and proposed dates but not done dates", async () => {
+  const result = await readCalendar({
+    async getBoard() {
+      return { deals: [exampleDeal] };
+    },
+    async getDeal() {
+      return {
+        critical_dates: [
+          { id: "open-date", kind: "loi_expiry", due_on: "2026-10-02", status: "open" },
+          { id: "proposed-date", kind: "lease_expiration", due_on: "2026-11-02", status: "proposed" },
+          { id: "done-date", kind: "earnout", due_on: "2026-12-02", status: "done" },
+        ],
+      };
+    },
+  });
+  assert.equal(result.status, "ready");
+  assert.deepEqual(
+    result.entries.map(({ key, status }) => [key, status]),
+    [
+      ["open-date", "open"],
+      ["proposed-date", "proposed"],
+    ],
+  );
+});

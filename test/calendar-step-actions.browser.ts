@@ -249,6 +249,8 @@ test("Calendar moves and adds exact open steps", async (t) => {
           const row = sheet
             .locator("li")
             .filter({ has: page.getByRole("heading", { name: new RegExp(critical.kind) }) });
+          if (critical.status === "proposed")
+            await expect(row.getByRole("heading")).toHaveText(`Proposed · ${critical.kind}`);
           await expect(row.getByRole("button", { name: "Move step" })).toHaveCount(0);
           assert.equal(await row.count(), 1, `critical date ${index} remains in the day list`);
           await closeDay();

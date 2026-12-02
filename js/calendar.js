@@ -140,14 +140,25 @@ function dayHtml(cell) {
 
 const placeNow = () => $("calGrid").querySelector(".cal-now")?.style.setProperty("--at", String(centralMinutes(Date.now())));
 
-/** Ends each meeting's name on the last whole line its block holds; a resize changes the hour height and the block width, so it runs again. */
-function fitBlockNames(timeline) {
+/** Fit whole title lines first, then show the byline if another line fits. */
+function fitBlockText(timeline) {
   const fits = [...timeline.querySelectorAll(".cal-blocks .cal-chip-label")].map(label => {
-    const chip = getComputedStyle(label.parentElement);
-    const room = label.parentElement.clientHeight - Number.parseFloat(chip.paddingTop) - Number.parseFloat(chip.paddingBottom);
-    return [label, Math.max(1, Math.floor(room / Number.parseFloat(getComputedStyle(label).lineHeight)))];
+    const chip = label.parentElement;
+    const style = getComputedStyle(chip);
+    const room = Number.parseFloat(style.height)
+      - Number.parseFloat(style.borderTopWidth) - Number.parseFloat(style.borderBottomWidth)
+      - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom);
+    const lines = Math.max(1, Math.floor(room / Number.parseFloat(getComputedStyle(label).lineHeight)));
+    return { label, room, lines };
   });
-  fits.forEach(([label, lines]) => label.style.setProperty("--lines", String(lines)));
+  fits.forEach(({ label, lines }) => label.style.setProperty("--lines", String(lines)));
+  const bylines = fits.flatMap(({ label, room }) => {
+    const byline = label.parentElement.querySelector(".cal-chip-deal");
+    if (!byline) return [];
+    const needed = Number.parseFloat(getComputedStyle(label).height) + Number.parseFloat(getComputedStyle(byline).lineHeight);
+    return [{ byline, hidden: needed > room }];
+  });
+  bylines.forEach(({ byline, hidden }) => { byline.hidden = hidden; });
 }
 
 /**
@@ -165,7 +176,7 @@ function placeTimeline(grid, kept) {
     const [start, end, column, columns] = block.dataset.place.split(" ");
     Object.entries({ start, end, col: column, cols: columns }).forEach(([name, value]) => block.style.setProperty(`--${name}`, value));
   }
-  fitBlockNames(timeline);
+  fitBlockText(timeline);
   placeNow();
   if (kept?.height === timeline.clientHeight && kept.slot === timeline.dataset.slot) { timeline.scrollTop = kept.top; return; }
   const perMinute = timeline.querySelector(".cal-hours").offsetHeight / (24 * 60);
@@ -849,7 +860,7 @@ function wire() {
   new ResizeObserver(() => {
     if (view.state.view === "list") return;
     const timeline = $("calGrid").querySelector(".cal-timeline");
-    if (timeline) { fitBlockNames(timeline); return; }
+    if (timeline) { fitBlockText(timeline); return; }
     const lines = measureMonthLines();
     if (lines !== view.monthLines) { view.monthLines = lines; render(); }
   }).observe($("calGrid"));

@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { expect as baseExpect, type Page } from "@playwright/test";
+import { expect as baseExpect, type Locator, type Page } from "@playwright/test";
 import { buildArtifact } from "../scripts/artifact.mjs";
 import { createQaServer } from "../scripts/qa-fixture-server.mjs";
 import { temporaryDirectory } from "../scripts/temp-directory.mjs";
@@ -102,6 +102,32 @@ const box = (page: Page, selector: string) =>
     return { top: rect.top, left: rect.left, width: rect.width, height: rect.height };
   });
 
+async function expectOwnerLine(chip: Locator) {
+  const owner = chip.locator(".cal-chip-deal");
+  await expect(owner).toBeVisible({ timeout: 1000 });
+  await expect(owner).toHaveText("Joe");
+  assert.ok(
+    await owner.evaluate((byline) => {
+      const button = byline.closest("button");
+      const name = button?.querySelector(".cal-chip-label");
+      if (!button || !name) return false;
+      const { top, bottom, height } = byline.getBoundingClientRect();
+      const chipStyle = getComputedStyle(button);
+      const contentBottom =
+        button.getBoundingClientRect().bottom -
+        Number.parseFloat(chipStyle.borderBottomWidth) -
+        Number.parseFloat(chipStyle.paddingBottom);
+      return (
+        top >= name.getBoundingClientRect().bottom &&
+        bottom <= contentBottom &&
+        height >= Number.parseFloat(getComputedStyle(byline).lineHeight) &&
+        byline.scrollWidth <= byline.clientWidth
+      );
+    }),
+    "the meeting shows a complete owner line below its name",
+  );
+}
+
 test("A busy phone Day opens with Now and the starting meeting in view", async (t) => {
   const outDir = temporaryDirectory("calendar-phone-now-", t);
   await buildArtifact({ root, outDir, commit: "0".repeat(40) });
@@ -170,8 +196,10 @@ test("Today opens a one-day timeline that fits the screen", async (t) => {
   t.after(() => browser.close());
 
   for (const [width, height] of [
-    [1280, 800],
+    [1280, 640],
     [1440, 900],
+    [641, 844],
+    [700, 844],
     [390, 844],
   ] as const)
     await t.test(`${width}x${height}`, async () => {
@@ -245,8 +273,32 @@ test("Today opens a one-day timeline that fits the screen", async (t) => {
         await page.locator('.cal-blocks [title*="Lease review"]').click();
         await expect(page.locator("#dayPanel")).toBeVisible();
         await expect(page.locator('#dayPanelBody [data-focus="true"] h3')).toHaveText("Lease review");
-        await page.keyboard.press("Escape");
-        await expect(page.locator("#dayPanel")).toBeHidden();
+        const month = page.getByRole("button", { name: "Month", exact: true });
+        if (width > 640) {
+          const [switchBox, sheetBox, toolbarBox] = await Promise.all([
+            page.getByRole("group", { name: "Calendar view", exact: true }).boundingBox(),
+            page.locator("#dayPanel").boundingBox(),
+            page.locator(".cal-toolbar").boundingBox(),
+          ]);
+          assert.ok(switchBox && sheetBox && toolbarBox, "the toolbar, view switch and sheet are visible");
+          const switchEnd = switchBox.x + switchBox.width;
+          assert.ok(
+            switchEnd <= Math.min(sheetBox.x, toolbarBox.x + toolbarBox.width),
+            `the view switch fits in the toolbar beside the sheet at ${width}px`,
+          );
+          await expect(month.locator("span")).toBeInViewport({ ratio: 1 });
+        } else {
+          await page.keyboard.press("Escape");
+          await expect(page.locator("#dayPanel")).toBeHidden();
+        }
+        await month.click();
+        await expect(page.locator("#calGrid")).toHaveAttribute("data-view", "month");
+        await page.getByRole("button", { name: "Day", exact: true }).click();
+        await expect(page.locator("#calGrid")).toHaveAttribute("data-view", "day");
+        if (width > 640) {
+          await page.keyboard.press("Escape");
+          await expect(page.locator("#dayPanel")).toBeHidden();
+        }
 
         await page.getByRole("button", { name: "Next day" }).click();
         await expect(page.locator("#calPeriod")).toHaveText("Wednesday, Oct 21, 2026");
@@ -314,10 +366,15 @@ test("A meeting's name fills its block, and a resize refits it", async (t) => {
       return shown === Math.min(room, Math.round(label.scrollHeight / line)) ? "fits" : `${shown} of ${room} lines`;
     });
   expect(await fit()).toBe("fits");
+  const quickChip = page.getByRole("button", { name: /Quick call/ });
+  const owner = quickChip.locator(".cal-chip-deal");
+  await expect(owner).toBeHidden();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(fit, { message: "a phone's taller hour shows more of the name" }).toBe("fits");
+  await expectOwnerLine(quickChip);
   await page.setViewportSize({ width: 1280, height: 640 });
   await expect.poll(fit, { message: "back on a computer the name ends on its block's last line" }).toBe("fits");
+  await expect(owner).toBeHidden();
 });
 
 test("A busy Day fits back-to-back meetings and true overlaps", async (t) => {
@@ -330,10 +387,11 @@ test("A busy Day fits back-to-back meetings and true overlaps", async (t) => {
   t.after(() => browser.close());
 
   const busy = [
-    meeting("Site call", 20, [14, 0], 15),
-    meeting("Lease call", 20, [14, 15], 15),
+    meeting("Discuss the construction schedule with the site team", 20, [14, 0], 15),
+    meeting("Review the latest lease changes with the broker", 20, [14, 15], 15),
     meeting("Review timeline", 20, [15, 0], 60),
     meeting("Call the landlord", 20, [15, 30], 60),
+    meeting("Site visit", 20, [14, 30], 30),
   ] as const;
   for (const [width, height] of [
     [390, 844],
@@ -383,6 +441,10 @@ test("A busy Day fits back-to-back meetings and true overlaps", async (t) => {
           assert.ok(short.width >= lane.width - 4, "a back-to-back meeting uses the full lane");
           assert.ok(Math.abs(short.height + 2 - hour.height / 4) <= 1, "a block takes 15 minutes on the timeline");
           if (width === 390) assert.ok(short.height >= 44, "the short meeting is a touch target");
+        }
+        if (width === 390) {
+          for (const short of [firstChip, secondChip]) await expect(short.locator(".cal-chip-deal")).toBeHidden();
+          await expectOwnerLine(chipFor(busy[4]));
         }
         assert.ok(first.y + first.height <= second.y, "back-to-back blocks fit one above the other");
         assert.ok(overlap.y + overlap.height > other.y, "truly overlapping blocks occupy the same time");
