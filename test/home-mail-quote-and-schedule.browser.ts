@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import test, { after, before, type TestContext } from "node:test";
+import { expect } from "@playwright/test";
 import type { Page } from "playwright";
 import { buildArtifact } from "../scripts/artifact.mjs";
 import { temporaryDirectory } from "../scripts/temp-directory.mjs";
@@ -1190,12 +1191,7 @@ test("#1730 Doc allows sending attached emailQuote with blank optional comment a
       json: { actor: { slug: "joe" }, csrf_token: "synthetic-csrf" },
     }),
   );
-  await page.route("**/api/engine/doc/link/status", (route) => route.fulfill({ json: { status: "ready" } }));
-  await page.route("**/api/engine/doc/model-choice", (route) =>
-    route.fulfill({
-      json: { choice: { first: { provider: "claude", model: "sonnet", effort: "medium" }, second: null } },
-    }),
-  );
+  await page.route("**/api/engine/doc/link", (route) => route.fulfill({ json: { status: "ready" } }));
   await page.route("**/api/engine/doc/conversations**", (route) =>
     route.fulfill({ json: { conversations: [], next_before: null } }),
   );
@@ -1242,7 +1238,9 @@ test("#1730 Doc allows sending attached emailQuote with blank optional comment a
   assert.equal(await quoteRegion.locator("a").count(), 0, "untrusted source_href must not render a link");
 
   const sendButton = page.getByRole("button", { name: "Send", exact: true });
-  assert.equal(await sendButton.isDisabled(), false, "Send must be enabled with attached quote and blank comment");
+  await expect(sendButton, "Send must be enabled with attached quote and blank comment").toBeEnabled({
+    timeout: 10_000,
+  });
   await sendButton.click();
   await page.getByText("Looks solid.").waitFor();
   assert.equal(postedAsks.length, 1);
