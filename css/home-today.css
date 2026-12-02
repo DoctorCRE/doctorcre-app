@@ -1060,3 +1060,77 @@ details.home-today-row > :not(summary) {
   }
   .home-kbd { display: none; }
 }
+
+.home-quote-toolbar,
+.home-schedule-panel,
+.home-scheduled-status {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+  color: var(--fg);
+  min-width: 0;
+}
+.home-quote-toolbar-label {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--font-size-1);
+}
+.home-quote-toolbar blockquote {
+  margin: 0;
+  padding-inline-start: var(--space-3);
+  border-inline-start: 2px solid var(--accent);
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.home-reply-quote-chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.home-schedule-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.home-schedule-presets button[aria-pressed="true"] {
+  background: var(--fg);
+  border-color: var(--fg);
+  color: var(--surface-1);
+}
+.home-schedule-pick {
+  display: grid;
+  gap: var(--space-1);
+}
+.home-schedule-pick input {
+  min-height: max(44px, var(--touch));
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-2);
+  background: var(--surface-1);
+  color: var(--fg);
+  font: inherit;
+}
+.home-schedule-preview,
+.home-scheduled-status p {
+  margin: 0;
+  font-weight: var(--font-weight-strong);
+  color: var(--fg);
+}
+.home-quote-toolbar :is(button, a),
+.home-reply-quote-chip button,
+.home-schedule-panel button,
+.home-scheduled-status button {
+  min-height: max(44px, var(--touch));
+}

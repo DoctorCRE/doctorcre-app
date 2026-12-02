@@ -185,6 +185,11 @@ export function reviewError(error: unknown): { kind: "conflict" | "refused" | "u
     return { kind: "refused", message: "This card is already resolved. Refresh the inbox to see its current state." };
   if (["home_review_not_found", "home_review_unsupported", "unknown_tool"].includes(String(code)))
     return { kind: "refused", message: "This card cannot be reviewed here. Open its source record." };
+  if (code === "reply_attachment_unavailable")
+    return {
+      kind: "refused",
+      message: "An attachment on this reply is no longer available. Review this draft before sending.",
+    };
   return {
     kind: "uncertain",
     message: "The server did not confirm the result. Retry the same request to check it safely.",

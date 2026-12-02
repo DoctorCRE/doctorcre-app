@@ -23,7 +23,7 @@ import { engagementWriterFor } from './prospect-engagement.mjs';
 import { showToast } from './toast.js';
 import { submitOnEnter } from './ui-keyboard-input.generated.js';
 import { foldEmailBody } from './ui-email-fold.generated.js';
-import { openActivityFind, renderDealActivity, renderLatestActivity, renderOverviewNoteForm, showActivityFilter } from './ui-deal-activity.generated.js';
+import { mountActivityEmailQuote, openActivityFind, renderDealActivity, renderLatestActivity, renderOverviewNoteForm, showActivityFilter } from './ui-deal-activity.generated.js';
 import { filedSendOutcomeHtml } from './ui-send-outcome.generated.js';
 import { dealInvoiceHtml, dealOverviewCatchUpSlotHtml, dealPeopleHtml, mountDealCatchUp, mountDealDate, mountDealSkills } from './ui-deal-overview-side.generated.js';
 import { renderDealVendors } from './deal-vendors.js';
@@ -2720,7 +2720,7 @@ function activityPanel(detail, planTours) {
 
 // A filed email's cleaned conversation by deal and email: null while its read runs, 'failed' when it could not be read.
 const activityThreads = new Map();
-let activityOpen = null, activityFullEmails = false, activityAttributionPane = null;
+let activityOpen = null, activityFullEmails = false, activityAttributionPane = null, activityQuotePane = null;
 let closeActivityFind;
 function showActivityFind() {
   if (!state.panelDetail || closeActivityFind) return;
@@ -2762,16 +2762,28 @@ function activityThreadHtml(thread) {
   const earlier = thread.some(message => message.earlier.length);
   return `${thread.map(message => {
     const mark = filedSendOutcomeHtml(message.sendOutcome, message.id);
-    return `<article class="activity-message"><p class="deal-suggestion-from">From ${esc(message.sender)} · <time datetime="${esc(message.occurredAt)}">${esc(message.sent)}</time>${mark ? ` ${mark}` : ''}</p>${
-      message.paragraphs.map(text => `<p>${esc(text)}</p>`).join('')}${
-      message.earlier.length ? `<div class="activity-earlier"${activityFullEmails ? '' : ' hidden'}>${message.earlier.map(text => `<p>${esc(text)}</p>`).join('')}</div>` : ''}</article>`;
+    return `<article class="activity-message"><p class="deal-suggestion-from">From ${esc(message.sender)} · <time datetime="${esc(message.occurredAt)}">${esc(message.sent)}</time>${mark ? ` ${mark}` : ''}</p><div class="activity-message-body" data-email-quote-source="${esc(message.id)}">${
+      message.paragraphs.map(text => `<p>${esc(text)}</p>`).join('')}</div>${
+      message.earlier.length ? `<div class="activity-earlier" data-email-quote-source="${esc(message.id)}" data-email-quote-part="folded"${activityFullEmails ? '' : ' hidden'}>${message.earlier.map(text => `<p>${esc(text)}</p>`).join('')}</div>` : ''}</article>`;
   }).join('')}${
     earlier ? `<button class="btn btn-quiet" type="button" data-activity-full aria-expanded="${activityFullEmails}">${activityFullEmails ? 'Hide the full emails' : 'Show the full emails'}</button>` : ''}`;
 }
+function mountActivityQuotes(pane, detail, emailId, thread) {
+  activityQuotePane?.dispose();
+  activityQuotePane = null;
+  if (!pane || !Array.isArray(thread) || !thread.length) return;
+  const subject = pane.querySelector('#activityPaneTitle')?.textContent?.trim() || null;
+  activityQuotePane = mountActivityEmailQuote(pane, { dealId: detail.deal.id, emailId, subject, messages: thread });
+}
 async function loadActivityThread(detail) {
-  const id = $('panelBody').querySelector('[data-activity-thread]')?.dataset.activityThread;
+  const pane = $('panelBody').querySelector('.activity-pane');
+  const id = pane?.querySelector('[data-activity-thread]')?.dataset.activityThread;
   const key = id && threadKey(detail, id);
-  if (!key || (activityThreads.has(key) && activityThreads.get(key) !== 'failed')) return;
+  if (!key) return;
+  if (activityThreads.has(key) && activityThreads.get(key) !== 'failed') {
+    mountActivityQuotes(pane, detail, id, activityThreads.get(key));
+    return;
+  }
   activityThreads.set(key, null);
   const path = `/api/engine/deals/${encodeURIComponent(detail.deal.id)}/emails/${encodeURIComponent(id)}`;
   const thread = await readWithDeadline(async signal => {
@@ -2780,10 +2792,17 @@ async function loadActivityThread(detail) {
     return emailConversation(await response.json());
   }).catch(() => 'failed');
   activityThreads.set(key, thread);
-  const slot = $('panelBody').querySelector(`[data-activity-thread="${CSS.escape(id)}"]`);
-  if (slot && state.panelDetail?.deal.id === detail.deal.id) slot.innerHTML = activityThreadHtml(thread);
+  const activePane = $('panelBody').querySelector('.activity-pane');
+  const slot = activePane?.querySelector(`[data-activity-thread="${CSS.escape(id)}"]`);
+  if (slot && state.panelDetail?.deal.id === detail.deal.id) {
+    slot.innerHTML = activityThreadHtml(thread);
+    mountActivityQuotes(activePane, detail, id, thread);
+  }
 }
-function disposeActivityPane() { activityAttributionPane?.dispose(); activityAttributionPane = null; }
+function disposeActivityPane() {
+  activityAttributionPane?.dispose(); activityAttributionPane = null;
+  activityQuotePane?.dispose(); activityQuotePane = null;
+}
 function mountActivityPane(detail) {
   mountDealSharedNote(detail);
   disposeActivityPane();

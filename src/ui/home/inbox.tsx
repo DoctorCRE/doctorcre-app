@@ -14,6 +14,7 @@ import {
   type Suggestion,
   saveEngineReview,
 } from "./engine-review.ts";
+import type { ScheduleState } from "./reply-schedule.ts";
 import {
   type ReviewRequest as LegacyReviewRequest,
   parseReference,
@@ -829,6 +830,8 @@ export type CardReview =
   | Exclude<Review, { kind: "reply_draft" }>
   | { kind: "suggestions"; operations: []; proposals: Suggestion[]; thread?: EmailThread }
   | (Extract<Review, { kind: "reply_draft" }> & {
+      draftId?: string;
+      draftVersion?: number;
       email?: IncomingEmail | null;
       thread?: EmailThread;
       proposals?: Suggestion[];
@@ -839,6 +842,7 @@ export type CardReview =
       statusMessage?: string | null;
       sendOutcome?: SendOutcome | null;
       reviewEvidence?: ReplyEvidence | null;
+      schedule?: ScheduleState;
     });
 
 function incomingEmail(value: unknown): IncomingEmail | null {
@@ -1098,7 +1102,9 @@ export function createInboxClient(
             const current = await readLinkedReview(draft ? `reply_draft:${draft.id}` : `suggestion:${next}`);
             return { item: current.state === "active" ? current.item : null, ...resolution };
           }
-          return request.verb === "edit-email-draft" && typeof outcome === "number"
+          return (request.verb === "edit-email-draft" ||
+            (request.verb === "submit-email-draft" && typeof request.args.scheduled_for === "string")) &&
+            typeof outcome === "number"
             ? { item: { ...item, source_version: String(outcome) }, saved_version: outcome }
             : { item: null };
         },
