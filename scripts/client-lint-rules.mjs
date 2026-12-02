@@ -105,17 +105,22 @@ const client = {
 };
 
 const message = 'Use createPageBudget / createRequestBudget for bounded reads; use TanStack Query refetchInterval for React polling. Audited sites need an inline reason naming the bound.';
-const restrictions = [
-
-        { selector: 'VariableDeclarator:matches([init.name=/^(EventSource|WebSocket)$/], [init.property.name=/^(EventSource|WebSocket)$/], [init.property.value=/^(EventSource|WebSocket)$/])', message },
-        { selector: 'ObjectPattern > Property:matches([key.name=/^(EventSource|WebSocket)$/], [key.value=/^(EventSource|WebSocket)$/])', message },
-        { selector: ':matches(WhileStatement, DoWhileStatement, ForStatement, ForOfStatement[await=true], ForOfStatement:has(AwaitExpression), ForInStatement:has(AwaitExpression))', message },
-        { selector: 'FunctionDeclaration[id.name=/^create(Page|Request)Budget$/]', message },
-        { selector: ':matches(CallExpression, NewExpression):matches([callee.name=/^(setInterval|setTimeout|requestAnimationFrame|requestIdleCallback|queueMicrotask|EventSource|WebSocket)$/], [callee.property.name=/^(setInterval|setTimeout|requestAnimationFrame|requestIdleCallback|queueMicrotask|EventSource|WebSocket)$/], [callee.property.value=/^(setInterval|setTimeout|requestAnimationFrame|requestIdleCallback|queueMicrotask|EventSource|WebSocket)$/], [callee.property.type="TemplateLiteral"][callee.property.expressions.length=0][callee.property.quasis.0.value.cooked=/^(setInterval|setTimeout|requestAnimationFrame|requestIdleCallback|queueMicrotask|EventSource|WebSocket)$/])', message },
-        { selector: ':matches(CallExpression, NewExpression):matches([callee.name=/retry|reconnect|refetchInterval/i], [callee.property.name=/retry|reconnect|refetchInterval/i], [callee.property.value=/retry|reconnect|refetchInterval/i])', message },
-        { selector: 'Property:matches([key.name=/retry|reconnect|refetchInterval/i], [key.value=/retry|reconnect|refetchInterval/i])', message },
-        { selector: 'CallExpression:matches([callee.name="addEventListener"], [callee.property.name="addEventListener"], [callee.property.value="addEventListener"]):not([arguments.0.type="Literal"][arguments.0.value!=/^(focus|online|visibilitychange|pageshow)$/])', message },
+const restrictedCall = names => `:matches(CallExpression, NewExpression):matches([callee.name=/^(${names})$/], [callee.property.name=/^(${names})$/], [callee.property.value=/^(${names})$/], [callee.property.type="TemplateLiteral"][callee.property.expressions.length=0][callee.property.quasis.0.value.cooked=/^(${names})$/])`;
+const transportAliases = name => [
+  `VariableDeclarator:matches([init.name="${name}"], [init.property.name="${name}"], [init.property.value="${name}"])`,
+  `ObjectPattern > Property:matches([key.name="${name}"], [key.value="${name}"])`,
 ];
+const restrictions = [
+  ...transportAliases('EventSource'),
+  ':matches(WhileStatement, DoWhileStatement, ForStatement, ForOfStatement[await=true], ForOfStatement:has(AwaitExpression), ForInStatement:has(AwaitExpression))',
+  'FunctionDeclaration[id.name=/^create(Page|Request)Budget$/]',
+  restrictedCall('setInterval|setTimeout|requestAnimationFrame|requestIdleCallback|queueMicrotask|EventSource'),
+  ':matches(CallExpression, NewExpression):matches([callee.name=/retry|reconnect|refetchInterval/i], [callee.property.name=/retry|reconnect|refetchInterval/i], [callee.property.value=/retry|reconnect|refetchInterval/i])',
+  'Property:matches([key.name=/retry|reconnect|refetchInterval/i], [key.value=/retry|reconnect|refetchInterval/i])',
+  'CallExpression:matches([callee.name="addEventListener"], [callee.property.name="addEventListener"], [callee.property.value="addEventListener"]):not([arguments.0.type="Literal"][arguments.0.value!=/^(focus|online|visibilitychange|pageshow)$/])',
+];
+const socketRestrictions = [...transportAliases('WebSocket'), restrictedCall('WebSocket')];
+const liveChannel = 'src/ui/live-channel.ts';
 
 export class ClientLint {
   constructor(options = {}) { this.options = options; }
@@ -179,11 +184,13 @@ export class ClientLint {
         }
         return disabled;
       };
-      for (const restriction of restrictions) {
-        const selector = esquery.parse(restriction.selector);
+      const allowedSocket = filePath === liveChannel;
+      for (const restriction of allowedSocket ? restrictions : [...restrictions, ...socketRestrictions]) {
+        const selector = esquery.parse(restriction);
+        const socket = socketRestrictions.includes(restriction);
         for (const node of nodes) {
           const ancestry = []; for (let parent = node.parent; parent; parent = parent.parent) ancestry.push(parent);
-          if (esquery.matches(node, selector, ancestry) && !exempt(node)) report('no-restricted-syntax', { node, message });
+          if (esquery.matches(node, selector, ancestry) && (socket || !exempt(node))) report('no-restricted-syntax', { node, message });
         }
       }
     }

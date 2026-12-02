@@ -922,6 +922,31 @@ test("field-restore routes stay gated behind deals-saves-from-engine under legac
   assert.equal(forwarded, 2);
 });
 
+test('live upgrades forward the cursor and handshake and return the socket intact', async () => {
+  const origin = `https://${HOST}`;
+  const path = '/api/engine/live?after=first%3A3';
+  const upgrade = { status: 101, webSocket: new EventTarget() };
+  for (const engine of [false, true]) {
+    const session = engine ? '__Host-doctorcre_session=demo' : '__Host-dealroom_session=demo';
+    let forwarded;
+    const binding = { fetch: async value => { forwarded = value; return upgrade; } };
+    const response = await handleDoctorcreRequest(request(path, { headers: {
+      upgrade: 'websocket', origin, cookie: engine ? `${session}; __Host-dealroom_session=stale; unrelated=discard` : session,
+      'sec-websocket-key': 'synthetic-key', 'sec-websocket-version': '13',
+    } }), {
+      ...environment(),
+      ...(engine ? { PARTNER_SIGN_IN: 'engine', PARTNER_APP: binding } : { ENGINE: binding }),
+    });
+    assert.equal(response, upgrade);
+    assert.equal(new URL(forwarded.url).pathname + new URL(forwarded.url).search, path);
+    assert.equal(forwarded.headers.get('origin'), origin);
+    assert.equal(forwarded.headers.get('cookie'), session);
+    assert.equal(forwarded.headers.get('upgrade'), 'websocket');
+    assert.equal(forwarded.headers.get('sec-websocket-version'), '13');
+    assert.equal(forwarded.headers.get('sec-websocket-key'), 'synthetic-key');
+  }
+});
+
 test("Attention OS uses the signed-in proxy for sweep preferences, tier cursors, handoff, and opaque receipts", async () => {
   const id = "00000000-0000-4000-8000-000000000011";
   const key = "00000000-0000-4000-8000-000000000012";
