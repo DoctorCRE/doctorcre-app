@@ -33,6 +33,7 @@ import { isWellFormedUtf16 } from "./home/email-quote.ts";
 import { DocReplySchedulePreview } from "./home/reply-schedule-panel.tsx";
 import { sourceExcerptText } from "./home/source-excerpt.ts";
 import { isTextEntry, submitOnEnter } from "./keyboard-input";
+import { words } from "./knowledge-values";
 import { vendorOutreachSession } from "./vendor-relationship.ts";
 import { refreshWhileVisible } from "./visible-refresh";
 
@@ -272,9 +273,97 @@ type SavePlan = z.infer<typeof savePlan>;
 type PlanLine = SavePlan["lines"][number];
 type PlanDraft = z.infer<typeof planDraft>;
 type SavedPlanLine = z.infer<typeof savedPlanLine>;
+// Wire shapes from doctorcre-engine@0ec6fd21e8b409d1a18ed0c53823d1333fad3bc5, src/doc-knowledge-draft.ts.
+const optionalKnowledgeText = z.string().nullish();
+const knowledgeAmount = z.union([z.string(), z.number()]).nullish();
+const knowledgeRevision = z.strictObject({
+  title: z.string(),
+  notes: optionalKnowledgeText,
+  measure: optionalKnowledgeText,
+  unit: optionalKnowledgeText,
+  amount: knowledgeAmount,
+  upper_amount: knowledgeAmount,
+  denominator: knowledgeAmount,
+  denominator_unit: optionalKnowledgeText,
+  age_band: optionalKnowledgeText,
+  vendor_party_id: optionalKnowledgeText,
+  loan_program: optionalKnowledgeText,
+  expires_on: optionalKnowledgeText,
+});
+const knowledgeScope = z.strictObject({
+  deal_kind: optionalKnowledgeText,
+  practice_type: optionalKnowledgeText,
+  practice_stage: optionalKnowledgeText,
+  market_id: optionalKnowledgeText,
+  market_city: optionalKnowledgeText,
+  client_party_id: optionalKnowledgeText,
+  deal_id: optionalKnowledgeText,
+  workflow_id: optionalKnowledgeText,
+  todo_key: optionalKnowledgeText,
+  phase: optionalKnowledgeText,
+  concept: optionalKnowledgeText,
+});
+const knowledgeSource = z.strictObject({
+  locator: optionalKnowledgeText,
+  observed_on: optionalKnowledgeText,
+  document_id: optionalKnowledgeText,
+  activity_id: optionalKnowledgeText,
+  deal_id: optionalKnowledgeText,
+});
+const knowledgeGate = z.enum(["advisory", "email_draft", "save_plan", "deal_save", "document_draft"]);
+const knowledgeFields = z.strictObject({
+  revision: knowledgeRevision,
+  scopes: z.array(knowledgeScope),
+  topics: z.array(z.string()),
+  sources: z.array(knowledgeSource),
+  gate_on: z.array(knowledgeGate).optional(),
+  concept_links: z
+    .array(z.strictObject({ concept: z.string(), enforcement: z.enum(["advisory", "mandatory_read"]) }))
+    .optional(),
+  supersedes_item_ids: z.array(z.string()).optional(),
+});
+const knowledgeDraftProposal = knowledgeFields.extend({
+  kind: z.literal("knowledge_draft"),
+  knowledge_kind: z.enum([
+    "playbook",
+    "rule_of_thumb",
+    "market_observation",
+    "lender_term",
+    "company_rule",
+    "doctrine",
+    "procedure",
+    "rubric",
+    "lesson",
+  ]),
+});
+const knowledgeDraftEdits = knowledgeFields.extend({ revision: knowledgeRevision.partial() }).partial();
+const knowledgeDraftCommand = z.strictObject({
+  action: z.enum(["save_draft", "approve_live"]),
+  idempotency_key: z.uuid(),
+  edits: knowledgeDraftEdits.optional(),
+});
+const knowledgeDraftReceipt = z
+  .object({
+    kind: z.literal("knowledge_draft"),
+    action: knowledgeDraftCommand.shape.action,
+    status: z.enum(["draft", "approved", "reference"]),
+    item_id: z.guid(),
+    version: draftVersion,
+    href: z.string(),
+  })
+  .refine(
+    ({ action, status, href, item_id, version }) =>
+      (action === "save_draft") === (status === "draft") && href === `/knowledge?item=${item_id}&version=${version}`,
+  );
+type KnowledgeDraft = z.infer<typeof knowledgeDraftProposal>;
+type KnowledgeEdits = z.infer<typeof knowledgeDraftEdits>;
+type KnowledgeCommand = z.infer<typeof knowledgeDraftCommand>;
+type KnowledgeReceipt = z.infer<typeof knowledgeDraftReceipt>;
+
 const proposal = z.discriminatedUnion("kind", [
   preferenceProposal,
   savePlan,
+  knowledgeDraftProposal,
   noteFields.extend({ kind: z.literal("note"), target: source }),
   stepFields.extend({ kind: z.literal("next_step"), target: source }),
   replyFields.extend({ kind: z.literal("reply_draft"), target: source }),
@@ -354,6 +443,7 @@ const answer = z.object({
 });
 const confirmation = z.discriminatedUnion("kind", [
   ...skillReceipt.options,
+  knowledgeDraftReceipt,
   z.object({ kind: z.literal("save_plan"), lines: z.array(savedPlanLine).min(1).max(40) }),
   z.object({ kind: z.literal("preference") }),
   z.object({ kind: z.enum(["note", "next_step"]), id: z.guid(), href: z.string() }),
@@ -497,7 +587,7 @@ type RecordPicks = [] | [PickerRecord] | [PickerRecord, PickerRecord];
 type ComparisonPicks = z.infer<typeof comparison>["records"];
 type Turn = z.infer<typeof chatTurn>;
 type ChildJob = z.infer<typeof childJob>;
-type Proposal = z.infer<typeof proposal>;
+type Proposal = Exclude<z.infer<typeof proposal>, KnowledgeDraft>;
 type Confirmation = z.infer<typeof confirmation>;
 type ProposalDraft = z.infer<typeof proposalDraft>;
 type DraftField = "doc-question" | "doc-proposal" | "doc-second-opinion" | "doc-email-action" | "doc-child-retry";
@@ -802,6 +892,12 @@ function conversationPath(id: string) {
   return `/conversations/${encodeURIComponent(id)}`;
 }
 
+const knowledgeDraftOptIn = "?knowledge_draft=1";
+
+function conversationDetailPath(id: string) {
+  return conversationPath(id) + knowledgeDraftOptIn;
+}
+
 function childPath(id: string) {
   return `/child-jobs/${encodeURIComponent(id)}`;
 }
@@ -811,7 +907,7 @@ function sharePath(id: string) {
 }
 
 function editPath(chatId: string, turnId: string) {
-  return `${conversationPath(chatId)}/turns/${encodeURIComponent(turnId)}/edit`;
+  return `${conversationPath(chatId)}/turns/${encodeURIComponent(turnId)}/edit${knowledgeDraftOptIn}`;
 }
 
 function confirmationPath(turnId: string) {
@@ -1784,7 +1880,15 @@ function preferenceSummary(suggestion: z.infer<typeof preferenceProposal>) {
   return `${suggestion.label} · ${suggestion.value_label} · ${suggestion.scope === "team" ? "Team" : "Personal"}`;
 }
 
-function SavedProposal({ result, suggestion, turnId }: { result: Confirmation; suggestion: Proposal; turnId: string }) {
+function SavedProposal({
+  result,
+  suggestion,
+  turnId,
+}: {
+  result: Exclude<Confirmation, KnowledgeReceipt>;
+  suggestion: Proposal;
+  turnId: string;
+}) {
   if (suggestion.kind === "save_plan")
     return result.kind === suggestion.kind ? <SavedPlan turnId={turnId} plan={suggestion} receipt={result} /> : null;
   if (result.kind !== suggestion.kind) return null;
@@ -3330,6 +3434,425 @@ function ProposalEditor({
   );
 }
 
+const knowledgeDraftState = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("editing"), edits: knowledgeDraftEdits }),
+  z.object({ state: z.literal("submitted"), command: knowledgeDraftCommand }),
+  z.object({ state: z.literal("reconcile"), edits: knowledgeDraftEdits, message: z.string() }),
+]);
+type KnowledgeDraftState = z.infer<typeof knowledgeDraftState>;
+type KnowledgeRow = Record<string, string | null | undefined>;
+
+const knowledgeLabels: Record<string, string> = {
+  locator: "Source name or link",
+  gate_on: "Gates",
+  supersedes_item_ids: "Predecessors",
+  vendor_party_id: "Vendor ID",
+  todo_key: "To-do key",
+};
+
+const knowledgeFieldLabel = (field: string) => knowledgeLabels[field] ?? words(field).replace(/\bid\b/gi, "ID");
+const knowledgeErrorLabel = (path: string) =>
+  path
+    .split(".")
+    .filter((part) => part !== "revision" && part !== "edits")
+    .map((part) => (/^\d+$/.test(part) ? String(Number(part) + 1) : knowledgeFieldLabel(part)))
+    .join(" · ") || knowledgeFieldLabel(path);
+
+const knowledgeCorrections = new Map([
+  ["knowledge_source_unavailable", { message: "Use sources both partners can access.", fields: ["sources"] }],
+  [
+    "knowledge_concept_links_unavailable",
+    { message: "Remove concept links before saving.", fields: ["concept_links"] },
+  ],
+  [
+    "lesson_supersession_unavailable",
+    { message: "Remove predecessors before saving a lesson.", fields: ["supersedes_item_ids"] },
+  ],
+]);
+const knowledgeConflicts = new Map([
+  ["already_confirmed", "This draft was already confirmed. Reload the chat to see the saved revision."],
+  ["version_conflict", "Knowledge changed before the draft could save. Reload the chat and review the draft."],
+  ["no_proposal", "This proposal is no longer available. Reload the chat to see the latest turn."],
+  ["key_reuse", "This confirmation key is already in use. Reload the chat before trying again."],
+]);
+const knowledgeRevisionDetails = knowledgeRevision.omit({ title: true, notes: true }).keyof().options;
+
+function KnowledgeRows({
+  field,
+  rows,
+  invalid,
+  onChange,
+}: {
+  field: "scopes" | "sources";
+  rows: KnowledgeRow[];
+  invalid: (path: string) => boolean;
+  onChange: (rows: KnowledgeRow[]) => void;
+}) {
+  const [keys, setKeys] = useState(() => rows.map(() => crypto.randomUUID()));
+  const singular = field === "scopes" ? "Scope" : "Source";
+  const fields = Object.keys(field === "scopes" ? knowledgeScope.shape : knowledgeSource.shape);
+  return (
+    <details open={rows.length > 0 || invalid(field)}>
+      <summary>
+        {knowledgeFieldLabel(field)} ({rows.length})
+      </summary>
+      {rows.map((row, index) => (
+        <fieldset key={keys[index]} className="doc-chat__knowledge-row">
+          <legend>
+            {singular} {index + 1}
+          </legend>
+          {fields.map((name) => (
+            <label key={name}>
+              {knowledgeFieldLabel(name)}
+              <input
+                value={row[name] ?? ""}
+                aria-invalid={invalid(`${field}.${index}.${name}`) || undefined}
+                onChange={(event) => {
+                  const next = { ...row };
+                  const value = event.currentTarget.value;
+                  if (value) next[name] = value;
+                  else delete next[name];
+                  onChange(rows.map((entry, position) => (position === index ? next : entry)));
+                }}
+              />
+            </label>
+          ))}
+          <button
+            className="btn"
+            type="button"
+            onClick={() => {
+              setKeys(keys.filter((_, position) => position !== index));
+              onChange(rows.filter((_, position) => position !== index));
+            }}
+          >
+            Remove {singular.toLowerCase()} {index + 1}
+          </button>
+        </fieldset>
+      ))}
+      <button
+        className="btn"
+        type="button"
+        onClick={() => {
+          setKeys([...keys, crypto.randomUUID()]);
+          onChange([...rows, {}]);
+        }}
+      >
+        Add {singular.toLowerCase()}
+      </button>
+    </details>
+  );
+}
+
+function KnowledgeDraftCard({
+  turnId,
+  proposal,
+  storage,
+  onSaved,
+}: {
+  turnId: string;
+  proposal: KnowledgeDraft;
+  storage: TextDraft;
+  onSaved: (result: KnowledgeReceipt) => void;
+}) {
+  const [draft, setDraft] = useState<KnowledgeDraftState>(() => {
+    try {
+      const stored = knowledgeDraftState.safeParse(JSON.parse(storage.read() || "null"));
+      if (stored.success) return stored.data;
+    } catch {
+      // Older private storage can contain a different draft format.
+    }
+    return { state: "editing", edits: {} };
+  });
+  const [notice, setNotice] = useState<{ message: string; fields?: string[] | undefined }>();
+  const [saving, setSaving] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const edits = (draft.state === "submitted" ? draft.command.edits : draft.edits) ?? {};
+  const lesson = proposal.knowledge_kind === "lesson";
+  const gates = edits.gate_on ?? proposal.gate_on ?? [];
+  const links = edits.concept_links ?? proposal.concept_links ?? [];
+  const predecessors = edits.supersedes_item_ids ?? proposal.supersedes_item_ids ?? [];
+  const message =
+    draft.state === "reconcile"
+      ? draft.message
+      : draft.state === "submitted"
+        ? saving
+          ? `${draft.command.action === "save_draft" ? "Saving draft" : "Approving live"}…`
+          : "Doc couldn’t tell if this saved. Retry the same request or reload the chat."
+        : notice?.message;
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  function write(next: KnowledgeDraftState) {
+    storage.write(JSON.stringify(next));
+    setDraft(next);
+  }
+
+  function changeArray<K extends Exclude<keyof KnowledgeEdits, "revision">>(
+    field: K,
+    value: NonNullable<KnowledgeEdits[K]>,
+  ) {
+    const next = knowledgeDraftEdits.parse({ ...edits, [field]: value });
+    // Null and omitted selectors on an array row have the same meaning to the Engine.
+    const comparable = (rows: unknown) => JSON.stringify(rows, (_key, entry: unknown) => entry ?? undefined);
+    if (comparable(next[field]) === comparable(proposal[field] ?? [])) delete next[field];
+    write({ state: "editing", edits: next });
+  }
+
+  function changeRevision(field: keyof KnowledgeDraft["revision"], value: string) {
+    const revision = { ...edits.revision };
+    if (value === String(proposal.revision[field] ?? "")) {
+      delete revision[field];
+    } else if (field === "title") {
+      revision.title = value;
+    } else if (
+      ["amount", "upper_amount", "denominator"].includes(field) &&
+      /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(value) &&
+      !/^\d+(\.\d+)?$/.test(value) &&
+      Number.isFinite(Number(value))
+    ) {
+      Object.assign(revision, { [field]: Number(value) });
+    } else {
+      revision[field] = value || null;
+    }
+    const next = { ...edits };
+    if (Object.keys(revision).length) next.revision = revision;
+    else delete next.revision;
+    write({ state: "editing", edits: next });
+  }
+
+  function confirm(action: KnowledgeCommand["action"]) {
+    if (draft.state !== "editing") return;
+    void submit(
+      knowledgeDraftCommand.parse({
+        action,
+        idempotency_key: crypto.randomUUID(),
+        ...(Object.keys(edits).length > 0 && { edits }),
+      }),
+    );
+  }
+
+  async function submit(command: KnowledgeCommand) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    write({ state: "submitted", command });
+    setSaving(true);
+    setNotice(undefined);
+    try {
+      const { result } = await docFetch(confirmationPath(turnId), saveResponse, {
+        body: command,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (result.kind !== "knowledge_draft" || result.action !== command.action)
+        throw Error("Invalid Knowledge confirmation");
+      onSaved(result);
+    } catch (error) {
+      if (controller.signal.aborted || !(error instanceof DocRequestFailed)) return;
+      const refusal = saveRefusal.safeParse(error.payload).data;
+      const code = refusal?.error ?? "";
+      if (error.status === 400 || error.status === 422) {
+        setNotice(
+          knowledgeCorrections.get(code) ?? {
+            message: "Doc couldn’t save this draft. Check your edits and try again.",
+            fields: refusal?.fields,
+          },
+        );
+        write({ state: "editing", edits });
+      } else if ([401, 403, 404, 409].includes(error.status)) {
+        write({
+          state: "reconcile",
+          edits,
+          message:
+            knowledgeConflicts.get(code) ??
+            "The draft couldn’t be confirmed. Reload the chat to check whether it is available.",
+        });
+      }
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setSaving(false);
+    }
+  }
+
+  function invalid(path: string) {
+    return Boolean(
+      notice?.fields?.some((field) => {
+        const name = field.replace(/^edits\./, "");
+        return name === path || name.startsWith(`${path}.`) || path.startsWith(`${name}.`);
+      }),
+    );
+  }
+
+  function revisionInput(field: keyof KnowledgeDraft["revision"]) {
+    const props = {
+      id: `knowledge-${turnId}-${field}`,
+      value:
+        (edits.revision && Object.hasOwn(edits.revision, field) ? edits.revision[field] : proposal.revision[field]) ??
+        "",
+      "aria-invalid": invalid(`revision.${field}`) || undefined,
+      onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+        changeRevision(field, event.currentTarget.value),
+    };
+    return (
+      <label key={field} htmlFor={props.id}>
+        {knowledgeFieldLabel(field)}
+        {field === "notes" ? <textarea {...props} /> : <input {...props} />}
+      </label>
+    );
+  }
+
+  function listInput(field: "topics" | "supersedes_item_ids", values: string[]) {
+    return (
+      <label>
+        {knowledgeFieldLabel(field)} (comma-separated)
+        <input
+          defaultValue={values.join(", ")}
+          aria-invalid={invalid(field) || undefined}
+          onChange={(event) =>
+            changeArray(
+              field,
+              event.currentTarget.value
+                .split(",")
+                .map((part) => part.trim())
+                .filter(Boolean),
+            )
+          }
+        />
+      </label>
+    );
+  }
+
+  const titleId = `knowledge-draft-${turnId}`;
+  return (
+    <section className="doc-chat__proposal doc-chat__knowledge" aria-labelledby={titleId} aria-busy={saving}>
+      <h3 id={titleId}>Knowledge draft</h3>
+      <p>{words(proposal.knowledge_kind)}</p>
+      <p className="doc-chat__proposal-for">Review the content and sources before saving to shared Knowledge.</p>
+      {lesson && <p>Live approval saves this lesson as a historical reference.</p>}
+      <fieldset disabled={draft.state !== "editing"}>
+        {revisionInput("title")}
+        {revisionInput("notes")}
+        <details
+          open={knowledgeRevisionDetails.some(
+            (field) =>
+              edits.revision?.[field] != null || proposal.revision[field] != null || invalid(`revision.${field}`),
+          )}
+        >
+          <summary>Revision details</summary>
+          <div className="doc-chat__knowledge-row">{knowledgeRevisionDetails.map(revisionInput)}</div>
+        </details>
+        {listInput("topics", edits.topics ?? proposal.topics)}
+        <KnowledgeRows
+          field="scopes"
+          rows={edits.scopes ?? proposal.scopes}
+          invalid={invalid}
+          onChange={(rows) => changeArray("scopes", rows)}
+        />
+        <KnowledgeRows
+          field="sources"
+          rows={edits.sources ?? proposal.sources}
+          invalid={invalid}
+          onChange={(rows) => changeArray("sources", rows)}
+        />
+        {proposal.knowledge_kind === "company_rule" && (
+          <fieldset className="doc-chat__knowledge-gates" aria-invalid={invalid("gate_on") || undefined}>
+            <legend>Gates</legend>
+            {knowledgeGate.options.map((gate) => (
+              <label key={gate} className="doc-chat__plan-choice">
+                <input
+                  type="checkbox"
+                  checked={gates.includes(gate)}
+                  onChange={(event) =>
+                    changeArray(
+                      "gate_on",
+                      event.currentTarget.checked ? [...gates, gate] : gates.filter((value) => value !== gate),
+                    )
+                  }
+                />
+                {words(gate)}
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {links.length > 0 && (
+          <div>
+            <h3>Concept links</h3>
+            <ul>
+              {[...new Set(links.map(({ concept, enforcement }) => `${concept} · ${words(enforcement)}`))].map(
+                (link) => (
+                  <li key={link}>{link}</li>
+                ),
+              )}
+            </ul>
+            <button className="btn" type="button" onClick={() => changeArray("concept_links", [])}>
+              Remove concept links
+            </button>
+          </div>
+        )}
+        {(!lesson || predecessors.length > 0) && listInput("supersedes_item_ids", predecessors)}
+      </fieldset>
+      {message && (
+        <p role={saving ? "status" : "alert"}>
+          {message} {notice?.fields?.map(knowledgeErrorLabel).join(", ")}
+        </p>
+      )}
+      <div className="doc-chat__knowledge-actions">
+        {draft.state === "editing" ? (
+          <>
+            <button className="btn btn-primary" type="button" onClick={() => confirm("save_draft")}>
+              Save draft for review
+            </button>
+            <button className="btn" type="button" onClick={() => confirm("approve_live")}>
+              Approve live now
+            </button>
+          </>
+        ) : (
+          !saving && (
+            <>
+              {draft.state === "submitted" && (
+                <button className="btn btn-primary" type="button" onClick={() => void submit(draft.command)}>
+                  Retry
+                </button>
+              )}
+              <button
+                className="btn"
+                type="button"
+                onClick={() => {
+                  if (draft.state === "reconcile") write({ state: "editing", edits });
+                  location.reload();
+                }}
+              >
+                Reload chat
+              </button>
+            </>
+          )
+        )}
+      </div>
+    </section>
+  );
+}
+
+function SavedKnowledgeDraft({
+  receipt,
+  storage,
+}: {
+  receipt: KnowledgeReceipt;
+  storage: TextDraft | false | undefined;
+}) {
+  useEffect(() => {
+    if (storage) storage.write("");
+  }, [storage]);
+  const label = { draft: "Saved as draft", approved: "Approved live", reference: "Saved as historical reference" };
+  return (
+    <p className="doc-chat__saved" data-tone="ok">
+      <Icon path={icons.check} />
+      <span>
+        <span>{label[receipt.status]}</span> · <a href={receipt.href}>Open Knowledge revision</a>
+      </span>
+    </p>
+  );
+}
+
 function EditQuestion({ chatId, turn, onClose }: { chatId: string; turn: Turn; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -3998,7 +4521,7 @@ function DocChat() {
           if (job.id !== initialJob) throw new ConversationUnavailable();
           chatId = job.conversation_id;
         }
-        const detail = chatId ? await docFetch(conversationPath(chatId), conversationDetail) : null;
+        const detail = chatId ? await docFetch(conversationDetailPath(chatId), conversationDetail) : null;
         if (retired.current) return;
         if (initialJob && !detail?.child_jobs.some((job) => job.id === initialJob)) throw new ConversationUnavailable();
         const { privateSession, privateTextDraft } = await sessionModule();
@@ -4143,10 +4666,14 @@ function DocChat() {
         const generation = saveGeneration.current;
         const childRead = childGeneration.current;
         try {
-          const { turns: saved, child_jobs: children } = await docFetch(conversationPath(id), conversationDetail, {
-            signal,
-            boundRead: true,
-          });
+          const { turns: saved, child_jobs: children } = await docFetch(
+            conversationDetailPath(id),
+            conversationDetail,
+            {
+              signal,
+              boundRead: true,
+            },
+          );
           if (signal.aborted || retired.current) return;
           if (childRead === childGeneration.current) setJobs(children);
           if (active.current || generation !== saveGeneration.current) return;
@@ -4273,7 +4800,7 @@ function DocChat() {
   }
 
   async function refreshTurns(chatId: string) {
-    const { turns: saved } = await docFetch(conversationPath(chatId), conversationDetail, { boundRead: true });
+    const { turns: saved } = await docFetch(conversationDetailPath(chatId), conversationDetail, { boundRead: true });
     if (!retired.current) setTurns(saved);
   }
 
@@ -4372,7 +4899,7 @@ function DocChat() {
       const path =
         revised && latest?.idempotency_key === ask.idempotency_key
           ? editPath(revised.conversation_id, revised.turn_id)
-          : "/turns";
+          : "/turns" + knowledgeDraftOptIn;
       const revision = ask.context && "email_revision" in ask.context ? ask.context : undefined;
       const result = await docFetch(path, sendResponse, { body: askBody(attempt) }).catch(async (error: unknown) => {
         if (retired.current) return;
@@ -4686,7 +5213,11 @@ function DocChat() {
                   answer?.artifact ??
                   (candidate?.kind === "website_publish" || candidate?.kind === "loi_comparison" ? candidate : null);
                 const suggestion =
-                  candidate?.kind === "website_publish" || candidate?.kind === "loi_comparison" ? null : candidate;
+                  candidate?.kind === "website_publish" ||
+                  candidate?.kind === "loi_comparison" ||
+                  candidate?.kind === "knowledge_draft"
+                    ? null
+                    : candidate;
                 const storage = ready && privateDraft.current?.("doc-proposal", turn.id);
                 function saveConfirmation(result: Confirmation) {
                   saveGeneration.current += 1;
@@ -4828,7 +5359,18 @@ function DocChat() {
                         onSaved={saveConfirmation}
                       />
                     )}
-                    {suggestion && turn.confirmation ? (
+                    {turn.confirmation?.kind === "knowledge_draft" ? (
+                      <SavedKnowledgeDraft receipt={turn.confirmation} storage={storage} />
+                    ) : candidate?.kind === "knowledge_draft" ? (
+                      storage && (
+                        <KnowledgeDraftCard
+                          turnId={turn.id}
+                          proposal={candidate}
+                          storage={storage}
+                          onSaved={saveConfirmation}
+                        />
+                      )
+                    ) : suggestion && turn.confirmation ? (
                       <SavedProposal result={turn.confirmation} suggestion={suggestion} turnId={turn.id} />
                     ) : (
                       suggestion &&

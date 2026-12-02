@@ -442,7 +442,7 @@ test("#1730 selecting text in the second same-subject email quotes into reply an
     return route.fulfill({ json: { conversations: [], next_before: null } });
   });
   await page.route("**/api/engine/doc/shares*", (route) => route.fulfill({ json: { shares: [] } }));
-  await page.route("**/api/engine/doc/turns", (route) => {
+  await page.route("**/api/engine/doc/turns?knowledge_draft=1", (route) => {
     const body = asRecord(route.request().postDataJSON());
     postedAsks.push(body);
     return route.fulfill({
@@ -1201,7 +1201,7 @@ test("#1730 Doc allows sending attached emailQuote with blank optional comment a
   const convId = id(920);
   const turnId = id(921);
   const quote = "Landlord offers $45/SF TI allowance.";
-  await page.route("**/api/engine/doc/turns", (route) => {
+  await page.route("**/api/engine/doc/turns?knowledge_draft=1", (route) => {
     const body = asRecord(route.request().postDataJSON());
     postedAsks.push(body);
     return route.fulfill({
