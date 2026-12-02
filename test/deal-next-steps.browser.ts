@@ -940,6 +940,11 @@ test("Decide now opens the handed-off workflow proposal and selects its decision
   const row = page.locator("#feedList").getByRole("listitem").filter({ hasText: "Sample workflow handoff" });
   const href = await row.getByRole("link", { name: "Open proposal" }).getAttribute("href", { timeout: 5000 });
   assert.ok(href);
+  const dealDestination = new URL(`/deals?deal=${dealId}&proposal=${workflow.proposal_id}`, page.url());
+  await page.route(dealDestination.href, async (route) => {
+    dealDestination.searchParams.set("mode", "live");
+    await route.fulfill({ status: 302, headers: { location: dealDestination.href } });
+  });
   const destination = new URL(href, page.url());
   destination.searchParams.set("mode", "live");
   await page.goto(destination.href);

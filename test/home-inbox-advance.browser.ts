@@ -826,7 +826,7 @@ for (const primary of [true, false]) {
   });
 }
 
-test("Home loads a standalone proposal ask alongside ordinary work", async (t) => {
+test("Home opens the decisions for a deal-targeted call handoff alongside ordinary work", async (t) => {
   const proposal = id(83);
   const target = { kind: "deal", id: id(99) };
   const open_url = `/api/engine/proposals/${proposal}`;
@@ -852,6 +852,34 @@ test("Home loads a standalone proposal ask alongside ordinary work", async (t) =
   const page = await openHome(t, [ask, step(81, "Ordinary sample reminder")]);
   await page.getByText("Ordinary sample reminder", { exact: true }).waitFor();
   await page.getByRole("link", { name: "Sample proposal handoff" }).click();
-  const link = await page.getByRole("link", { name: "Open proposal" }).getAttribute("href");
-  assert.equal(link, `/deals?deal=${target.id}&proposal=${proposal}`);
+  const exactCard = {
+    ...suggestion(83, "Sample call proposal"),
+    source_type: "capture_session",
+    kind_label: "Call",
+    suggestions: [{ id: proposal, kind: "log_call" }],
+  };
+  await page.route("**/mcp", (route) => {
+    const call = route.request().postDataJSON();
+    let result: unknown;
+    if (call.params.name === "read-engine-home-card" && call.params.arguments.item_id === exactCard.item_id)
+      result = exactCard;
+    else if (call.params.name === "read-engine-home-proposal" && call.params.arguments.id === proposal)
+      result = { proposal_id: proposal, kind: "log_call", deal_id: target.id, evidence: "Sample call notes." };
+    else return route.fallback();
+    return route.fulfill({
+      json: { jsonrpc: "2.0", id: call.id, result: { content: [{ type: "text", text: JSON.stringify(result) }] } },
+    });
+  });
+  const link = page.getByRole("link", { name: "Open proposal" });
+  const exact = `/inbox/card/${encodeURIComponent(exactCard.item_id)}?exact=1`;
+  assert.equal(await link.getAttribute("href"), exact);
+  const destination = new URL(exact, server.origin);
+  await page.route(destination.href, async (route) => {
+    destination.searchParams.set("mode", "live");
+    await route.fulfill({ status: 302, headers: { location: destination.href } });
+  });
+  await link.click();
+  const call = page.getByRole("region", { name: "Log a call", exact: true });
+  await call.getByRole("button", { name: "Accept", exact: true }).waitFor();
+  await call.getByRole("button", { name: "Drop", exact: true }).waitFor();
 });

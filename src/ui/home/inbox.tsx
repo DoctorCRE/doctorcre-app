@@ -692,7 +692,7 @@ function parsePartnerAsk(value: unknown, itemId: string): PartnerAsk {
       recipient_id,
       first_read_at,
       target,
-      proposalHref: proposalReviewHref(proposal_id, target?.kind === "deal" ? target.id : undefined),
+      proposalHref: proposalReviewHref(proposal_id),
     };
   }
   const source = askSource(value.source);

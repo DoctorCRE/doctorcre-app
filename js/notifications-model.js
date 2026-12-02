@@ -230,14 +230,12 @@ export function parseUpdates(payload, { tier } = {}) {
       row.item_id === `suggestion:${proposal}` && tier
     ) ? `suggestion:${proposal}` : null;
     const proposalAsk = ask?.source?.kind === "proposal" && ask.source.proposal_id === proposal;
-    const target = ask?.destination?.target;
-    const deal = proposalAsk && target?.kind === "deal" && UUID.test(target.id) ? target.id : null;
     const draftId = UUID.test(row?.source_id) && row.item_id === `reply_draft:${row.source_id}`
       ? row.item_id : null;
     const exactReview = reviewId || (tier && draftId);
     const link = exactReview
       ? { path: row.open_url || exactReview,
-        href: reviewId ? proposalReviewHref(proposal, deal) : `/inbox/card/${encodeURIComponent(exactReview)}`,
+        href: reviewId ? proposalReviewHref(proposal) : `/inbox/card/${encodeURIComponent(exactReview)}`,
         label: proposalAsk ? "Open proposal" : "Open review" }
       : deepLinkView(row?.open_url);
     const doc = ["doc_skill_question", "doc_skill_result", "doc_child_job"].includes(row?.kind);
