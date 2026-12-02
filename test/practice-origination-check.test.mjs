@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLiveClient } from '../js/live-client.js';
 import { createLeadBoardClient } from '../js/leads-client.js';
+import { ensureBrowserAssets } from './browser-assets.ts';
+
+await ensureBrowserAssets();
+const { mountContactReasons } = await import('../js/contact-reasons.mjs');
 
 const empty = { ok: true, contract: 'practice-origination.v1', cards: [], coverage: [], next_cursor: null, outreach_started: false };
 for (const create of [createLiveClient, createLeadBoardClient]) test(`${create.name} reads paged origination evidence without writes`, async () => {
@@ -40,7 +44,6 @@ test('fixture provides dated synthetic routes and explicit source coverage with 
 
 test('rendered reasons preserve date meaning, relationship routing, review holds and coverage', async t => {
   const {JSDOM} = await import('jsdom');
-  const {mountContactReasons} = await import('../js/contact-reasons.mjs');
   const {practiceOriginationFixture} = await import('../data/fixtures/practice-origination.mjs');
   const dom = new JSDOM('<section id="reasons"></section>', {url:'http://localhost/leads'});
   t.after(()=>dom.window.close());
@@ -67,7 +70,6 @@ test('rendered reasons preserve date meaning, relationship routing, review holds
 
 test('The reasons preview caps research reasons at two and keeps the evidence links', async t => {
   const {JSDOM} = await import('jsdom');
-  const {mountContactReasons} = await import('../js/contact-reasons.mjs');
   const {practiceOriginationFixture} = await import('../data/fixtures/practice-origination.mjs');
   const dom = new JSDOM('<section></section>', {url:'http://localhost/'});
   t.after(()=>dom.window.close());
@@ -84,7 +86,6 @@ test('The reasons preview caps research reasons at two and keeps the evidence li
 
 test('failed reads stay distinct from empty results, retry recovers, and session retirement rejects late data', async t => {
   const {JSDOM} = await import('jsdom');
-  const {mountContactReasons} = await import('../js/contact-reasons.mjs');
   const {practiceOriginationFixture} = await import('../data/fixtures/practice-origination.mjs');
   const dom = new JSDOM('<section></section>', {url:'http://localhost/leads'});
   t.after(()=>dom.window.close());
@@ -113,7 +114,6 @@ test('failed reads stay distinct from empty results, retry recovers, and session
 
 test('follow-up identifies the matched client even when its name differs from public evidence', async t => {
   const {JSDOM} = await import('jsdom');
-  const {mountContactReasons} = await import('../js/contact-reasons.mjs');
   const {practiceOriginationFixture} = await import('../data/fixtures/practice-origination.mjs');
   const dom = new JSDOM('<section></section>', {url:'http://localhost/leads'});
   t.after(()=>dom.window.close());
@@ -130,7 +130,6 @@ test('follow-up identifies the matched client even when its name differs from pu
 
 test('More reasons pages without duplicates and preserves the focused source on refresh', async t => {
   const {JSDOM} = await import('jsdom');
-  const {mountContactReasons} = await import('../js/contact-reasons.mjs');
   const {practiceOriginationFixture} = await import('../data/fixtures/practice-origination.mjs');
   const dom = new JSDOM('<section></section>', {url:'http://localhost/leads'});
   t.after(()=>dom.window.close());
@@ -156,7 +155,6 @@ test('More reasons pages without duplicates and preserves the focused source on 
 
  test('Home hides empty results and skips malformed cards', async t => {
   const {JSDOM} = await import('jsdom');
-  const {mountContactReasons} = await import('../js/contact-reasons.mjs');
   const {practiceOriginationFixture} = await import('../data/fixtures/practice-origination.mjs');
   const dom = new JSDOM('<section></section>', {url:'http://localhost/'});
   t.after(()=>dom.window.close());
@@ -176,7 +174,6 @@ test('More reasons pages without duplicates and preserves the focused source on 
 
 test('reason content remains text when public evidence contains markup', async t => {
   const {JSDOM} = await import('jsdom');
-  const {mountContactReasons} = await import('../js/contact-reasons.mjs');
   const {practiceOriginationFixture} = await import('../data/fixtures/practice-origination.mjs');
   const dom = new JSDOM('<section></section>', {url:'http://localhost/leads'});
   t.after(() => dom.window.close());

@@ -20,6 +20,10 @@ import { steadyHistory } from './steady-history.ts';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium as playwrightChromium, webkit as playwrightWebkit } from 'playwright';
+import { ensureBrowserAssets } from './browser-assets.ts';
+
+// Some suites import generated modules in Node before launching a page.
+await ensureBrowserAssets();
 
 export const WAIT_MS = 30_000;
 const CONTEXT_CLOSE_MS = 10_000;

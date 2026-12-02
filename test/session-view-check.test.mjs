@@ -4,9 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
 import { createFixtureClient } from '../js/fixture-client.js';
+import { ensureBrowserAssets } from './browser-assets.ts';
 
 const root = new URL('../',import.meta.url);
 const source = await readFile(new URL('js/conversations.js',root),'utf8');
+await ensureBrowserAssets();
 const bundle = await build({stdin:{contents:source.replace('\nboot();','\nexport { boot, takeList };'),resolveDir:new URL('js/',root).pathname},plugins:[{name:'transport',setup(b){b.onLoad({filter:/private-session\.js$/},()=>({contents:'export const sessionFetch = (...args) => fetch(...args);'}));}}],bundle:true,write:false,format:'iife',globalName:'page',define:{'import.meta.url':JSON.stringify(new URL('js/conversations.js',root).href)}});
 const pause = () => new Promise(resolve=>setTimeout(resolve,0));
 for (const status of [401,403]) test(`F01: denied Doc Chat pagination (${status}) clears all private titles and fences a late read`,async t=>{

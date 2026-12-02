@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -8,6 +8,9 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { CHROMIUM_SAFETY_ARGS } from '../scripts/chromium-safety-args.mjs';
 import { prove } from '../scripts/prove-lead-research-source-dates.mjs';
+import { ensureBrowserAssets } from './browser-assets.ts';
+
+before(ensureBrowserAssets);
 
 const run = promisify(execFile);
 test('fixture proof CLI passes and rejects invalid origin', async () => {

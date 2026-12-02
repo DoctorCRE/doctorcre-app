@@ -1,7 +1,9 @@
+import { ensureBrowserAssets } from './browser-assets.ts';
+await ensureBrowserAssets();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { mountDealUpdateReviews as mount } from '../js/ui-deal-reviews.generated.js';
+const { mountDealUpdateReviews: mount } = await import('../js/ui-deal-reviews.generated.js');
 import { sourceTime } from '../js/email-source-line.js';
 import { readWithDeadline } from '../js/current-read.mjs';
 import { uuidv4 } from '../js/uuid.js';

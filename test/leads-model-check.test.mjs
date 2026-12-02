@@ -1,3 +1,5 @@
+import { ensureBrowserAssets } from './browser-assets.ts';
+await ensureBrowserAssets();
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BOARD_STAGES,FILTER_STAGES,eligibleLead,leadTitle,visibleLeads,marketCounts,stageReview,undoReview } from '../js/leads-model.js';
@@ -6,7 +8,7 @@ import {lead,leads,detail,workspace,id,emptyQuietFollowUps} from './leads-worksp
 import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { validateLeadWorkspace } from '../js/leads-client.js';
-import { mountLeadsWorkspace } from '../js/leads-workspace-app.js';
+const { mountLeadsWorkspace } = await import('../js/leads-workspace-app.js');
 const projectMarkets = (rows, places) => marketFeatures(marketCounts(rows, {}, row => marketLocation(row, places)));
 test('six stages, filter-only archive, exact lifecycle exclusions, suppression everywhere',()=>{
  assert.deepEqual(BOARD_STAGES.map(x=>x[1]),['New','Qualified','Outreach Active','Engaged','Nurture','Opportunity']);
