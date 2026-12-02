@@ -1,8 +1,10 @@
+import { ensureBrowserAssets } from './browser-assets.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
 import { chromium, waitForAsync, settles } from './browser-harness.mjs';
 const root = new URL('../', import.meta.url);
+await ensureBrowserAssets();
 async function open(t, path = '/deals', time = undefined) {
   const browser = await chromium.launch(); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, timezoneId: 'America/Chicago' });

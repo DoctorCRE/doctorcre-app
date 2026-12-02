@@ -1,3 +1,4 @@
+import { ensureBrowserAssets } from './browser-assets.ts';
 import { CHROMIUM_SAFETY_ARGS } from '../scripts/chromium-safety-args.mjs';
 // Charts in a real browser: what jsdom cannot judge — the phone layout, the
 // Details disclosure's motion and keyboard focus across a repaint.
@@ -7,6 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from './browser-harness.mjs';
 
 const root = new URL('../', import.meta.url);
+await ensureBrowserAssets();
 const capture = JSON.parse(await readFile(new URL('test/fixtures/charts-synthetic.json', root), 'utf8'));
 
 async function open(t, { width = 1280, motion = 'no-preference' } = {}) {
