@@ -573,7 +573,7 @@ function renderPlan(detail) {
   });
 }
 
-function renderBoard() {
+function renderBoard({ revealFocusedStage = false } = {}) {
   const board = $('kanban');
   if (!board) return;
   const timeline = state.view === 'timeline';
@@ -652,7 +652,7 @@ function renderBoard() {
   for (const column of board.querySelectorAll('.kanban-column')) column.scrollTop = columnTops.get(column.dataset.column) ?? 0;
   board.scrollTop = boardTop;
   scroller.scrollTop = pageTop;
-  if (stage) board.querySelector(`[data-collapse-stage="${CSS.escape(stage)}"]`)?.focus({ preventScroll: Boolean(focusedStage) });
+  if (stage) board.querySelector(`[data-collapse-stage="${CSS.escape(stage)}"]`)?.focus({ preventScroll: Boolean(focusedStage) && !revealFocusedStage });
   renderPendingWrites();
 }
 
@@ -3732,7 +3732,7 @@ function wireBoard() {
         else localStorage.removeItem(key);
       } catch {}
     }
-    renderBoard();
+    renderBoard({ revealFocusedStage: true });
   });
 
   board.addEventListener('pointerdown', (event) => {
