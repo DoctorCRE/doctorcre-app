@@ -5,7 +5,7 @@ z.config({ jitless: true });
 
 const path = "/api/engine/doc/link";
 
-export const docLinkMessages = {
+const docLinkMessages = {
   not_set_up: "Doc isn't set up on your Mac yet.",
   mac_off: "Doc answers when your Mac is on.",
   signed_out: "On the Mac that runs Doc, sign in again to the AI app Doc was set up with.",

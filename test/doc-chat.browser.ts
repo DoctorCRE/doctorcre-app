@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
 import { expect, type Locator } from "@playwright/test";
+import type { Page, WebSocketRoute } from "playwright";
 import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
 import { chromium, pausedClock } from "./browser-harness.mjs";
@@ -66,7 +67,61 @@ async function docChatFixture(
   });
   browser = await chromium.launch();
   page = await browser.newPage({ viewport: { width: 390, height: 844 }, ...pageOptions });
+  await page.context().routeWebSocket("**/api/engine/live*", () => {});
   return { page, origin: server.origin };
+}
+
+async function docSocket(page: Page, { autoHello = true } = {}) {
+  let connection = Promise.withResolvers<WebSocketRoute>();
+  let current: WebSocketRoute | undefined;
+  let seq = 0;
+  let epoch = "demo";
+  await page.routeWebSocket("**/api/engine/live*", (socket) => {
+    current = socket;
+    socket.onClose(() => {
+      if (current !== socket) return;
+      current = undefined;
+      connection = Promise.withResolvers<WebSocketRoute>();
+    });
+    socket.onMessage((message) => {
+      if (message === "ping") socket.send("pong");
+    });
+    if (autoHello && !new URL(socket.url()).searchParams.has("after")) {
+      socket.send(JSON.stringify({ type: "hello", epoch, seq }));
+    }
+    connection.resolve(socket);
+  });
+  return {
+    async hello() {
+      (await connection.promise).send(JSON.stringify({ type: "hello", epoch, seq }));
+    },
+    async notice(turnId = answeredTurn.id, topic = "doc_turn") {
+      (await connection.promise).send(JSON.stringify({ type: "notice", topic, id: turnId, seq: ++seq, version: null }));
+    },
+    async disconnect() {
+      const socket = await connection.promise;
+      current = undefined;
+      connection = Promise.withResolvers<WebSocketRoute>();
+      await socket.close();
+    },
+    async resume(mode: "replay" | "reset") {
+      await expect
+        .poll(async () => {
+          await page.clock.fastForward(1_500);
+          return Boolean(current);
+        })
+        .toBe(true);
+      const socket = await connection.promise;
+      assert.ok(new URL(socket.url()).searchParams.has("after"));
+      if (mode === "replay") {
+        await this.notice();
+      } else {
+        epoch = "new-epoch";
+        seq = 0;
+      }
+      socket.send(JSON.stringify({ type: mode === "reset" ? "reset" : "hello", epoch, seq }));
+    },
+  };
 }
 
 async function filingReviewFixture(t: TestContext, grouped = false, legacy = false) {
@@ -450,6 +505,7 @@ test("Ask Doc opens saved turns, retries the first ask with its original payload
   page.on("console", (message) => {
     if (message.text() === "Doc chat attempted to evaluate JavaScript") evalViolations.push(message.text());
   });
+  const live = await docSocket(page);
   const navigation = await page.goto(`${origin}/doc-chats?mode=live`);
   assert.match(navigation?.headers()["content-security-policy"] ?? "", /script-src 'self'/);
   const composer = page.getByLabel("Question for Doc");
@@ -476,7 +532,7 @@ test("Ask Doc opens saved turns, retries the first ask with its original payload
   await expect(page.getByText("Doc isn't set up on your Mac yet.")).toBeVisible();
   assert.deepEqual(payloads[1], payloads[0]);
   state = "answered";
-  await page.clock.fastForward(5_000);
+  await live.notice();
   await expect(page.getByText("One example deal is open.")).toBeVisible();
   await composer.fill("Any follow-ups?");
   await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -488,7 +544,7 @@ test("Ask Doc opens saved turns, retries the first ask with its original payload
   });
   await composer.fill("An unsent follow-up");
   actor = "dell";
-  await page.clock.fastForward(5_000);
+  await live.notice();
   await expect(page).toHaveURL(`${origin}/public-shell/session-ended.html`);
   await expect(page.getByText(question, { exact: true })).toHaveCount(0);
   await expect(page.getByText("One example deal is open.")).toHaveCount(0);
@@ -684,6 +740,7 @@ test("Doc sends only the selected question files and asks for fresh uploads afte
     return Response.json({ conversation_id: id, turn }, { status: 202 });
   });
   await page.clock.install();
+  const live = await docSocket(page);
   await page.goto(`${origin}/doc-chats?mode=live`);
   const field = page.getByLabel("Question for Doc");
   const send = page.getByRole("button", { name: "Send", exact: true });
@@ -711,7 +768,7 @@ test("Doc sends only the selected question files and asks for fresh uploads afte
   await expect(page.getByRole("button", { name: "Remove", exact: true })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
   claimLost = true;
-  await page.clock.runFor(5_000);
+  await live.notice();
   await expect(guidance).toBeVisible();
   await expect(photo).toHaveCount(0);
   await expect(retry).toHaveCount(0);
@@ -1003,10 +1060,14 @@ test("A reopened Doc question keeps its place and lets the partner draft a follo
   });
   await pausedClock(page, new Date(created_at));
   const url = `${origin}/doc-chats?mode=live&chat=${id}`;
+  const live = await docSocket(page);
   await page.goto(url);
   await expect(page.getByText(waitingLines[0], { exact: true })).toBeVisible();
   const composer = page.getByLabel("Question for Doc");
   const send = page.getByRole("button", { name: "Send", exact: true });
+  await page.locator('input[type="file"]').setInputFiles(questionPdf);
+  const attachment = page.getByRole("button", { name: `Remove ${questionPdf.name}` });
+  await expect(attachment).toBeVisible();
   await composer.fill("Any follow-ups?");
   await expect(send).toBeEnabled();
 
@@ -1017,31 +1078,29 @@ test("A reopened Doc question keeps its place and lets the partner draft a follo
         : waiting_reason === "Doc is paused until your model's plan resets."
           ? "Doc is paused until your Claude plan resets."
           : waiting_reason;
-    await page.clock.runFor(5_000);
+    await live.notice();
     await expect(page.getByText(waiting_reason, { exact: true })).toBeVisible();
   }
   state = "working";
   waitingReason = null;
-  await page.clock.runFor(5_000);
+  await live.notice();
   await expect(page.getByText(/^Doc is working · /)).toBeVisible();
 
   state = "answered";
-  await page.clock.runFor(5_000);
+  await live.notice();
   await expect(page.getByText(saved.answer.text)).toBeVisible();
   await expect(page.getByText(question, { exact: true }).and(page.locator("p"))).toHaveCount(1);
   await expect(page.getByRole("button", { name: /Check for answer|Refresh chat/ })).toHaveCount(0);
   await expect(page).toHaveURL(url);
   await expect(composer).toHaveValue("Any follow-ups?");
   await expect(composer).toBeFocused();
+  await expect(attachment).toBeVisible();
   await expect(send).toBeEnabled();
 
   await page.clock.runFor(15_000);
   const linkPath = "/api/engine/doc/link";
   const sharesPath = "/api/engine/doc/shares";
-  assert.deepEqual(
-    docReads.filter((path) => path !== linkPath && path !== sharesPath),
-    ["/api/engine/doc/conversations", ...Array(waitingLines.length + 2).fill(detailPath)],
-  );
+  assert.equal(docReads.filter((path) => path === "/api/engine/doc/conversations").length, 1);
   assert.equal(
     docReads.filter((path) => path === sharesPath).length,
     1,
@@ -1120,59 +1179,114 @@ test("Back reloads Ask Doc once and a failed session check cannot read the saved
   assert.equal(reloads, 1);
 });
 
-test("A visible Ask Doc chat can receive its answer after three idle hours", async (t) => {
-  const { page, origin } = await waitingChat(t);
+test("Ask Doc waits for notices and catches up after a socket disconnect", async (t) => {
+  let waitingReason: string | null = null;
+  let finished = false;
+  let reads = 0;
+  const { page, origin } = await docChatFixture(t, (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/engine/doc/conversations")
+      return Response.json({ conversations: [conversation], next_before: null });
+    if (path === detailPath) {
+      reads++;
+      return Response.json({
+        conversation,
+        turns: [finished ? answered : { ...queuedTurn, waiting_reason: waitingReason }],
+      });
+    }
+    return Response.json({}, { status: 404 });
+  });
   await pausedClock(page, new Date(created_at));
+  const live = await docSocket(page, { autoHello: false });
   await openWaitingChat(page, origin);
 
-  const reads = await page.evaluateHandle(
-    ({ detailPath, conversation, queuedTurn, answered }) => {
-      const requests: { path: string; minute: number }[] = [];
-      const started = Date.now();
-      window.fetch = async (input) => {
-        const path = String(input);
-        const minute = (Date.now() - started) / 60_000;
-        requests.push({ path, minute });
-        if (path === "/auth/session") return Response.json({ actor: { slug: "joe" }, csrf_token: "joe-test" });
-        if (path !== detailPath) return Response.json({}, { status: 404 });
-        const waiting_reason =
-          minute >= 120
-            ? "Doc is paused until your Claude plan resets."
-            : minute >= 60
-              ? "Doc answers when your Mac is on."
-              : null;
-        return Response.json({
-          conversation,
-          turns: [minute >= 180 ? answered : { ...queuedTurn, waiting_reason }],
-        });
-      };
-      return requests;
-    },
-    { detailPath, conversation, queuedTurn, answered },
-  );
-  await page.clock.runFor(182 * 60_000);
+  const initialRead = page.waitForResponse(`${origin}${detailPath}`);
+  await live.hello();
+  await initialRead;
+  await live.disconnect();
+  waitingReason = "Doc answers when your Mac is on.";
+  await live.resume("replay");
+  await expect(page.getByText("Doc answers when your Mac is on.", { exact: true })).toBeVisible();
+
+  const before = reads;
+  await live.notice(id, "deal");
+  await page.clock.fastForward(130_000);
+  assert.equal(reads, before, "clock ticks and other topics do not read the turn");
+
+  await live.disconnect();
+  finished = true;
+  await live.resume("reset");
   await expect(page.getByText(answered.answer.text)).toBeVisible();
-  const requests = (await reads.jsonValue()).filter(({ path }) => path.startsWith("/api/engine/doc/"));
-  await reads.dispose();
-  const linkPath = "/api/engine/doc/link";
-  assert.deepEqual([...new Set(requests.map(({ path }) => path).filter((path) => path !== linkPath))], [detailPath]);
-  assert.ok(
-    requests.filter(({ path }) => path === linkPath).length <= 3,
-    "the Mac status is read only when the question changes",
-  );
-  for (const [start, end, expected] of [
-    [0, 1, 12],
-    [1, 60, 118],
-    [60, 120, 30],
-    [120, 180, 30],
-  ] as const) {
-    const count = requests.filter(({ minute }) => minute > start && minute <= end).length;
-    assert.ok(
-      Math.abs(count - expected) <= 2,
-      `Expected about ${expected} reads from minute ${start} to ${end}, got ${count}`,
-    );
-  }
+  assert.equal(reads, before + 1, "reset reads the visible turn once");
 });
+
+for (const [failure, wake] of [
+  ["503", "backoff"],
+  ["503", "focus"],
+  ["503", "visibility"],
+  ["invalid JSON", "backoff"],
+  ["invalid schema", "backoff"],
+] as const) {
+  test(`Ask Doc recovers from a final live read with ${failure} on ${wake}`, async (t) => {
+    let finished = false;
+    let finalReads = 0;
+    const { page, origin } = await docChatFixture(t, (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/engine/doc/conversations")
+        return Response.json({ conversations: [conversation], next_before: null });
+      if (path !== detailPath) return Response.json({}, { status: 404 });
+      if (finished && ++finalReads === 1) {
+        if (failure === "503") return Response.json({}, { status: 503 });
+        if (failure === "invalid JSON") return new Response("{", { headers: { "content-type": "application/json" } });
+        return Response.json({ conversation });
+      }
+      return Response.json({ conversation, turns: [finished ? answered : queuedTurn] });
+    });
+    await pausedClock(page, new Date(created_at));
+    const live = await docSocket(page, { autoHello: false });
+    await openWaitingChat(page, origin);
+    const initialRead = page.waitForResponse(`${origin}${detailPath}`);
+    await live.hello();
+    await initialRead;
+
+    const composer = page.getByLabel("Question for Doc");
+    await page.locator('input[type="file"]').setInputFiles(questionPdf);
+    await composer.fill("Keep this follow-up");
+    const failedRead = page.waitForResponse(
+      (response) => response.url().endsWith(detailPath) && response.status() === (failure === "503" ? 503 : 200),
+    );
+    finished = true;
+    await live.notice();
+    await failedRead;
+    await expect(page.getByText(/^Doc is working · /)).toBeVisible();
+
+    if (wake === "backoff") {
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(1_000);
+          return finalReads;
+        })
+        .toBe(2);
+    } else if (wake === "focus") {
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    } else {
+      const visibility = (hidden: boolean) => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+      await page.evaluate(visibility, true);
+      await page.clock.runFor(5_000);
+      assert.equal(finalReads, 1, "the hidden page has no retry timer");
+      await page.evaluate(visibility, false);
+    }
+    await expect(page.getByText(answered.answer.text)).toBeVisible();
+    await expect(composer).toHaveValue("Keep this follow-up");
+    await expect(composer).toBeFocused();
+    await expect(page.getByRole("button", { name: `Remove ${questionPdf.name}` })).toBeVisible();
+    await page.clock.runFor(5_000);
+    assert.equal(finalReads, 2, "a successful read clears its retry");
+  });
+}
 
 test("An unavailable chat keeps the unsent question and other recent chats for the same account", async (t) => {
   const other = { ...conversation, id: answeredTurn.id, title: "Another example chat" };
@@ -1185,6 +1299,7 @@ test("An unavailable chat keeps the unsent question and other recent chats for t
     return Response.json({}, { status: 404 });
   });
   await pausedClock(page, new Date(created_at));
+  const live = await docSocket(page);
   await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
   await expect(page.getByText(/^Doc is working · /)).toBeVisible();
   const composer = page.getByLabel("Question for Doc");
@@ -1194,7 +1309,7 @@ test("An unavailable chat keeps the unsent question and other recent chats for t
   await composer.fill("An unsent follow-up");
 
   unavailable = true;
-  await page.clock.runFor(5_000);
+  await live.notice();
   await expect(page.getByRole("status")).toHaveText("Conversation unavailable");
   await expect(composer).toHaveValue("An unsent follow-up");
   await expect(composer).toBeEnabled();
@@ -1202,19 +1317,11 @@ test("An unavailable chat keeps the unsent question and other recent chats for t
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
 });
 
-test("Ask Doc retries an exhausted read after a quick tab return with input", async (t) => {
+test("Ask Doc retries an exhausted read when the budget refills", async (t) => {
   const { page, origin } = await waitingChat(t);
   await pausedClock(page, new Date(created_at));
+  const live = await docSocket(page);
   await openWaitingChat(page, origin);
-
-  await page.clock.runFor(500);
-  await page.evaluate(() => {
-    for (const value of ["hidden", "visible"]) {
-      Object.defineProperty(document, "visibilityState", { configurable: true, value });
-      document.dispatchEvent(new Event("visibilitychange"));
-    }
-  });
-  await page.clock.runFor(4_999);
 
   const reads = await page.evaluateHandle(
     async ({ detailPath, conversation, answered }) => {
@@ -1235,19 +1342,24 @@ test("Ask Doc retries an exhausted read after a quick tab return with input", as
     { detailPath, conversation, answered },
   );
   const paused = page.getByRole("status", { includeHidden: true }).filter({ hasText: /paused/i });
-  await page.clock.runFor(1);
-  assert.deepEqual(await reads.jsonValue(), [], "the first chat read is refused");
+  await live.notice();
   await expect(paused).toHaveCount(1);
+  assert.deepEqual(await reads.jsonValue(), [], "the first chat read is refused");
   await page.keyboard.press("Shift");
   const noticesAfterInput = await paused.count();
-  await page.clock.runFor(5_000);
+  await expect
+    .poll(async () => {
+      await page.clock.fastForward(5_000);
+      return (await reads.jsonValue()).includes(detailPath);
+    })
+    .toBe(true);
+  await expect(page.getByText(answered.answer.text)).toBeVisible();
   assert.deepEqual(
     (await reads.jsonValue()).filter((path) => path !== "/api/engine/doc/link"),
     [detailPath],
-    "the next tick reads without another visibility event",
+    "the retained notice reads after the budget refills",
   );
   assert.equal(noticesAfterInput, 1, "input does not clear the pause");
-  await expect(page.getByText(answered.answer.text)).toBeVisible();
   await expect(paused).toHaveCount(0);
   await reads.dispose();
 });
@@ -1297,6 +1409,7 @@ test("Session invalidation aborts an in-flight Doc refresh and clears the chat",
     return Response.json({}, { status: 404 });
   });
   await pausedClock(page, new Date(created_at));
+  const live = await docSocket(page);
   await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
   await expect(page.getByText(waiting, { exact: true })).toBeVisible();
   const composer = page.getByLabel("Question for Doc");
@@ -1307,7 +1420,7 @@ test("Session invalidation aborts an in-flight Doc refresh and clears the chat",
     requests++;
   });
   const started = page.waitForRequest(`${origin}${detailPath}`);
-  await page.clock.runFor(5_000);
+  await live.notice();
   const request = await started;
   const aborted = page.waitForEvent("requestfailed", (failed) => failed === request);
   await page.evaluate(() => window.dispatchEvent(new Event("doctorcre-session-invalidated")));
@@ -1317,6 +1430,53 @@ test("Session invalidation aborts an in-flight Doc refresh and clears the chat",
   await expect(composer).toHaveValue("");
   await page.clock.runFor(15_000);
   assert.equal(requests, 1);
+});
+
+test("Unmounting Ask Doc cancels its live read and leaves the tab socket running", async (t) => {
+  const { page, origin } = await waitingChat(t);
+  const url = `${origin}/doc-chats?mode=live&chat=${id}`;
+  await page.route(url, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace('<main id="main"', '<main id="fixture-doc-host"');
+    await route.fulfill({ response, body });
+  });
+  await pausedClock(page, new Date(created_at));
+  const live = await docSocket(page);
+  await page.goto(url);
+  const dispose = await page.evaluateHandle(async () => {
+    const { mountDocChat } = await import(String("/js/ui-doc-chat.generated.js"));
+    const host = document.getElementById("fixture-doc-host");
+    if (!host) throw Error("Missing Doc fixture host");
+    host.id = "main";
+    return mountDocChat(host);
+  });
+  await expect(page.getByText(/^Doc is working · /)).toBeVisible();
+
+  const requests = await page.evaluateHandle((path) => {
+    const observed = { reads: 0, aborted: false };
+    const fetch = window.fetch;
+    window.fetch = (input, init) => {
+      if (input !== path) return fetch(input, init);
+      observed.reads++;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          observed.aborted = true;
+          reject(init.signal?.reason);
+        });
+      });
+    };
+    return observed;
+  }, detailPath);
+  await live.notice();
+  await expect.poll(() => requests.evaluate(({ reads }) => reads)).toBe(1);
+  await dispose.evaluate((unmount) => unmount());
+  await expect(page.getByLabel("Question for Doc")).toHaveCount(0);
+  await expect.poll(() => requests.evaluate(({ aborted }) => aborted)).toBe(true);
+  await live.notice();
+  await page.clock.runFor(1000);
+  assert.deepEqual(await requests.jsonValue(), { reads: 1, aborted: true });
+  await requests.dispose();
+  await dispose.dispose();
 });
 
 const confirmationPath = `/api/engine/doc/turns/${answeredTurn.id}/confirmation`;
@@ -2567,7 +2727,7 @@ test("Doc asks for a replacement record and keeps the question and other pick", 
   );
 });
 
-test("A Doc poll started before a save keeps the new receipt visible", async (t) => {
+test("A Doc live read started before a save keeps the new receipt visible", async (t) => {
   const proposal = {
     ...answeredTurn,
     idempotency_key: answeredTurn.id,
@@ -2583,8 +2743,9 @@ test("A Doc poll started before a save keeps the new receipt visible", async (t)
     answer: null,
   };
   const receipt = { kind: "note", id: savedId, href: deal.href };
-  const poll = Promise.withResolvers<void>();
-  const nextPoll = Promise.withResolvers<void>();
+  const staleRead = Promise.withResolvers<void>();
+  const nextRead = Promise.withResolvers<void>();
+  let hold = false;
   let reads = 0;
   let saved = false;
   const { page, origin } = await docChatFixture(t, async (request) => {
@@ -2593,9 +2754,10 @@ test("A Doc poll started before a save keeps the new receipt visible", async (t)
         return Response.json({ conversations: [conversation], next_before: null });
       case detailPath: {
         const snapshot = { ...proposal, confirmation: saved ? receipt : null };
-        reads += 1;
-        if (reads === 2) await poll.promise;
-        if (reads >= 3) await nextPoll.promise;
+        if (hold) {
+          reads += 1;
+          await (reads === 1 ? staleRead.promise : nextRead.promise);
+        }
         return Response.json({ conversation, turns: [snapshot, working] });
       }
       case confirmationPath:
@@ -2607,30 +2769,23 @@ test("A Doc poll started before a save keeps the new receipt visible", async (t)
   });
   try {
     await pausedClock(page, new Date(created_at));
+    const live = await docSocket(page);
     await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
     const save = page.getByRole("button", { name: "Save note", exact: true });
     await expect(save).toBeVisible();
-    await expect
-      .poll(async () => {
-        await page.clock.runFor(5_000);
-        return reads;
-      })
-      .toBe(2);
+    hold = true;
+    await live.notice();
+    await expect.poll(() => reads).toBe(1);
     await save.click();
     const savedNote = page.getByText("Saved note on", { exact: false });
     await expect(savedNote).toBeVisible();
-    poll.resolve();
-    await expect
-      .poll(async () => {
-        await page.clock.runFor(5_000);
-        return reads;
-      })
-      .toBe(3);
+    staleRead.resolve();
+    await expect.poll(() => reads).toBe(2);
     await expect(savedNote).toBeVisible();
     await expect(save).toHaveCount(0);
   } finally {
-    poll.resolve();
-    nextPoll.resolve();
+    staleRead.resolve();
+    nextRead.resolve();
   }
 });
 
@@ -3093,13 +3248,14 @@ test("The Mac status line shows nothing when its read fails and reads again when
     { viewport: { width: 1440, height: 772 } },
   );
   await pausedClock(page, new Date(created_at));
+  const live = await docSocket(page);
   await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
   const mac = page.locator(".doc-chat__dock > p");
   await expect(page.getByText("Doc answers when your Mac is on.")).toBeVisible();
   await expect.poll(() => linkReads).toBe(1);
   await expect(mac).toHaveCount(0);
   answer = true;
-  await page.clock.runFor(5_000);
+  await live.notice();
   await expect(page.getByText(answered.answer.text)).toBeVisible();
   await expect(mac).toHaveText("Doc is ready on your Mac.");
   assert.equal(linkReads, 2);
@@ -3730,6 +3886,8 @@ test("One sidebar read refreshes working chats from different pages", async (t) 
       if (url.searchParams.has("before")) return Response.json({ conversations: [second], next_before: null });
       const ids = url.searchParams.get("ids")?.split(",");
       if (ids) {
+        if (ids.length === 1 && ids[0] === first.id)
+          return Response.json({ conversations: [first], next_before: null });
         assert.deepEqual(ids, [first.id, second.id]);
         return Response.json({
           conversations: [
@@ -3745,19 +3903,86 @@ test("One sidebar read refreshes working chats from different pages", async (t) 
     { viewport: { width: 1440, height: 900 } },
   );
   await pausedClock(page, new Date("2026-11-25T18:00:00Z"));
+  const live = await docSocket(page, { autoHello: false });
   await page.goto(`${origin}/doc-chats?mode=live`);
   await expect(page.getByLabel("Question for Doc")).toBeEnabled();
+  const initialMarkRead = page.waitForResponse(
+    (response) => new URL(response.url()).searchParams.get("ids") === first.id,
+  );
+  await live.hello();
+  await initialMarkRead;
   await page.getByRole("button", { name: "Older chats" }).click();
   const list = page.getByRole("complementary", { name: "Chats" });
   await expect(list.getByText("Doc is working", { exact: true })).toHaveCount(2);
-  await page.clock.runFor(30_000);
+  await live.notice(second.id);
   await expect(list.getByText("Needs your attention")).toHaveCount(1);
   await expect(list.getByText("Doc is working", { exact: true })).toHaveCount(0);
   assert.deepEqual(reads, [
     "/api/engine/doc/conversations",
+    `/api/engine/doc/conversations?ids=${first.id}`,
     `/api/engine/doc/conversations?before=${first.id}`,
     `/api/engine/doc/conversations?ids=${encodeURIComponent([first.id, second.id].join(","))}`,
   ]);
+});
+
+test("Ask Doc waits to read the next sidebar batch until the tab is visible", async (t) => {
+  const chats = Array.from({ length: 31 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+    title: `Example working chat ${index + 1}`,
+    created_at,
+    state: "working",
+  }));
+  const firstBatch = Promise.withResolvers<void>();
+  t.after(() => firstBatch.resolve());
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname !== "/api/engine/doc/conversations") return new Response(null, { status: 404 });
+      const ids = url.searchParams.get("ids")?.split(",");
+      if (!ids) return Response.json({ conversations: chats, next_before: null });
+      if (ids.length === 30) await firstBatch.promise;
+      const conversations = chats
+        .filter((chat) => ids.includes(chat.id))
+        .map((chat) => ({ ...chat, state: "waiting_ok" }));
+      return Response.json({ conversations, next_before: null });
+    },
+    undefined,
+    { viewport: { width: 1440, height: 900 } },
+  );
+  const setHidden = (hidden: boolean) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+
+  await pausedClock(page, new Date(created_at));
+  const live = await docSocket(page, { autoHello: false });
+  await page.goto(`${origin}/doc-chats?mode=live`);
+  const list = page.getByRole("complementary", { name: "Chats" });
+  const working = list.getByText("Doc is working", { exact: true });
+  const attention = list.getByText("Needs your attention");
+  await expect(working).toHaveCount(31);
+  const reads = await page.evaluateHandle(() => {
+    const original = window.fetch;
+    const hiddenDuringReads: boolean[] = [];
+    window.fetch = (input, init) => {
+      if (String(input).startsWith("/api/engine/doc/conversations?ids=")) hiddenDuringReads.push(document.hidden);
+      return original(input, init);
+    };
+    return hiddenDuringReads;
+  });
+  const started = page.waitForRequest((request) => new URL(request.url()).searchParams.has("ids"));
+  await live.hello();
+  await started;
+
+  await page.evaluate(setHidden, true);
+  firstBatch.resolve();
+  await expect(attention).toHaveCount(30);
+  assert.deepEqual(await reads.jsonValue(), [false]);
+  await page.evaluate(setHidden, false);
+  await expect(attention).toHaveCount(31);
+  assert.deepEqual(await reads.jsonValue(), [false, false]);
+  await reads.dispose();
 });
 
 for (const [width, height, hasTouch] of [
@@ -4022,9 +4247,11 @@ async function secondOpinionFixture(
     });
   }
   await pausedClock(page, new Date(created_at));
+  const live = await docSocket(page);
   await page.goto(`${origin}/doc-chats?mode=live&chat=${scenario === "fork" ? fork.id : id}`);
   return {
     page,
+    live,
     requests,
     first,
     revised,
@@ -4127,7 +4354,12 @@ for (const [width, height] of [
   for (const theme of ["light", "dark"]) {
     for (const fails of [false, true]) {
       test(`Doc second opinion ${fails ? "failure" : "replay and sources"} at ${width}px in ${theme}`, async (t) => {
-        const { page, requests, first, ready, finish } = await secondOpinionFixture(t, { width, height, theme, fails });
+        const { page, live, requests, first, ready, finish } = await secondOpinionFixture(t, {
+          width,
+          height,
+          theme,
+          fails,
+        });
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         const action = page.getByRole("button", { name: "Get a second opinion", exact: true });
         if (!fails) {
@@ -4168,7 +4400,7 @@ for (const [width, height] of [
         assert.deepEqual(submitted.model, secondModel);
         if (!fails) assert.deepEqual(requests[1], submitted);
         finish();
-        await page.clock.runFor(5000);
+        await live.notice();
         const turns = page
           .getByRole("region", { name: "Conversation" })
           .getByRole("listitem")
@@ -4337,13 +4569,27 @@ const approval = {
   file_write: { byte_count: 12, sha256: "a".repeat(64), text: "DOC-TRACE-OK" },
 };
 
-test("Ask Doc shows the action scope and retries an approval with the same key", async (t) => {
+test("Ask Doc shows a live action scope and keeps an approval decision over stale reads", async (t) => {
   const writes: unknown[] = [];
+  let approvalRequested = false;
+  let holdReads = false;
+  let heldReads = 0;
+  const staleRead = Promise.withResolvers<void>();
+  const freshRead = Promise.withResolvers<void>();
+  t.after(() => {
+    staleRead.resolve();
+    freshRead.resolve();
+  });
   const { page, origin } = await docChatFixture(t, async (request) => {
     switch (new URL(request.url).pathname) {
       case "/api/engine/doc/conversations":
         return Response.json({ conversations: [conversation], next_before: null });
-      case `/api/engine/doc/conversations/${id}`:
+      case detailPath: {
+        const pendingApproval = approvalRequested && writes.length < 2 ? approval : null;
+        if (holdReads) {
+          heldReads++;
+          await (heldReads === 1 ? staleRead.promise : freshRead.promise);
+        }
         return Response.json({
           conversation,
           turns: [
@@ -4352,10 +4598,11 @@ test("Ask Doc shows the action scope and retries an approval with the same key",
               idempotency_key: "00000000-0000-4000-8000-000000000003",
               state: "working",
               answer: null,
-              approval: writes.length > 1 ? null : approval,
+              approval: pendingApproval,
             },
           ],
         });
+      }
       case `/api/engine/doc/approvals/${approval.id}/decision`:
         assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
         writes.push(await request.json());
@@ -4367,8 +4614,14 @@ test("Ask Doc shows the action scope and retries an approval with the same key",
     }
   });
 
+  await pausedClock(page, new Date(created_at));
+  const live = await docSocket(page);
   await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  await expect(page.getByText(/^Doc is working · /)).toBeVisible();
   const card = page.getByRole("region", { name: "Approve Doc action" });
+  await expect(card).toHaveCount(0);
+  approvalRequested = true;
+  await live.notice();
   await expect(card.getByText("File write")).toBeVisible();
   await expect(card.getByText(approval.target)).toBeVisible();
   await expect(card.getByText(approval.limits)).toBeVisible();
@@ -4376,8 +4629,16 @@ test("Ask Doc shows the action scope and retries an approval with the same key",
   await expect(card.getByText("DOC-TRACE-OK", { exact: true })).toBeVisible();
   assert.equal(writes.length, 0);
   await card.getByRole("button", { name: "Approve" }).click();
-  await card.getByRole("button", { name: "Retry approval" }).click();
-  await expect(page.getByRole("region", { name: "Approve Doc action" })).toHaveCount(0);
+  const retry = card.getByRole("button", { name: "Retry approval" });
+  await expect(retry).toBeEnabled();
+  holdReads = true;
+  await live.notice();
+  await expect.poll(() => heldReads).toBe(1);
+  await retry.click();
+  await expect(card).toHaveCount(0);
+  staleRead.resolve();
+  await expect.poll(() => heldReads).toBe(2);
+  await expect(card).toHaveCount(0);
   assert.equal(writes.length, 2);
   assert.deepEqual(writes[0], writes[1]);
   assert.match(JSON.stringify(writes[0]), /"decision":"approve"/);
@@ -4765,9 +5026,11 @@ async function liveDocFixture(t: TestContext, { width = 390, theme = "light", st
   }, theme);
   await pausedClock(page, new Date(created_at));
   const url = `${origin}/doc-chats?mode=live&chat=${id}`;
+  const live = await docSocket(page);
   await page.goto(url);
   return {
     page,
+    live,
     url,
     settle,
     setProgress(text: string) {
@@ -4795,11 +5058,11 @@ for (const width of [390, 1280, 1440]) {
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(working).toBeVisible({ timeout: 2500 });
       fixture.setProgress("");
-      await page.clock.runFor(5000);
+      await fixture.live.notice();
       await expect(turn.getByText(/^Looking up Example Dental · /)).toBeVisible({ timeout: 2500 });
 
       fixture.setProgress(partialText);
-      await page.clock.runFor(5000);
+      await fixture.live.notice();
       await expect(turn.getByText(partialText, { exact: true })).toBeVisible({ timeout: 2500 });
       await expect(turn.getByRole("link")).toHaveCount(0);
       await expect(turn.getByRole("list", { name: "Sources" })).toHaveCount(0);
@@ -4808,7 +5071,7 @@ for (const width of [390, 1280, 1440]) {
       await expect(working).toHaveCount(0);
 
       fixture.settle("answered");
-      await page.clock.runFor(5000);
+      await fixture.live.notice();
       await expect(turn.getByText(liveAnswer.answer.text)).toBeVisible();
       await expect(turn.getByRole("link", { name: "Example Dental" })).toBeVisible();
       await expect(turn.getByText(partialText, { exact: true })).toHaveCount(0);
@@ -4830,7 +5093,7 @@ for (const state of ["queued", "working", "finished first"]) {
       await expect.poll(() => fixture.cancellationRequested).toBe(true);
       await expect(stop).toBeEnabled();
       fixture.settle("cancelled");
-      await page.clock.runFor(5000);
+      await fixture.live.notice();
     }
     const result = page.getByText(state === "finished first" ? liveAnswer.answer.text : "Stopped", { exact: true });
     await expect(result).toBeVisible({ timeout: 2500 });
@@ -4878,7 +5141,7 @@ for (const settlement of ["answered", "failed", "cancelled"] as const) {
       await page.getByRole("button", { name: "Save", exact: true }).click();
     } else {
       fixture.settle(settlement);
-      await page.clock.runFor(5000);
+      await fixture.live.notice();
     }
     await expect(waitingLine).toHaveCount(0, { timeout: 2500 });
     await expect(edit).toHaveCount(0);
@@ -4888,8 +5151,8 @@ for (const settlement of ["answered", "failed", "cancelled"] as const) {
   });
 }
 
-test("A Doc poll unlocks Send when a second tab removes the waiting question", async (t) => {
-  const { page, url } = await liveDocFixture(t);
+test("A Doc notice unlocks Send when a second tab removes the waiting question", async (t) => {
+  const { page, url, live } = await liveDocFixture(t);
   const box = page.getByRole("textbox", { name: "Question for Doc" });
   const send = page.getByRole("button", { name: "Send", exact: true });
   const waitingLine = page.getByText("Sends when Doc finishes", { exact: true });
@@ -4913,7 +5176,7 @@ test("A Doc poll unlocks Send when a second tab removes the waiting question", a
 
   await box.fill("Check the roof.");
   await expect(send).toBeDisabled();
-  await page.clock.runFor(5000);
+  await live.notice();
   await expect(waitingLine).toHaveCount(0, { timeout: 2500 });
   await expect(send).toBeEnabled();
   await expect(box).toHaveValue("Check the roof.");
@@ -6251,8 +6514,9 @@ async function planEmailFixture(
     localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme, walkthroughSeen: { joe: true } }));
   }, theme);
   page.setDefaultTimeout(5000);
+  const live = await docSocket(page);
   await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
-  return { page, requests, consoleErrors };
+  return { page, live, requests, consoleErrors };
 }
 
 for (const [width, height] of [
@@ -6261,7 +6525,7 @@ for (const [width, height] of [
 ] as const) {
   for (const theme of ["light", "dark"]) {
     test(`Doc requirement email in a save plan stays separate from sending at ${width}×${height} in ${theme}`, async (t) => {
-      const { page, requests, consoleErrors } = await planEmailFixture(t, { width, height, theme });
+      const { page, live, requests, consoleErrors } = await planEmailFixture(t, { width, height, theme });
       const plan = page.getByRole("form", { name: "Proposed changes" });
       const row = plan
         .getByRole("listitem")
@@ -6339,7 +6603,8 @@ for (const [width, height] of [
       await page.getByLabel("Question for Doc").fill("Change only the subject.");
       await page.getByRole("button", { name: "Send", exact: true }).click();
       await expect(page.getByText(/^Doc is working · /)).toBeVisible();
-      await expect(cardSubject).toHaveValue("Revised plan subject", { timeout: 10_000 });
+      await live.notice();
+      await expect(cardSubject).toHaveValue("Revised plan subject");
       assert.partialDeepStrictEqual(requests.revisions[0], {
         conversation_id: id,
         context: {
@@ -6556,9 +6821,11 @@ async function docEmailFixture(
       }
     });
   }
+  const live = await docSocket(page);
   await page.goto(`${origin}/doc-chats?id=${id}&mode=live`);
   return {
     page,
+    live,
     requests,
     concurrentEdit() {
       card = { ...card, subject: "Subject saved in another tab", version: card.version + 1 };
@@ -6573,7 +6840,7 @@ for (const [width, height] of [
 ] as const) {
   for (const theme of ["light", "dark"]) {
     test(`Doc email edits, revises and sends exact copies at ${width}×${height} in ${theme}`, async (t) => {
-      const { page, requests, concurrentEdit, counts } = await docEmailFixture(t, width, height, theme);
+      const { page, live, requests, concurrentEdit, counts } = await docEmailFixture(t, width, height, theme);
       const card = page.getByRole("region", { name: "Email draft" });
       const to = card.getByLabel("To", { exact: true });
       const subject = card.getByLabel("Subject", { exact: true });
@@ -6602,7 +6869,7 @@ for (const [width, height] of [
       await composer.fill("Change only the subject.");
       await page.getByRole("button", { name: "Send", exact: true }).click();
       await expect(page.getByText(/^Doc is working · /)).toBeVisible();
-      await page.clock.runFor(5000);
+      await live.notice();
       await expect(subject).toHaveValue("Revised subject");
       await expect(to).toHaveValue(approvedRecipients.join(", "));
       await expect(body).toHaveValue("Partner body\n\nPlease keep this exact text.");
@@ -6982,6 +7249,7 @@ test("Lead jobs share one Doc chat with independent answers, retry, and cancel",
     );
   });
   page.setDefaultTimeout(4000);
+  const live = await docSocket(page);
   await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
   await page.getByRole("button", { name: "Add lead jobs" }).click();
   const queue = page.getByRole("complementary", { name: "Lead jobs" });
@@ -7018,7 +7286,8 @@ test("Lead jobs share one Doc chat with independent answers, retry, and cancel",
   const expiring = jobs[2];
   assert.ok(expiring);
   expiring.state = "failed";
-  await expect(rows.nth(2)).toContainText("Failed", { timeout: 8000 });
+  await live.notice(answeredTurn.id);
+  await expect(rows.nth(2)).toContainText("Failed", { timeout: 2500 });
 
   const composer = page.getByRole("textbox", { name: "Question for Doc" });
   await composer.fill("Check ordinary chat");
