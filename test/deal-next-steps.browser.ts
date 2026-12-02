@@ -51,6 +51,8 @@ async function openDeal(
     progress,
     secondProgress,
     repeat = false,
+    attention = false,
+    handoff = false,
   }: {
     holdEmail?: boolean;
     workflowWith?: "filing" | "email" | "open";
@@ -59,6 +61,8 @@ async function openDeal(
     progress?: ReturnType<typeof stepItemProgressFixture>;
     secondProgress?: ReturnType<typeof stepItemProgressFixture>;
     repeat?: boolean;
+    attention?: boolean;
+    handoff?: boolean;
   } = {},
 ) {
   const successor = repeat ? stepItemProgressFixture(successorId, 81) : undefined;
@@ -68,6 +72,8 @@ async function openDeal(
     [successorId, successor],
   ]);
   const writes: [string, unknown][] = [];
+  let handedOff = false;
+  const recipientId = "00000000-0000-4000-8000-00000000a104";
   const emailReads: string[] = [];
   let releaseEmail = () => {};
   const emailHeld = holdEmail ? new Promise<void>((resolve) => (releaseEmail = resolve)) : Promise.resolve();
@@ -174,7 +180,35 @@ async function openDeal(
       }),
     critical_dates: [],
     vendors: [],
-    email_follow_ups: suggestions,
+    ...(attention && {
+      proposal_ball_holders: suggestions
+        .filter((row) => row.proposal_id === suggestionId)
+        .map((row) => ({
+          proposal_id: row.proposal_id,
+          user_id: handedOff ? recipientId : stepId,
+          display_name: handedOff ? "Other partner" : "Sample partner",
+          routing_revision: handedOff ? "2" : "1",
+        }))
+        .concat(
+          handedOff
+            ? [
+                {
+                  proposal_id: secondSuggestionId,
+                  user_id: recipientId,
+                  display_name: "Other partner",
+                  routing_revision: "2",
+                },
+              ]
+            : [],
+        ),
+    }),
+    email_follow_ups: attention
+      ? suggestions
+          .filter((row) => !handedOff || row.proposal_id !== suggestionId)
+          .map((row) =>
+            row.proposal_id === suggestionId ? { ...row, ball_user_id: stepId, routing_revision: "1" } : row,
+          )
+      : suggestions,
     ...(workflowWith ? { workflow_suggestions: workflowSuggestions } : {}),
     correspondence: [],
     documents: [],
@@ -187,6 +221,64 @@ async function openDeal(
     ENGINE: {
       fetch: async (request: Request) => {
         const path = new URL(request.url).pathname;
+        if (path === "/auth/session") return Response.json(session);
+        if (path === "/api/engine/preferences")
+          return Response.json({
+            time_zone: "America/Chicago",
+            quiet_from: null,
+            quiet_until: null,
+            push_to_device: false,
+            base_version: 0,
+            sweep_times: ["08:00"],
+          });
+        if (path === "/api/engine/updates/count") return Response.json({ unread_count: 0 });
+        if (path === "/api/engine/updates/changes") return Response.json({ changes: [] });
+        if (path === "/api/engine/updates") {
+          const proposal_id = workflow.proposal_id;
+          const open_url = `/api/engine/proposals/${proposal_id}`;
+          const target = { kind: "deal", id: dealId };
+          const updates =
+            workflowWith && new URL(request.url).searchParams.get("attention_tier") === "1"
+              ? [
+                  {
+                    source_id: successorId,
+                    proposal_id,
+                    open_url,
+                    title: "Sample workflow handoff",
+                    unseen: true,
+                    activity_at: "2026-11-24T15:12:00Z",
+                    kind: "partner_ask",
+                    partner_ask: {
+                      id: successorId,
+                      target,
+                      first_read_at: null,
+                      source: { kind: "proposal", proposal_id },
+                      destination: { target, proposal_id, open_url },
+                    },
+                  },
+                ]
+              : [];
+          return Response.json({ updates, unread_count: updates.length });
+        }
+        if (handoff && path === "/api/engine/deals/step-owners")
+          return Response.json([
+            { owner_party_id: stepId, slug: "joe", label: "Sample partner" },
+            { owner_party_id: recipientId, slug: "dell", label: "Other partner" },
+          ]);
+        if (handoff && path === "/api/engine/home/handoff" && request.method === "POST") {
+          assert.equal(request.headers.get("x-carr-csrf"), session.csrf_token);
+          const { idempotency_key, ...body } = await request.json();
+          assert.match(idempotency_key, /^[a-f0-9-]{36}$/);
+          writes.push([path, body]);
+          handedOff = true;
+          return Response.json({
+            ok: true,
+            proposal_id: suggestionId,
+            ball_user_id: recipientId,
+            partner_ask_id: successorId,
+            routing_revision: "2",
+          });
+        }
         const decided = /^\/api\/engine\/proposals\/([^/]+)\/decision$/.exec(path);
         if (request.method === "POST" && decided) {
           const { idempotency_key: _key, ...decision } = await request.json();
@@ -251,10 +343,22 @@ async function openDeal(
           emailReads.push(path);
           await emailHeld;
           return Response.json({
+            ...(path.endsWith(workflow.proposal_id) && {
+              proposal_id: workflow.proposal_id,
+              kind: "workflow_step",
+              deal_id: dealId,
+            }),
             thread: [
               { activity_id: emailId, happened_at: email.happened_at, sender_name: email.sender_name, body, folded },
             ],
             source_activity: { subject: email.subject },
+            ...(attention &&
+              path.endsWith(suggestionId) && {
+                proposal_id: suggestionId,
+                ball_user_id: stepId,
+                routing_revision: "1",
+                partner_ask_id: successorId,
+              }),
           });
         }
         if (path === `/api/engine/deals/${dealId}`) return Response.json(deal());
@@ -264,9 +368,15 @@ async function openDeal(
       },
     },
   };
+  const signedIn = handoff ? { PARTNER_SIGN_IN: "engine" as const, PARTNER_APP: env.ENGINE } : {};
   const server = await startWorkerFixture({
     assets: await appAssetSnapshot(),
-    env: { CARR: { fetch: async () => Response.json(session) }, ENGINE_ROUTING: { get: async () => "on" } },
+    env: {
+      ...signedIn,
+      ...(handoff && { WORKSPACE_COMMAND_CENTER_READ_ENABLED: "true" as const }),
+      CARR: { fetch: async () => Response.json(session) },
+      ENGINE_ROUTING: { get: async () => "on" },
+    },
   });
   t.after(() => server.close());
   const browser = await chromium.launch();
@@ -293,7 +403,7 @@ async function openDeal(
         headers: await request.allHeaders(),
         ...(posted === null ? {} : { body: posted }),
       }),
-      env,
+      { ...env, ...signedIn },
     );
     await route.fulfill({
       status: reply.status,
@@ -781,4 +891,83 @@ test("Same-title Deal steps show their own instructions and save each checklist 
     secondProgress.writes.map(({ item }) => item),
     [secondProgress.firstId],
   );
+});
+
+test("Deal shows the holder and pending ask on the exact suggestion until it is settled", async (t) => {
+  const { tile } = await openDeal(t, { width: 1440, height: 900 }, "light", { attention: true });
+  const selected = tile.getByRole("listitem", { name: "Ask the landlord whether rent can start in March" });
+  await selected.getByText("With Sample partner", { exact: true }).waitFor();
+  await selected.getByText("Pending partner ask", { exact: true }).waitFor();
+  assert.equal(await tile.getByText("With Sample partner", { exact: true }).count(), 1);
+  await selected.getByRole("button", { name: "Dismiss" }).click();
+  await selected.waitFor({ state: "detached" });
+  assert.equal(await tile.getByText("Pending partner ask", { exact: true }).count(), 0);
+});
+
+test("Deal handoff sends the reviewed proposal revision and refreshes its holder", async (t) => {
+  const { page, tile, writes } = await openDeal(t, { width: 1440, height: 900 }, "light", {
+    attention: true,
+    handoff: true,
+  });
+  const selected = tile.getByRole("listitem", { name: "Ask the landlord whether rent can start in March" });
+  page.once("dialog", (dialog) => dialog.accept());
+  await selected.getByRole("button", { name: "Hand off" }).click({ timeout: 5000 });
+  for (const reference of [suggestionId, secondSuggestionId]) {
+    const row = tile.getByRole("listitem").filter({ hasText: reference });
+    await row.getByText("With Other partner", { exact: true }).waitFor({ timeout: 5000 });
+  }
+  assert.equal(await selected.count(), 0);
+  assert.deepEqual(writes, [
+    [
+      "/api/engine/home/handoff",
+      {
+        proposal_id: suggestionId,
+        expected_ball_user_id: stepId,
+        expected_routing_revision: "1",
+        recipient_id: "00000000-0000-4000-8000-00000000a104",
+      },
+    ],
+  ]);
+});
+
+test("Decide now opens the handed-off workflow proposal and selects its decision", async (t) => {
+  const { page } = await openDeal(t, { width: 1440, height: 900 }, "light", {
+    attention: true,
+    handoff: true,
+    workflowWith: "filing",
+  });
+  await page.goto(new URL("/updates?mode=live&updates=decide", page.url()).href);
+  const row = page.locator("#feedList").getByRole("listitem").filter({ hasText: "Sample workflow handoff" });
+  const href = await row.getByRole("link", { name: "Open proposal" }).getAttribute("href", { timeout: 5000 });
+  assert.ok(href);
+  const dealDestination = new URL(`/deals?deal=${dealId}&proposal=${workflow.proposal_id}`, page.url());
+  await page.route(dealDestination.href, async (route) => {
+    dealDestination.searchParams.set("mode", "live");
+    await route.fulfill({ status: 302, headers: { location: dealDestination.href } });
+  });
+  const destination = new URL(href, page.url());
+  destination.searchParams.set("mode", "live");
+  await page.goto(destination.href);
+  const selected = page.getByRole("listitem", { name: workflow.what });
+  await selected.getByRole("button", { name: "Accept" }).waitFor({ timeout: 5000 });
+  assert.equal(await page.evaluate(() => document.activeElement?.id), `suggestion-${workflow.proposal_id}`);
+});
+
+test("An exact release link opens an authorized workflow proposal without a Home mail card", async (t) => {
+  const { page } = await openDeal(t, { width: 1440, height: 900 }, "light", {
+    attention: true,
+    handoff: true,
+    workflowWith: "filing",
+  });
+  const destination = new URL(`/deals?deal=${dealId}&proposal=${workflow.proposal_id}`, page.url());
+  await page.route(destination.href, async (route) => {
+    destination.searchParams.set("mode", "live");
+    await route.fulfill({ status: 302, headers: { location: destination.href } });
+  });
+  const exact = `/inbox/card/${encodeURIComponent(`suggestion:${workflow.proposal_id}`)}?exact=1&mode=live`;
+  await page.goto(new URL(exact, page.url()).href);
+  await page
+    .getByRole("listitem", { name: workflow.what })
+    .getByRole("button", { name: "Accept" })
+    .waitFor({ timeout: 5000 });
 });

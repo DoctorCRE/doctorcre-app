@@ -34,11 +34,14 @@ async function readDeals(week: string, signal: AbortSignal) {
 export type HomeDealsData = Awaited<ReturnType<typeof readDeals>>;
 export type AttentionDeal = HomeDealsData["attention"][number];
 
+export function homeDealsQueryKey(today: string) {
+  return ["home-deals", reviewWeek(today)] as const;
+}
+
 export function useHomeDeals(enabled: boolean, today: string) {
-  const week = reviewWeek(today);
   return useQuery({
-    queryKey: ["home-deals", week],
-    queryFn: ({ signal }) => readDeals(week, signal),
+    queryKey: homeDealsQueryKey(today),
+    queryFn: ({ queryKey: [, week], signal }) => readDeals(week, signal),
     enabled,
     // eslint-disable-next-line no-restricted-syntax -- The deals read once a minute while visible and online.
     refetchInterval: () => (navigator.onLine && document.visibilityState === "visible" ? 60_000 : false),

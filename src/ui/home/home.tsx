@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { showToast } from "../../../js/toast.js";
 import type { DocLinkRequest } from "../doc-link";
+import { mountLiveRefresh } from "../live-channel";
 import type { mountRecordPanel } from "../record-panel";
 import { SendOutcomeBadge } from "../send-outcome-badge";
 import { HomeWatchDetail } from "../watches/home-detail.tsx";
@@ -43,7 +44,7 @@ import {
   takeCoveredStep,
   undoAutomaticCompletion,
 } from "./dashboard-read";
-import { DealBreakdown, DealsAttention, useHomeDeals } from "./deals-tile";
+import { DealBreakdown, DealsAttention, homeDealsQueryKey, useHomeDeals } from "./deals-tile";
 import { createDraftEdits, type DraftEdits } from "./draft-edits.ts";
 import { DropReason } from "./drop-reason.tsx";
 import { dropCategoryForItem } from "./drop-reasons.ts";
@@ -84,6 +85,7 @@ import { MeetingReview, readMeetings, useMeetingOutcomes } from "./meetings";
 import { ReviewCard, ReviewEvidence, reviewDispositionLabel } from "./review-card";
 import { recordPages, recordRoutes } from "./routes";
 import {
+  AttentionSweep,
   CardTile,
   cardKey,
   completionLabel,
@@ -105,6 +107,7 @@ import { useHomeTabBadge } from "./tab-badge.ts";
 import { ended } from "./today-lines.ts";
 import {
   formatMeetingTime,
+  homeToursQueryKey,
   meetingAttendees,
   meetingDealHref,
   meetingMatches,
@@ -120,7 +123,15 @@ type Undo = { items: readonly InboxItem[] } & (
   | { mark: MarkUndo }
   | { action: Action | "reopen"; until?: string; receipt?: TaskReceipt }
 );
-const queryKey = ["home-inbox"];
+const queryKey = ["home-inbox"] as const;
+const liveTileKeys = [
+  [queryKey[0]],
+  ["home-meetings"],
+  ["home-tours", homeToursQueryKey],
+  ["home-deals", homeDealsQueryKey],
+  ["home-leads"],
+  ["home-coming-up"],
+] as const;
 const EMPTY_ITEMS: readonly InboxItem[] = [];
 const UNDO_MS = 5_000;
 const cardDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", dateStyle: "medium" });
@@ -311,6 +322,15 @@ function PartnerAskCard({
       </div>
     );
   const { item, ask, author } = exact.data;
+  if ("proposalHref" in ask)
+    return (
+      <div className="home-partner-ask">
+        <p>Proposal from {author}</p>
+        <a className="inbox-source" href={ask.proposalHref}>
+          Open proposal
+        </a>
+      </div>
+    );
   const note = ask.source.kind === "note";
   const resolved = answer?.kind === "resolved" ? answer : null;
   const resolution = resolved?.receipt.resolution ?? ask.resolution;
@@ -480,6 +500,7 @@ function Inbox({
     async (itemId: string, signal: AbortSignal) => {
       if (itemId.startsWith("partner_ask:")) {
         const { item, ask, author } = await readPartnerAskCard(itemId, signal);
+        if ("proposalHref" in ask) return { title: item.title, content: <a href={ask.proposalHref}>Open proposal</a> };
         const note = ask.source.kind === "note";
         return {
           title: item.context_label ?? item.title,
@@ -541,6 +562,39 @@ function Inbox({
   }, []);
   const meetingOutcomes = useMeetingOutcomes(meetings.data, meetingDay, handledMeetings);
   const scheduleModalRows = useMeetingRows(meetings.data, meetingDay);
+  useEffect(() => {
+    if (!redesigned) return;
+    const refreshes = new Map<string, "reading" | "queued">();
+    const unmount = liveTileKeys.map(([key, keyForDay]) =>
+      mountLiveRefresh(document, [key], async (notice) => {
+        const today = day(new Date());
+        if (key === "home-tours" && (!notice || notice.topic === "day")) setMeetingDay(today);
+
+        const filters = { queryKey: keyForDay?.(today) ?? [key], exact: true, type: "active" } as const;
+        const active = cache.getQueryCache().find(filters);
+        if (!active) return;
+
+        const { queryHash } = active;
+        if (refreshes.has(queryHash)) {
+          refreshes.set(queryHash, "queued");
+          return;
+        }
+        try {
+          // eslint-disable-next-line no-restricted-syntax -- Only a new notice queues a follow-up after an active read.
+          do {
+            refreshes.set(queryHash, cache.isFetching(filters) ? "queued" : "reading");
+            await cache.invalidateQueries(filters, { cancelRefetch: false });
+          } while (refreshes.get(queryHash) === "queued");
+        } finally {
+          refreshes.delete(queryHash);
+        }
+      }),
+    );
+    return () => {
+      for (const unsubscribe of unmount) unsubscribe();
+      refreshes.clear();
+    };
+  }, [cache, redesigned]);
   useEffect(() => {
     const host = document.getElementById("homeRoot");
     if (home && !query.isPending && host) markHomeReady(host);
@@ -1068,6 +1122,7 @@ function Inbox({
     inbox: useTileRows(tiles.inbox, pinnedTile === "inbox" ? reviewing : null),
     waiting: useTileRows(tiles.waiting, pinnedTile === "waiting" ? reviewing : null),
   };
+  const attentionSweep = query.data && "attentionSweep" in query.data ? query.data.attentionSweep : undefined;
   const homeLoaded = query.data != null;
   useHomeTabBadge(home, homeLoaded ? tiles.reminders.length + tiles.inbox.length : null);
   // The open item's tile as drawn, which Next and moving on after a save walk.
@@ -2478,6 +2533,7 @@ function Inbox({
       {redesigned && (
         <div className="home-surface" inert={Boolean(focusModal) || undefined}>
           <HomeGrid redesigned snapshot={query.data} calendar={meetings.data}>
+            {attentionSweep && <AttentionSweep sweep={attentionSweep} />}
             <section className="home-kpi-strip" aria-label="Home summary">
               <button
                 type="button"
@@ -3052,19 +3108,22 @@ function LinkedReview({
   client,
   docLinkRequest,
   drafts,
+  exact,
 }: {
   itemId: string;
   client: InboxClient["linkedReview"];
+  exact: boolean;
   docLinkRequest: DocLinkRequest | undefined;
   drafts: DraftEdits;
 }) {
   const { data, isPending, refetch } = useQuery({
-    queryKey: ["home-linked-review", itemId],
-    queryFn: ({ signal }) => client.read(itemId, signal),
+    queryKey: ["home-linked-review", itemId, exact],
+    queryFn: ({ signal }) => client.read(itemId, signal, exact),
   });
 
   useEffect(() => {
-    if (data && data.state !== "active" && itemId.startsWith("reply_draft:"))
+    if (data?.state === "deal") location.replace(data.href);
+    else if (data && data.state !== "active" && itemId.startsWith("reply_draft:"))
       drafts.engine.write(itemId.slice("reply_draft:".length).toLowerCase(), null);
   }, [data, drafts, itemId]);
 
@@ -3075,6 +3134,8 @@ function LinkedReview({
         <a href="/">Back to Home</a>
       </>
     );
+
+  if (data.state === "deal") return <a href={data.href}>Open proposal in Deals</a>;
 
   if (data.state !== "active")
     return (
@@ -3112,11 +3173,13 @@ function LinkedReview({
 
 function InboxCard({ client, docLinkRequest, drafts }: InboxProps) {
   const { item_id } = useParams();
+  const exact = new URLSearchParams(useLocation().search).get("exact") === "1";
   if (item_id?.startsWith("suggestion:") || item_id?.startsWith("reply_draft:"))
     return (
       <LinkedReview
         key={item_id}
         itemId={item_id}
+        exact={exact}
         client={client.linkedReview}
         docLinkRequest={docLinkRequest}
         drafts={drafts}

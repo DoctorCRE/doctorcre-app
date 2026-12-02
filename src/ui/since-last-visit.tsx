@@ -429,7 +429,9 @@ type ControllerConfig = {
   checkVisible: (() => boolean) | undefined;
 };
 
-export function createSinceLastVisitController(initial: SinceLastVisitOptions & { checkVisible?: () => boolean }) {
+export function createSinceLastVisitController(
+  initial: SinceLastVisitOptions & { checkVisible?: () => boolean; tabVisible?: boolean },
+) {
   const listeners = new Set<() => void>();
   let config: ControllerConfig = {
     recordKind: initial.recordKind,
@@ -443,6 +445,8 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
   };
 
   let state: SinceLastVisitState = { status: "hidden" };
+  let tabVisible = initial.tabVisible ?? true;
+  let loadingFrom: Extract<SinceLastVisitState, { status: "ready" }> | null = null;
   let generation = 0;
   let activeController: AbortController | null = null;
   let pendingAck: PendingAck | null = null;
@@ -454,6 +458,7 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
   }
 
   function setState(next: SinceLastVisitState) {
+    if (next.status !== "loading") loadingFrom = null;
     state = next;
     emit();
   }
@@ -462,9 +467,13 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
     config.onHighlightFields?.([]);
   }
 
-  function isVisibleNow(): boolean {
+  function isPaneVisible(): boolean {
     if (disposed || !config.visible) return false;
     return config.checkVisible ? config.checkVisible() : true;
+  }
+
+  function isVisibleNow(): boolean {
+    return tabVisible && isPaneVisible();
   }
 
   function abortInFlight() {
@@ -480,7 +489,12 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
     return { currentGen: generation, signal: controller.signal };
   }
 
-  async function postAck(ack: PendingAck, currentGen: number, signal: AbortSignal): Promise<boolean> {
+  async function postAck(
+    ack: PendingAck,
+    currentGen: number,
+    signal: AbortSignal,
+    reloadRejectedReceipt = true,
+  ): Promise<boolean> {
     if (disposed || currentGen !== generation || !isVisibleNow()) return false;
     const path = buildVisitRequestUrl(ack.recordKind, ack.recordId);
     const response = await config.request(path, {
@@ -506,6 +520,22 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
       setState({ status: "unavailable" });
       return false;
     }
+    if (response.status === 400) {
+      const refusal = z
+        .object({ error: z.literal("invalid_field_value"), fields: z.array(z.string()) })
+        .safeParse(await response.json().catch(() => null));
+      if (disposed || currentGen !== generation || !isVisibleNow()) return false;
+      if (refusal.success && refusal.data.fields.includes("snapshot_receipt")) {
+        pendingAck = null;
+        if (reloadRejectedReceipt) {
+          startLoad(false);
+          await settledPromise;
+        } else {
+          setState({ status: "error" });
+        }
+        return false;
+      }
+    }
     if (!response.ok) {
       throw new Error("Could not save visit acknowledgment");
     }
@@ -524,7 +554,7 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
     return true;
   }
 
-  function startLoad() {
+  function startLoad(reloadRejectedReceipt = true) {
     if (!isVisibleNow()) {
       generation += 1;
       abortInFlight();
@@ -535,6 +565,10 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
     }
 
     const { recordKind, recordId, limit } = config;
+    loadingFrom =
+      state.status === "ready" && state.snapshot.record_kind === recordKind && state.snapshot.record_id === recordId
+        ? state
+        : null;
     const { currentGen, signal } = resetForNewRun();
     pendingAck = null;
     clearHighlights();
@@ -583,7 +617,7 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
         pendingAck = ack;
         setState({ status: "quiet", baseline: true, ackStatus: "pending" });
         try {
-          await postAck(ack, currentGen, signal);
+          await postAck(ack, currentGen, signal, reloadRejectedReceipt);
         } catch {
           if (disposed || currentGen !== generation || signal.aborted) return;
           setState({ status: "quiet", baseline: true, ackStatus: "failed" });
@@ -606,10 +640,10 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
       };
       pendingAck = ack;
       config.onHighlightFields?.(snapshot.changed_fields);
-      setState({ status: "ready", snapshot, ackStatus: "pending" });
+      flushSync(() => setState({ status: "ready", snapshot, ackStatus: "pending" }));
 
       try {
-        await postAck(ack, currentGen, signal);
+        await postAck(ack, currentGen, signal, reloadRejectedReceipt);
       } catch {
         if (disposed || currentGen !== generation || signal.aborted) return;
         if (state.status === "ready") {
@@ -667,11 +701,31 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
     startLoad();
   }
 
+  function setTabVisible(visible: boolean) {
+    if (disposed || tabVisible === visible) return;
+    tabVisible = visible;
+    if (visible) {
+      if (!isPaneVisible()) return;
+      if (state.status === "hidden") startLoad();
+      else if (state.status === "quiet" && pendingAck) resendAck();
+      return;
+    }
+    generation += 1;
+    abortInFlight();
+    if (state.status === "loading") {
+      const previous = loadingFrom;
+      setState(previous ?? { status: "hidden" });
+      if (previous) config.onHighlightFields?.(previous.snapshot.changed_fields);
+    } else if ((state.status === "ready" || state.status === "quiet") && pendingAck) {
+      setState({ ...state, ackStatus: "failed" });
+    }
+  }
+
   function setVisible(visible: boolean) {
     if (disposed) return;
     const wasHidden = state.status === "hidden";
     config = { ...config, visible };
-    const nowVisible = isVisibleNow();
+    const nowVisible = isPaneVisible();
     if (!nowVisible) {
       if (!wasHidden) {
         generation += 1;
@@ -682,7 +736,7 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
       }
       return;
     }
-    if (wasHidden) {
+    if (wasHidden && tabVisible) {
       startLoad();
     }
   }
@@ -705,9 +759,9 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
       checkVisible: config.checkVisible,
     };
 
-    const nowVisible = isVisibleNow();
+    const nowVisible = isPaneVisible();
     const targetChanged = prevKind !== config.recordKind || prevId !== config.recordId || prevLimit !== config.limit;
-    if (!nowVisible) {
+    if (!nowVisible || (targetChanged && !tabVisible)) {
       if (!wasHidden || targetChanged) {
         generation += 1;
         abortInFlight();
@@ -717,7 +771,7 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
       }
       return;
     }
-    if (wasHidden || targetChanged) {
+    if (tabVisible && (wasHidden || targetChanged)) {
       startLoad();
     }
   }
@@ -732,7 +786,7 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
   }
 
   function refresh() {
-    if (disposed) return;
+    if (!isVisibleNow()) return;
     startLoad();
   }
 
@@ -761,6 +815,7 @@ export function createSinceLastVisitController(initial: SinceLastVisitOptions & 
     whenSettled: () => settledPromise,
     update,
     setVisible,
+    setTabVisible,
     refresh,
     resendAck,
     loadNextPage,
@@ -935,7 +990,14 @@ function SinceLastVisitView({
           <p className="slv-pagination-note">
             Showing first {snapshot.changes.length} of {snapshot.unseen_count} changes.
           </p>
-          <button type="button" className="slv-btn" onClick={() => controller.loadNextPage()}>
+          <button
+            type="button"
+            className="slv-btn"
+            onClick={() => {
+              setExpanded(true);
+              controller.loadNextPage();
+            }}
+          >
             Open next page
           </button>
         </div>
@@ -993,11 +1055,9 @@ export function mountSinceLastVisit(container: HTMLElement, initial: SinceLastVi
 
   const controller = createSinceLastVisitController({
     ...initial,
+    tabVisible: container.ownerDocument.visibilityState === "visible",
     checkVisible: () =>
-      container.ownerDocument.visibilityState === "visible" &&
-      container.isConnected &&
-      !container.closest("[hidden]") &&
-      !container.closest("dialog:not([open])"),
+      container.isConnected && !container.closest("[hidden]") && !container.closest("dialog:not([open])"),
   });
 
   function render() {
@@ -1027,8 +1087,8 @@ export function mountSinceLastVisit(container: HTMLElement, initial: SinceLastVi
   container.ownerDocument.addEventListener(
     "visibilitychange",
     () => {
-      if (disposed || container.ownerDocument.visibilityState !== "visible") return;
-      controller.setVisible(current.visible !== false);
+      if (disposed) return;
+      controller.setTabVisible(container.ownerDocument.visibilityState === "visible");
     },
     { signal: lifetime.signal },
   );

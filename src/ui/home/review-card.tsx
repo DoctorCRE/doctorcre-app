@@ -391,7 +391,10 @@ type Props<Item extends ReviewItem> = {
   busy?(value: boolean): void;
   confirmed?(item: Item | null, receipt?: TaskReceipt, snapshot?: Snapshot, keepOpen?: boolean): void | Promise<void>;
 };
-export function reviewDispositionLabel(state: Exclude<LinkedReview["state"], "active">, draft: boolean) {
+export function reviewDispositionLabel(
+  state: Extract<LinkedReview, { reason: string | null }>["state"],
+  draft: boolean,
+) {
   switch (state) {
     case "done":
       return draft ? "Sent" : "Suggestion accepted.";

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import test, { after, before, type TestContext } from "node:test";
-import type { Page } from "playwright";
+import { expect } from "@playwright/test";
+import type { Page, Request, WebSocketRoute } from "playwright";
 import { buildArtifact } from "../scripts/artifact.mjs";
 import { temporaryDirectory } from "../scripts/temp-directory.mjs";
 import { chromium } from "./browser-harness.mjs";
@@ -185,7 +186,7 @@ const criticalDate = (n: number, due_on: string) => ({
   done: false,
 });
 
-const group = (items: unknown[]) => ({ count: items.length, items });
+const group = (items: unknown[]) => ({ count: items.length, items: [...items] });
 
 type OpenOptions = {
   width: number;
@@ -200,6 +201,8 @@ type OpenOptions = {
   leadCounts?: unknown;
   onMark?: (body: Record<string, unknown>) => void;
   failMark?: (body: Record<string, unknown>) => number | null;
+  beforeDashboardResponse?: () => Promise<void> | undefined;
+  prepare?: (page: Page) => Promise<void>;
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -309,19 +312,19 @@ async function openBentoHome(t: TestContext, options: OpenOptions): Promise<Page
       json: { actor: { slug: "joe" }, csrf_token: "synthetic" },
     }),
   );
-  await page.route("**/api/engine/home/inbox?view=dashboard&contract=home-inbox.v6", (route) =>
-    route.fulfill({
-      json: {
-        ok: true,
-        schema_version: "home-inbox.v6",
-        home_mark_drop: true,
-        home_proposal_drop: true,
-        reminders: group(remindersState),
-        inbox: group(inboxState),
-        waiting: group(waitingState),
-      },
-    }),
-  );
+  await page.route("**/api/engine/home/inbox?view=dashboard&contract=home-inbox.v6", async (route) => {
+    const json = {
+      ok: true,
+      schema_version: "home-inbox.v6",
+      home_mark_drop: true,
+      home_proposal_drop: true,
+      reminders: group(remindersState),
+      inbox: group(inboxState),
+      waiting: group(waitingState),
+    };
+    await options.beforeDashboardResponse?.();
+    await route.fulfill({ json });
+  });
   await page.route("**/api/engine/home/held-steps", (route) =>
     route.fulfill({ json: { proposals: [], automatic_resolutions: [] } }),
   );
@@ -505,6 +508,7 @@ async function openBentoHome(t: TestContext, options: OpenOptions): Promise<Page
     });
   });
 
+  await options.prepare?.(page);
   const response = await page.goto(`${server.origin}/?mode=live`, { waitUntil: "domcontentloaded" });
   assert.equal(response?.status(), 200);
   await page.locator("#homeRoot[data-home-ready]").waitFor();
@@ -519,6 +523,155 @@ async function openBentoHome(t: TestContext, options: OpenOptions): Promise<Page
     page.locator('.home-kpi-tile[href="/leads"] .home-kpi-num:not([title])').waitFor(),
   ]);
   return page;
+}
+
+test("Home live notices refresh matching tiles and preserve an open draft until Home unmounts", async (t) => {
+  const inbox = [replyDraftCard(11, "Send reply on tour times")];
+  const steps = [stepCard(100, "Check the first tour plan")];
+  const { promise: connected, resolve: connect } = Promise.withResolvers<WebSocketRoute>();
+  const dashboard = "/api/engine/home/inbox";
+  const meetings = "/api/engine/home/today";
+  const tours = "/api/engine/calendar/meetings";
+  const deals = "/api/engine/weekly-reviews";
+  const leads = "/api/engine/leads/counts";
+  const dates = "/api/engine/calendar/critical-dates";
+  const tiles = [dashboard, meetings, tours, deals, leads, dates];
+  const reads: string[] = [];
+  let inboxReads = 0;
+  const { promise: snapshotTaken, resolve: confirmSnapshot } = Promise.withResolvers<void>();
+  const { promise: holdRead, resolve: releaseRead } = Promise.withResolvers<void>();
+  let holdNextDashboard = false;
+  const isInboxRead = (request: Request) =>
+    new URL(request.url()).pathname === "/mcp" && request.postDataJSON()?.params?.name === "read-home-inbox-v5";
+  const page = await openBentoHome(t, {
+    width: 1440,
+    height: 900,
+    inbox,
+    reminders: steps,
+    beforeDashboardResponse: () => {
+      if (!holdNextDashboard) return;
+      holdNextDashboard = false;
+      confirmSnapshot();
+      return holdRead;
+    },
+    prepare: async (page) => {
+      await page.routeWebSocket("**/api/engine/live", connect);
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (tiles.includes(path)) reads.push(path);
+        if (isInboxRead(request)) inboxReads++;
+      });
+    },
+  });
+  const socket = await connected;
+  function readResponse(path: string) {
+    return page.waitForResponse((response) => new URL(response.url()).pathname === path, { timeout: 5000 });
+  }
+  const rereads = tiles.map(readResponse);
+  reads.length = 0;
+  socket.send(JSON.stringify({ type: "hello", epoch: "test", seq: 0 }));
+  await Promise.all(rereads);
+  assert.deepEqual(reads.sort(), [...tiles].sort());
+
+  const queue = page.getByRole("region", { name: "Action Queue", exact: true });
+  await queue.getByRole("link", { name: "Send reply on tour times" }).click();
+  const dialog = page.getByRole("dialog", { name: "Action Queue" });
+  await dialog.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = dialog.getByRole("textbox", { name: "Message", exact: true });
+  await editor.fill("Unsaved reply");
+  await expect(editor).toBeFocused();
+
+  function sendNotice(seq: number, topic: string) {
+    socket.send(JSON.stringify({ type: "notice", seq, topic, id: id(100), version: seq }));
+  }
+  holdNextDashboard = true;
+  reads.length = 0;
+  sendNotice(1, "reply_draft");
+  try {
+    await snapshotTaken;
+    inbox.push(replyDraftCard(101, "Review revised availability"));
+    const refreshedDates = readResponse(dates);
+    sendNotice(2, "reply_draft");
+    sendNotice(3, "reply_draft");
+    sendNotice(4, "critical_date");
+    await refreshedDates;
+    assert.deepEqual(reads, [dashboard, dates]);
+  } finally {
+    releaseRead();
+  }
+  await dialog.getByRole("link", { name: "Review revised availability" }).waitFor({ timeout: 5000 });
+  assert.deepEqual(reads, [dashboard, dates, dashboard]);
+  await expect(editor).toHaveValue("Unsaved reply");
+  await expect(editor).toBeFocused();
+
+  for (const [seq, topic, expected] of [
+    [5, "deal", [dashboard, deals]],
+    [6, "calendar_agenda", [dashboard, meetings]],
+    [7, "tour_plan", [tours]],
+    [8, "lead", [dashboard, leads]],
+  ] as const) {
+    reads.length = 0;
+    const responses = expected.map(readResponse);
+    sendNotice(seq, topic);
+    await Promise.all((await Promise.all(responses)).map((response) => response.finished()));
+    assert.deepEqual(reads.sort(), [...expected].sort(), topic);
+  }
+  await page.keyboard.press("Escape");
+  steps.push(stepCard(102, "Send updated tour plan"));
+  sendNotice(9, "next_step");
+  await page
+    .getByRole("region", { name: "Your Moves", exact: true })
+    .getByRole("link", { name: "Send updated tour plan" })
+    .waitFor({ timeout: 5000 });
+
+  await page.evaluate(() => {
+    history.pushState(null, "", "/inbox?mode=live");
+    dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await page.locator(".inbox-footer").waitFor({ state: "attached" });
+  const inboxResponse = page.waitForResponse((response) => isInboxRead(response.request()), { timeout: 5000 });
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await (await inboxResponse).finished();
+  await page.locator("#homeRoot [data-inbox-row]").first().waitFor();
+  const readsAfterUnmount = inboxReads;
+  assert.ok(readsAfterUnmount > 0);
+  sendNotice(10, "home_update");
+  await page.clock.runFor(1000);
+  assert.equal(inboxReads, readsAfterUnmount);
+});
+
+for (const [event, frame] of [
+  ["day notice", { type: "notice", seq: 1, topic: "day", id: "2026-11-30", version: null }],
+  ["reset", { type: "reset", epoch: "reset", seq: 1 }],
+] as const) {
+  test(`Home live ${event} reads the new Central day and review week`, async (t) => {
+    const { promise: connected, resolve: connect } = Promise.withResolvers<WebSocketRoute>();
+    const page = await openBentoHome(t, {
+      width: 1440,
+      height: 900,
+      prepare: async (page) => {
+        await page.clock.setSystemTime(new Date("2026-11-30T05:55:00Z"));
+        await page.routeWebSocket("**/api/engine/live", connect);
+      },
+    });
+    const socket = await connected;
+    const read = (path: string) =>
+      page.waitForRequest((request) => new URL(request.url()).pathname === path, { timeout: 5000 });
+    const beforeMidnight = read("/api/engine/calendar/meetings");
+    socket.send(JSON.stringify({ type: "hello", epoch: "test", seq: 0 }));
+    const first = await beforeMidnight;
+    assert.equal(new URL(first.url()).searchParams.get("from"), "2026-11-29");
+    await (await first.response())?.finished();
+
+    await page.clock.setSystemTime(new Date("2026-11-30T06:00:00Z"));
+    const afterMidnight = Promise.all([read("/api/engine/calendar/meetings"), read("/api/engine/weekly-reviews")]);
+    socket.send(JSON.stringify(frame));
+    const [tours, deals] = await afterMidnight;
+    const range = new URL(tours.url()).searchParams;
+    assert.equal(range.get("from"), "2026-11-30");
+    assert.equal(range.get("to"), "2026-11-30");
+    assert.equal(new URL(deals.url()).searchParams.get("week_of"), "2026-11-30");
+  });
 }
 
 for (const [width, height] of [

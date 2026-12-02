@@ -5,6 +5,41 @@ import { refreshWhileVisible } from "./visible-refresh.ts";
 // Zod probes dynamic code support when it creates object schemas.
 z.config({ jitless: true });
 
+const holderSchema = z.object({
+  proposal_id: z.uuid(),
+  user_id: z.uuid(),
+  display_name: z.string().trim().min(1),
+  routing_revision: z.string().regex(/^\d+$/),
+});
+
+export function dealProposalHolders(value: unknown) {
+  const holders = new Map<string, z.infer<typeof holderSchema>>();
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const holder = holderSchema.safeParse(entry);
+      if (holder.success) holders.set(holder.data.proposal_id, holder.data);
+    }
+  }
+  return holders;
+}
+
+const proposalAskSchema = z.object({
+  proposal_id: z.uuid(),
+  ball_user_id: z.uuid(),
+  routing_revision: z.string(),
+  partner_ask_id: z.uuid(),
+});
+
+export function hasPendingProposalAsk(value: unknown, holder: z.infer<typeof holderSchema>) {
+  const result = proposalAskSchema.safeParse(value);
+  return (
+    result.success &&
+    result.data.proposal_id === holder.proposal_id &&
+    result.data.ball_user_id === holder.user_id &&
+    result.data.routing_revision === holder.routing_revision
+  );
+}
+
 type Payment = { sent_on: string | null; paid_on: string | null };
 export type DealInvoice = {
   trigger: "lease_signed" | "purchase_closed" | null;

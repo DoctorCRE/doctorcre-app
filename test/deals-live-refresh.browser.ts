@@ -19,6 +19,12 @@ const email = {
 };
 const emailBody = "The updated floor plan includes the new exam room.";
 const filingTitle = "File the floor plan email";
+const filingHolder = {
+  proposal_id: filingId,
+  user_id: "00000000-0000-4000-8000-000000000030",
+  display_name: "Example Partner",
+  routing_revision: "1",
+};
 const otherFilingId = "00000000-0000-4000-8000-000000000028";
 const otherEmail = { ...email, activity_id: "00000000-0000-4000-8000-000000000029", subject: "Parking plan" };
 const otherBody = "The parking plan shows two reserved spaces.";
@@ -47,7 +53,7 @@ async function openDeals(
   query = "",
   { viewport = { width: 1440, height: 800 }, suggestFromEmail = false } = {},
 ) {
-  const data = { phase: "research", step: initialStep, date: "", attention: "" };
+  const data = { phase: "research", step: initialStep, date: "", attention: "", pendingAsk: false };
   const counts = { board: 0, detail: 0, concurrentBoard: 0 };
   const emailReads: string[] = [];
   const otherEmailReady = Promise.withResolvers<void>();
@@ -106,7 +112,16 @@ async function openDeals(
           }
           if ([`/api/engine/proposals/${suggestionId}`, `/api/engine/proposals/${filingId}`].includes(pathname)) {
             emailReads.push(pathname);
-            return Response.json({ thread: [{ ...email, body: emailBody }] });
+            return Response.json({
+              thread: [{ ...email, body: emailBody }],
+              ...(data.pendingAsk &&
+                pathname.endsWith(filingId) && {
+                  proposal_id: filingId,
+                  ball_user_id: filingHolder.user_id,
+                  routing_revision: filingHolder.routing_revision,
+                  partner_ask_id: "00000000-0000-4000-8000-000000000031",
+                }),
+            });
           }
           if (pathname === `/api/engine/proposals/${otherFilingId}`) {
             emailReads.push(pathname);
@@ -122,11 +137,18 @@ async function openDeals(
               email_follow_ups: suggestFromEmail
                 ? [
                     { proposal_id: suggestionId, kind: "next_step", title: nextStep, what: nextStep, email },
-                    { proposal_id: filingId, kind: "file_to_deal", title: filingTitle, email },
+                    {
+                      proposal_id: filingId,
+                      kind: "file_to_deal",
+                      title: filingTitle,
+                      email,
+                      ball_user_id: filingHolder.user_id,
+                    },
                     { proposal_id: otherFilingId, kind: "file_to_deal", title: otherFilingTitle, email: otherEmail },
                   ]
                 : [],
               workflow_suggestions: [{ proposal_id: suggestionId, what: nextStep, due_on: "2027-03-31" }],
+              ...(data.pendingAsk && { proposal_ball_holders: [filingHolder] }),
             });
           }
           return new Response(null, { status: 404 });
@@ -270,6 +292,21 @@ test("canceling a deferred suggestion edit loads the remaining filing suggestion
     emailReads.sort(),
     [suggestionId, filingId, otherFilingId].map((id) => `/api/engine/proposals/${id}`),
   );
+});
+
+test("canceling a deferred edit shows the remaining suggestion's pending handoff", async (t) => {
+  const { page, data, notice, releaseOtherEmail } = await openDeals(t, `&deal=${dealId}`, { suggestFromEmail: true });
+  releaseOtherEmail();
+  const suggestion = page.getByRole("listitem", { name: nextStep });
+  await suggestion.getByRole("button", { name: "Edit" }).click();
+  data.step = nextStep;
+  data.pendingAsk = true;
+  notice("next_step", stepId);
+  await expect(page.getByRole("list", { name: "Open steps" })).toContainText(nextStep, immediate);
+  await suggestion.getByRole("button", { name: "Cancel" }).click();
+  const filing = page.getByRole("listitem", { name: filingTitle });
+  await expect(filing.getByText("With Example Partner", { exact: true })).toBeVisible(immediate);
+  await expect(filing.getByText("Pending partner ask", { exact: true })).toBeVisible(immediate);
 });
 
 test("a saved next step keeps keyboard focus on the unchanged client link", async (t) => {

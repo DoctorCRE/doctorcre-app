@@ -140,6 +140,38 @@ test("idle input extends the 30-minute window and the next input wakes the tab",
   assert.equal(new URL(page.latest().url).searchParams.get("after"), "first:3");
 });
 
+test("only subscribed reconnect callbacks run when a socket resumes without replay", (t) => {
+  const page = tab(t);
+  const read = t.mock.fn();
+  const onResume = t.mock.fn();
+  const leave = mountLiveRefresh(page.document, ["doc-turn"], read, { onResume });
+  const otherRead = t.mock.fn();
+  mountLiveRefresh(page.document, ["deals-board"], otherRead);
+
+  page.mount();
+  const first = page.latest();
+  first.open();
+  first.receive(hello);
+  assert.equal(onResume.mock.callCount(), 0);
+  first.closed();
+  page.tick(1000);
+
+  const second = page.latest();
+  assert.equal(new URL(second.url).searchParams.get("after"), "first:3");
+  second.open();
+  second.receive(hello);
+  second.receive(hello);
+  assert.equal(onResume.mock.callCount(), 1);
+  assert.equal(read.mock.callCount(), 1);
+  assert.equal(otherRead.mock.callCount(), 1);
+  leave();
+  second.closed();
+  page.tick(2000);
+  page.latest().open();
+  page.latest().receive(hello);
+  assert.equal(onResume.mock.callCount(), 1);
+});
+
 test("the first hello reads active views once, notices target matching keys, and reset rereads once", (t) => {
   const page = tab(t);
   const board = t.mock.fn();
