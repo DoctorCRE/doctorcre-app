@@ -20,7 +20,6 @@ import {
   type DocLink,
   docChoices,
   docLinkMessage,
-  docLinkMessages,
   docProvider,
   providerNames,
   readDocLinkStatus,
@@ -33,6 +32,7 @@ import { isWellFormedUtf16 } from "./home/email-quote.ts";
 import { DocReplySchedulePreview } from "./home/reply-schedule-panel.tsx";
 import { sourceExcerptText } from "./home/source-excerpt.ts";
 import { isTextEntry, submitOnEnter } from "./keyboard-input";
+import { mountLiveRefresh } from "./live-channel";
 import { vendorOutreachSession } from "./vendor-relationship.ts";
 import { refreshWhileVisible } from "./visible-refresh";
 
@@ -3753,10 +3753,6 @@ function DocChat() {
   const [title, setTitle] = useState("");
   const [outreachRead, setOutreachRead] = useState<{ generation: number; session: RecordSkillSession }>();
   const [outreachGeneration, setOutreachGeneration] = useState(0);
-  const otherWorkingChats = recent
-    .filter((chat) => chat.id !== id && chat.state === "working")
-    .map(({ id }) => id)
-    .join(",");
   const [olderFailed, setOlderFailed] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [jobs, setJobs] = useState<ChildJob[]>([]);
@@ -3802,6 +3798,7 @@ function DocChat() {
   const retired = useRef(false);
   const active = useRef(false);
   const saveGeneration = useRef(0);
+  const resumeLiveRead = useRef<() => void>(undefined);
   const conversationPane = useRef<HTMLDivElement>(null);
   const linkedTurnElement = useRef<HTMLLIElement>(null);
   const openedLinkedTurn = useRef(false);
@@ -3876,8 +3873,6 @@ function DocChat() {
   const childParent = turns
     .filter((turn) => firstOwnPosition !== undefined && turn.position >= firstOwnPosition && turn.state !== "waiting")
     .at(-1)?.id;
-  const pendingChildren = jobs.some(activeChild);
-  const getWaitingReason = useEffectEvent(() => activeTurn?.waiting_reason);
   const [macStatus, setMacStatus] = useState<DocLink | null>();
   const modelPicker = macStatus?.picker;
   const opinionCatalog =
@@ -3961,6 +3956,7 @@ function DocChat() {
     async (failure: keyof typeof statusText | null, work: () => Promise<void>) => {
       if (active.current || retired.current) return;
       active.current = true;
+      saveGeneration.current += 1;
       setBusy(true);
       setStatus(null);
       try {
@@ -4135,75 +4131,89 @@ function DocChat() {
     }
   }, [turns]);
 
+  const canReadLive = useEffectEvent(() => ready && !busy && !active.current && !retired.current);
+  const readLiveConversation = useEffectEvent(async (signal: AbortSignal) => {
+    if (!id) return;
+    const generation = saveGeneration.current;
+    const childRead = childGeneration.current;
+    try {
+      const { turns: saved, child_jobs: children } = await docFetch(conversationPath(id), conversationDetail, {
+        signal,
+        boundRead: true,
+      });
+      if (signal.aborted || retired.current) return;
+      if (childRead === childGeneration.current) setJobs(children);
+      if (generation === saveGeneration.current) setTurns(saved);
+    } catch (error) {
+      if (
+        error instanceof ConversationUnavailable &&
+        !signal.aborted &&
+        !retired.current &&
+        generation === saveGeneration.current
+      )
+        showUnavailable();
+    }
+  });
+  const readLiveChatMarks = useEffectEvent(async (signal: AbortSignal) => {
+    const ids = recent.filter((chat) => chat.id !== id && chat.state === "working").map((chat) => chat.id);
+    // eslint-disable-next-line no-restricted-syntax -- Reads only loaded chat IDs, up to 30 at a time.
+    for (let offset = 0; offset < ids.length && !signal.aborted; offset += 30) {
+      const batch = ids.slice(offset, offset + 30);
+      const params = new URLSearchParams({ ids: batch.join(",") });
+      const result = await docFetch(`/conversations?${params}`, conversationList, {
+        signal,
+        boundRead: true,
+      }).catch(() => undefined);
+      if (!result || signal.aborted || retired.current) continue;
+      const updates = new Map(result.conversations.map((chat) => [chat.id, chat]));
+      setRecent((chats) => chats.map((chat) => updates.get(chat.id) ?? chat));
+    }
+  });
+
   useEffect(() => {
-    if (!id || (!pendingTurnId && !pendingChildren) || retired.current || (busy && !pendingChildren)) return;
-    let waitingReason = getWaitingReason();
-    const stop = refreshWhileVisible(
-      async (signal) => {
-        const generation = saveGeneration.current;
-        const childRead = childGeneration.current;
-        try {
-          const { turns: saved, child_jobs: children } = await docFetch(conversationPath(id), conversationDetail, {
-            signal,
-            boundRead: true,
-          });
-          if (signal.aborted || retired.current) return;
-          if (childRead === childGeneration.current) setJobs(children);
-          if (active.current || generation !== saveGeneration.current) return;
-          waitingReason = currentTurn(saved)?.waiting_reason;
-          setTurns(saved);
-          if (childRead === childGeneration.current && !saved.some(isPendingTurn) && !children.some(activeChild))
-            return "stop";
-        } catch (error) {
-          if (!(error instanceof ConversationUnavailable) || signal.aborted || retired.current) return;
-          showUnavailable();
-          return "stop";
+    const controller = new AbortController();
+    const { signal } = controller;
+    let pending = false;
+    let reading = false;
+
+    async function read() {
+      if (reading || !pending || signal.aborted || !canReadLive()) return;
+      reading = true;
+      try {
+        // eslint-disable-next-line no-restricted-syntax -- Each pass consumes a pending notice or a snapshot superseded by a local write, until unmount.
+        while (pending && !signal.aborted && canReadLive()) {
+          pending = false;
+          const turnSave = saveGeneration.current;
+          const childSave = childGeneration.current;
+          await Promise.all([readLiveConversation(signal), readLiveChatMarks(signal)]);
+          // A local write may have superseded the snapshot while the read was in flight.
+          pending ||= turnSave !== saveGeneration.current || childSave !== childGeneration.current;
         }
-      },
-      {
-        immediate: false,
-        delay(visibleMs) {
-          if (pendingChildren || visibleMs < 60_000) return 5_000;
-          return waitingReason === docLinkMessages.mac_off ||
-            ([null, "claude", "codex"] as const).some(
-              (backend) => waitingReason === docLinkMessage("plan_limited", backend),
-            )
-            ? 120_000
-            : 30_000;
-        },
-      },
-    );
+      } finally {
+        reading = false;
+      }
+    }
+
+    resumeLiveRead.current = () => void read();
+    const unsubscribe = mountLiveRefresh(document, ["doc-turn"], () => {
+      pending = true;
+      return read();
+    });
+    function stop() {
+      unsubscribe();
+      controller.abort();
+      resumeLiveRead.current = undefined;
+    }
     window.addEventListener("doctorcre-session-invalidated", stop, { once: true });
     return () => {
       window.removeEventListener("doctorcre-session-invalidated", stop);
       stop();
     };
-  }, [id, pendingTurnId, pendingChildren, busy, showUnavailable]);
+  }, []);
 
   useEffect(() => {
-    if (!ready || !otherWorkingChats) return;
-    const ids = otherWorkingChats.split(",");
-    let offset = 0;
-    return refreshWhileVisible(
-      async (signal) => {
-        const batch = ids.slice(offset, offset + 30);
-        offset = (offset + batch.length) % ids.length;
-        try {
-          const { conversations } = await docFetch(
-            `/conversations?${new URLSearchParams({ ids: batch.join(",") })}`,
-            conversationList,
-            { signal, boundRead: true },
-          );
-          if (signal.aborted || retired.current) return;
-          const updates = new Map(conversations.map((chat) => [chat.id, chat]));
-          setRecent((chats) => chats.map((chat) => updates.get(chat.id) ?? chat));
-        } catch {
-          // The next refresh can update a mark after a read fails.
-        }
-      },
-      { immediate: false, delay: () => 30_000 },
-    );
-  }, [ready, otherWorkingChats]);
+    if (ready && !busy) resumeLiveRead.current?.();
+  }, [busy, ready]);
 
   useEffect(() => {
     if (!macCheck) return;
@@ -4813,9 +4823,12 @@ function DocChat() {
                       <DocApprovalCard
                         key={turn.approval.id}
                         scope={turn.approval}
-                        onDecided={() =>
-                          setTurns((rows) => rows.map((row) => (row.id === turn.id ? { ...row, approval: null } : row)))
-                        }
+                        onDecided={() => {
+                          saveGeneration.current += 1;
+                          setTurns((rows) =>
+                            rows.map((row) => (row.id === turn.id ? { ...row, approval: null } : row)),
+                          );
+                        }}
                       />
                     )}
                     {artifact && storage && (
@@ -5389,5 +5402,11 @@ function DocChat() {
   );
 }
 
+export function mountDocChat(host: Element) {
+  const root = createRoot(host);
+  root.render(<DocChat />);
+  return () => root.unmount();
+}
+
 const root = document.querySelector("#main");
-if (root) createRoot(root).render(<DocChat />);
+if (root) mountDocChat(root);
