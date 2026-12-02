@@ -334,6 +334,31 @@ test("post-call polling stops while hidden and resumes visibly with a hard budge
   assert.equal(live().length, 0);
 });
 
+test('a running recorder does not keep an earlier report reading in a hidden tab', async t => {
+  const h = harness({ state: { state: 'recording', session: 'another-call' } });
+  t.after(() => h.controller.dispose());
+  await h.controller.open({ session: 'earlier-call' });
+  h.doc.visibilityState = 'hidden';
+  h.doc.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(h.timers.filter(timer => !timer.cleared).length, 0);
+  assert.deepEqual(h.calls.getStatus, ['earlier-call']);
+  h.doc.visibilityState = 'visible';
+  h.doc.dispatchEvent(new Event('visibilitychange'));
+  await new Promise(setImmediate);
+  assert.deepEqual(h.calls.getStatus, ['earlier-call', 'earlier-call']);
+});
+
+test('a companion reply in flight cannot publish its report after Call Mode is disposed', async () => {
+  const h = harness();
+  let complete;
+  h.postCallClient.getStatus = () => new Promise(resolve => { complete = resolve; });
+  h.controller.startPolling('earlier-call');
+  h.controller.dispose();
+  complete({ status: 'waiting_for_transcript' });
+  await new Promise(setImmediate);
+  assert.equal(h.timers.filter(timer => !timer.cleared).length, 0);
+});
+
 test("Close Call Mode only closes the dialog, as on main; the follow-through stops with stopPolling and never reads after", async () => {
   const { controller, doc, timers, calls } = harness({ agenda: agendaOf(1) });
   doc.getElementById("callModeConsent").checked = true;

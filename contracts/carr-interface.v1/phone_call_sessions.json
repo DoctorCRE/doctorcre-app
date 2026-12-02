@@ -35,7 +35,7 @@
     "method": "PUT",
     "path": "/api/v1/call-sessions/{id}/transfer",
     "body": "Audio bytes with admitted MIME and exact Content-Length. The browser supplies Content-Length from the Blob.",
-    "result": "A successful upload can return queued. Retain local audio until a matching status confirms transferred. Retry only after checking status; upload_state_unavailable leaves the outcome unknown."
+    "result": "The upload response carries the current session state. A queued receipt means the Studio has yet to confirm transfer. Retain local audio until a matching upload or status response has transferred set to true. Check status before retrying. upload_state_unavailable leaves the outcome unknown."
   },
   "status": {
     "method": "GET",
@@ -71,6 +71,9 @@
       "state",
       "filed",
       "transferred",
+      "reason",
+      "open_questions",
+      "review_questions",
       "report",
       "actions",
       "deal_updates"
