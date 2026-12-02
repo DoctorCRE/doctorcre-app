@@ -121,9 +121,11 @@
 .cal-pulse[data-pulse="still"] { border: 1.5px solid var(--fg-quiet); background: transparent; }
 
 /* ------------------------------------------------------------- day sheet */
-.cal-day-sheet[open] { position: fixed; z-index: 85; inset: var(--mobile-topbar-height, var(--topbar-height, var(--tabbar-height))) 0 var(--layout-bottom, 0px) auto; display: flex; flex-direction: column; width: min(400px, 100vw); max-width: none; height: auto; max-height: none; margin: 0; overflow: hidden; overflow-wrap: anywhere; border-width: 0 0 0 var(--hairline-width); border-radius: 0; }
+/* Reserve enough width for the view switch when the sheet opens on a tablet. */
+.app-layout-main:has(> .shell > .cal-day-sheet) { --cal-sheet-width: min(400px, 38vw); }
+.cal-day-sheet[open] { position: fixed; z-index: 85; inset: var(--mobile-topbar-height, var(--topbar-height, var(--tabbar-height))) 0 var(--layout-bottom, 0px) auto; display: flex; flex-direction: column; width: var(--cal-sheet-width); max-width: none; height: auto; max-height: none; margin: 0; overflow: hidden; overflow-wrap: anywhere; border-width: 0 0 0 var(--hairline-width); border-radius: 0; }
 /* Beside the grid the sheet is not modal, so it stacks over the tab bar (80) by z-index and the page gives up its width so no day sits under it. */
-@media (width > 640px) { .app-layout-main:has(> .shell > .cal-day-sheet[open]) { padding-inline-end: min(400px, 100vw); } }
+@media (width > 640px) { .app-layout-main:has(> .shell > .cal-day-sheet[open]) { padding-inline-end: var(--cal-sheet-width); } }
 .cal-day-sheet::backdrop { background: color-mix(in srgb, var(--scrim) 40%, transparent); }
 .cal-day-sheet > header { flex: none; align-items: center; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-5); }
 .cal-day-sheet h2 { margin: 0; font: var(--font-weight-strong) var(--font-size-2)/1.3 var(--font-text); }
@@ -251,6 +253,7 @@
 .cal-blocks > li { position: absolute; top: calc(var(--start) * var(--cal-hour) / 60); left: calc(100% * var(--col) / var(--cols)); width: calc(100% / var(--cols)); height: calc((var(--end) - var(--start)) * var(--cal-hour) / 60); box-sizing: border-box; padding: 1px 2px; }
 .cal-blocks .cal-chip { flex-direction: column; align-items: stretch; gap: 0; height: 100%; min-height: 0; padding-block: 3px; overflow: hidden; border-inline-start: 3px solid var(--kind); }
 .cal-blocks .cal-chip-label { display: -webkit-box; flex: none; overflow: hidden; white-space: normal; overflow-wrap: break-word; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines, 1); }
+.cal-blocks .cal-chip-deal { flex: none; }
 .cal-blocks .cal-mark { display: none; }
 .cal-now { position: absolute; top: calc(var(--at) * var(--cal-hour) / 60); left: 56px; right: 0; border-top: 2px solid var(--status-danger); pointer-events: none; }
 .cal-now::before { content: ""; position: absolute; top: -5px; left: -4px; width: 8px; height: 8px; border-radius: var(--radius-round); background: var(--status-danger); }

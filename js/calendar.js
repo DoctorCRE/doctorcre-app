@@ -86,7 +86,7 @@ function forHtml(entry) {
 }
 
 /** `day` is the cell the chip sits in, so a late step listed under today opens today. */
-function chipHtml(entry, { withDeal, overflow, place, compact = false, day = entry.day }) {
+function chipHtml(entry, { withDeal, overflow, place, day = entry.day }) {
   const near = approach(entry, view.today);
   const byline = [forText(entry), ownerNames(entry)].filter(Boolean).join(" · ");
   const text = [typeLabel(entry), entryText(entry), byline, near.label].filter(Boolean).join(" · ");
@@ -94,7 +94,7 @@ function chipHtml(entry, { withDeal, overflow, place, compact = false, day = ent
   return `<li${overflow ? ' data-overflow="true"' : ""}${place ? ` data-place="${place}"` : ""}><button class="cal-chip" type="button"${draggable} data-entry="${escapeHtml(entry.key)}" data-day="${escapeHtml(day)}" data-kind="${entry.type}" data-band="${near.band}" aria-label="${escapeHtml(text)}" title="${escapeHtml(entryText(entry))}">`
     + `<span class="cal-mark" data-kind="${entry.type}" aria-hidden="true"></span>`
     + `<span class="cal-chip-label">${escapeHtml(entryText(entry))}</span>`
-    + (withDeal && !compact && byline ? `<span class="cal-chip-deal">${escapeHtml(byline)}</span>` : "")
+    + (withDeal && byline ? `<span class="cal-chip-deal">${escapeHtml(byline)}</span>` : "")
     + "</button></li>";
 }
 
@@ -111,7 +111,7 @@ function timelineHtml(day, rows) {
   const timed = timelineBlocks(rows);
   const slot = Math.min(30, ...timed.map(({ start, end }) => end - start));
   const blocks = timed.map(({ entry, start, end, column, columns }) =>
-    chipHtml(entry, { withDeal: true, compact: end - start <= 30, place: [start, end, column, columns].join(" ") })).join("");
+    chipHtml(entry, { withDeal: true, place: [start, end, column, columns].join(" ") })).join("");
   const now = day === view.today ? `<div class="cal-now" aria-hidden="true"></div>` : "";
   return `<div class="cal-timeline" data-slot="${slot}"><ol class="cal-hours" aria-hidden="true">${HOURS}</ol><ul class="cal-blocks">${blocks}</ul>${now}</div>`;
 }
@@ -140,14 +140,25 @@ function dayHtml(cell) {
 
 const placeNow = () => $("calGrid").querySelector(".cal-now")?.style.setProperty("--at", String(centralMinutes(Date.now())));
 
-/** Ends each meeting's name on the last whole line its block holds; a resize changes the hour height and the block width, so it runs again. */
-function fitBlockNames(timeline) {
+/** Fit whole title lines first, then show the byline if another line fits. */
+function fitBlockText(timeline) {
   const fits = [...timeline.querySelectorAll(".cal-blocks .cal-chip-label")].map(label => {
-    const chip = getComputedStyle(label.parentElement);
-    const room = label.parentElement.clientHeight - Number.parseFloat(chip.paddingTop) - Number.parseFloat(chip.paddingBottom);
-    return [label, Math.max(1, Math.floor(room / Number.parseFloat(getComputedStyle(label).lineHeight)))];
+    const chip = label.parentElement;
+    const style = getComputedStyle(chip);
+    const room = Number.parseFloat(style.height)
+      - Number.parseFloat(style.borderTopWidth) - Number.parseFloat(style.borderBottomWidth)
+      - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom);
+    const lines = Math.max(1, Math.floor(room / Number.parseFloat(getComputedStyle(label).lineHeight)));
+    return { label, room, lines };
   });
-  fits.forEach(([label, lines]) => label.style.setProperty("--lines", String(lines)));
+  fits.forEach(({ label, lines }) => label.style.setProperty("--lines", String(lines)));
+  const bylines = fits.flatMap(({ label, room }) => {
+    const byline = label.parentElement.querySelector(".cal-chip-deal");
+    if (!byline) return [];
+    const needed = Number.parseFloat(getComputedStyle(label).height) + Number.parseFloat(getComputedStyle(byline).lineHeight);
+    return [{ byline, hidden: needed > room }];
+  });
+  bylines.forEach(({ byline, hidden }) => { byline.hidden = hidden; });
 }
 
 /**
@@ -165,7 +176,7 @@ function placeTimeline(grid, kept) {
     const [start, end, column, columns] = block.dataset.place.split(" ");
     Object.entries({ start, end, col: column, cols: columns }).forEach(([name, value]) => block.style.setProperty(`--${name}`, value));
   }
-  fitBlockNames(timeline);
+  fitBlockText(timeline);
   placeNow();
   if (kept?.height === timeline.clientHeight && kept.slot === timeline.dataset.slot) { timeline.scrollTop = kept.top; return; }
   const perMinute = timeline.querySelector(".cal-hours").offsetHeight / (24 * 60);
@@ -849,7 +860,7 @@ function wire() {
   new ResizeObserver(() => {
     if (view.state.view === "list") return;
     const timeline = $("calGrid").querySelector(".cal-timeline");
-    if (timeline) { fitBlockNames(timeline); return; }
+    if (timeline) { fitBlockText(timeline); return; }
     const lines = measureMonthLines();
     if (lines !== view.monthLines) { view.monthLines = lines; render(); }
   }).observe($("calGrid"));
