@@ -23,7 +23,8 @@ import { clearPrivateTextDrafts, privateSession, privateTextDraft, sessionFetch 
 import {onDialogClosed} from './dialog-lifecycle.js';
 import { observeDocRead, pageDocContext, publishDocRead, selectDocRecord, setDocFilters } from './doc-context.js';
 import { createLeadBoardClient, hasLeadVersion, validateLeadWorkspace as validateWorkspace, validateLeadDetail as validateDetail } from "./leads-client.js";
-import { mountAutoRefresh, updatedLabel } from "./auto-refresh.mjs";
+import { mountAutoRefresh, mountLiveRefresh, updatedLabel } from "./auto-refresh.mjs";
+import { mountLiveRefresh as subscribeLive } from "./ui-live-channel.generated.js";
 import { BOARD_STAGES, FILTER_STAGES, stageLabel, normalizedStage, eligibleLead, leadTitle, leadMarket, marketKey, specialtyKey,
   visibleLeads, marketCounts, quietLeadIndex, quietFollowUp, stageReview, automaticMove, undoReview, leadTimestamp, leadReachability } from "./leads-model.js";
 import { mountTerritoryMap } from "./leads-territory-map.js";
@@ -641,11 +642,12 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     state.openedRequestedLead = true;
     const lead = state.board.leads.find(row => row.registry_ref === ref || row.id === ref);
     if (lead) {
-      if (eligibleLead(lead)) return openLinkedLead(lead);
+      if (eligibleLead(lead)) void openLinkedLead(lead);
       return;
     }
     if (initialRoute && (initialRoute.mode === "beside" || initialRoute.mode === "page")) {
-      return readDetail(ref, { viewMode: initialRoute.mode, allowMissing: true });
+      void readDetail(ref, { viewMode: initialRoute.mode, allowMissing: true });
+      return;
     }
     if (!UUID.test(ref)) return;
     const { actor, detailEpoch } = state;
@@ -654,7 +656,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       if (detailEpoch !== state.detailEpoch || actor !== state.actor || !state.identityReady || !detail?.party_id) return;
       // The engine echoes the requested UUID; party_id identifies the board record.
       const row = state.board?.leads.find(lead => lead.party_id === detail.party_id && eligibleLead(lead));
-      if (row && eligibleLead(detail)) return openLinkedLead(row, { ...detail, id: row.id });
+      if (row && eligibleLead(detail)) void openLinkedLead(row, { ...detail, id: row.id });
     } catch (error) {
       if (detailEpoch === state.detailEpoch && actor === state.actor) authorizationFailure(error);
     }
@@ -732,7 +734,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
         } else if (leads.some(lead => lead.id === state.detailId)) { state.detail = null; closeDetailSilently(); }
         else { clearGuidance(); state.detail = null; ++state.detailEpoch; $("detailTitle").textContent = "Lead unavailable"; $("detailBody").innerHTML = '<p class="empty">Unavailable</p>'; }
       }
-      openRequestedLead();
+      await openRequestedLead();
       return true;
     } catch (error) {
       if (epoch !== state.epoch) return;
@@ -1612,11 +1614,19 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     suspendPrivateView();
   }
   win.addEventListener("doctorcre-session-invalidated", invalidatePrivateView);
-  const auto = mountAutoRefresh({ document: doc, window: win, refresh: async () => { if (await refresh() === false) throw new Error("Lead board read failed"); }, onResume: suspendPrivateView, shouldRefresh: () => !state.writing && !touch && !state.drag });
+  const shouldRefresh = () => !state.writing && !touch && !state.drag;
+  const liveRefresh = mountLiveRefresh({
+    document: doc, subscribe: subscribeLive, keys: ["leads"], shouldRefresh,
+    refresh: async () => { if (shouldRefresh() && await refresh() === false) throw new Error("Lead board read failed"); },
+  });
+  const auto = mountAutoRefresh({
+    document: doc, window: win, refresh: liveRefresh.refresh, shouldRefresh,
+    onResume: () => { suspendPrivateView(); liveRefresh.invalidate(); },
+  });
   const resume = () => { if (doc.visibilityState === "hidden") { clearQuiet(); clearResearch(); pageDocContext?.clear(); stopTouch(); state.identityReady = false; ++state.epoch; ++state.detailEpoch; ++state.reviewEpoch; render(); } };
   // eslint-disable-next-line no-restricted-syntax -- Hidden-state events only clear lead identity, document context, and drag state; they perform no HTTP reads.
   doc.addEventListener("visibilitychange", resume);
   auto.refresh();
-  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; invalidatePrivateView(); disposeLeadSinceLastVisit(); reopenLastRecord?.dispose(); unbindQuickMenu(); boardResize?.disconnect(); auto.dispose(); phoneLeads?.removeEventListener("change", onPhoneChange); doc.removeEventListener("keydown", onNonModalEscape); win.removeEventListener("popstate", onPopstate); win.removeEventListener("doctorcre-session-invalidated", disposeLeadSinceLastVisit); win.removeEventListener("doctorcre-session-invalidated", invalidatePrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
+  return { state, refresh, openReview, readDetail, dispose() { if (disposed) return; disposed = true; invalidatePrivateView(); disposeLeadSinceLastVisit(); reopenLastRecord?.dispose(); unbindQuickMenu(); boardResize?.disconnect(); liveRefresh.dispose(); auto.dispose(); phoneLeads?.removeEventListener("change", onPhoneChange); doc.removeEventListener("keydown", onNonModalEscape); win.removeEventListener("popstate", onPopstate); win.removeEventListener("doctorcre-session-invalidated", disposeLeadSinceLastVisit); win.removeEventListener("doctorcre-session-invalidated", invalidatePrivateView); state.map?.dispose(); win.removeEventListener("pagehide", retireDetail); doc.removeEventListener("visibilitychange", resume); } };
 }
 if (typeof document !== "undefined" && document.getElementById("leadBoard")) mountLeadsWorkspace();

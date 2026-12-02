@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mountAutoRefresh, updatedLabel } from '../js/auto-refresh.mjs';
+import { mountAutoRefresh, mountLiveRefresh, updatedLabel } from '../js/auto-refresh.mjs';
 import { readFile } from 'node:fs/promises';
 import { createLiveClient } from '../js/live-client.js';
 
@@ -44,6 +44,57 @@ test('background refresh recovers after failure, does not overlap, sleeps hidden
   c.hide(); assert.equal(c.count, 0); c.tick(); assert.equal(reads, 2);
   c.show(); await settle(); assert.equal(reads, 3); release(); await settle();
   refresh.dispose(); assert.equal(c.count, 0); c.window.dispatchEvent(new Event('online')); c.hide(); c.show(); await settle(); assert.equal(reads, 3);
+});
+test('live notices coalesce behind a fallback read and unload cancels an outstanding read', async () => {
+  const { document, window } = clock();
+  document.defaultView = window;
+  const reads = [];
+  let notify, unsubscribed = false;
+  const live = mountLiveRefresh({
+    document, keys: ['calendar'],
+    subscribe(_document, _keys, read) {
+      notify = read;
+      return () => { unsubscribed = true; };
+    },
+    refresh({ signal }) {
+      const { promise, resolve } = Promise.withResolvers();
+      reads.push({ signal, resolve });
+      return promise;
+    },
+  });
+
+  const first = live.refresh();
+  await settle();
+  void notify();
+  void notify();
+  await settle();
+  assert.equal(reads.length, 1);
+  reads[0].resolve();
+  await first;
+  await settle();
+  assert.equal(reads.length, 2);
+
+  const fallback = live.refresh();
+  await settle();
+  assert.equal(reads.length, 2);
+
+  live.invalidate();
+  assert.equal(reads[1].signal.aborted, true);
+  const replacement = live.refresh();
+  assert.equal(reads.length, 3);
+  reads[1].resolve();
+  await settle();
+  void notify();
+  await settle();
+  assert.equal(reads.length, 3, 'a late canceled read cannot release the current read');
+  window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+  assert.equal(unsubscribed, false);
+  window.dispatchEvent(new Event('pagehide'));
+  assert.equal(unsubscribed, true);
+  assert.equal(reads[2].signal.aborted, true);
+  reads[2].resolve();
+  await Promise.all([fallback, replacement]);
+  assert.equal(reads.length, 3);
 });
 test('read eligibility preserves a draft while polling resumes after the draft closes', async () => {
   const c = clock(); let draft = true, reads = 0;

@@ -3,7 +3,8 @@ import { createLiveClient } from "./live-client.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountNotificationBadge, mountPrefs } from "./shell.js";
 import { formatCalendarDate } from "./visual-system.js";
-import { fetchRead, mountAutoRefresh, updatedLabel } from "./auto-refresh.mjs";
+import { fetchRead, mountAutoRefresh, mountLiveRefresh, updatedLabel } from "./auto-refresh.mjs";
+import { mountLiveRefresh as subscribeLive } from "./ui-live-channel.generated.js";
 import { privateSession } from "./private-session.js";
 import { buildFindArguments, queryIsSendable, validSearchRecords } from "./search-model.js";
 import {
@@ -523,7 +524,7 @@ async function saveStep(command, checkingOutcome = false) {
     view.result = { status: "loading" };
   }
   const previous = view.result;
-  await load();
+  await refreshCalendar();
   const entry = view.result !== previous && id ? entryByKey(`step:${id}`) : null;
   const target = command.fields.deal_id ?? command.fields.party_id;
   const readBack = target && entry?.records[0]?.id !== target ? null : entry;
@@ -841,7 +842,7 @@ function wire() {
   $("calUndated")?.addEventListener("click", () => openDay(UNDATED));
   // eslint-disable-next-line no-restricted-syntax -- Moves the now-line once a minute; it reads nothing.
   setInterval(placeNow, 60_000);
-  $("calRefresh")?.addEventListener("click", () => load());
+  $("calRefresh")?.addEventListener("click", () => refreshCalendar());
   const sheet = $("dayPanel");
   $("dayPanelClose")?.addEventListener("click", closeDay);
   wireStepActions(sheet);
@@ -865,7 +866,7 @@ function wire() {
     if (lines !== view.monthLines) { view.monthLines = lines; render(); }
   }).observe($("calGrid"));
   $("calNotices")?.addEventListener("click", (event) => {
-    if (event.target.closest("#calRetry")) load();
+    if (event.target.closest("#calRetry")) refreshCalendar();
   });
 
   $("calGrid")?.addEventListener("click", (event) => {
@@ -971,11 +972,15 @@ async function boot() {
   client = resolved.mode === "live" ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
   mountNotificationBadge(client);
   mountAutoRefresh({
-    document, window: globalThis.window, refresh: load,
+    document, window: globalThis.window, refresh: refreshCalendar,
     shouldRefresh: () => view.state.view !== "list" || view.today !== localToday(),
   });
-  await load();
+  await refreshCalendar();
 }
+
+const { refresh: refreshCalendar } = mountLiveRefresh({
+  document, subscribe: subscribeLive, keys: ["calendar"], refresh: () => client && load(),
+});
 
 boot();
 

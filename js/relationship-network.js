@@ -1,10 +1,12 @@
 import { BUSINESS_TIME_ZONE } from "./business-date.js";
 import { mountIntroductionRequest, mountRelationshipKindFilter, relationshipKind } from "./ui-relationship-kind-filter.generated.js";
+import { mountLiveRefresh as subscribeLive } from "./ui-live-channel.generated.js";
 import { mountLocalTicker } from './visibility-poll.mjs';
 import { TOUCH_LAYOUT } from "./touch-layout.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
 import {
   mountAutoRefresh,
+  mountLiveRefresh,
   readWithDeadline,
   updatedLabel,
 } from "./auto-refresh.mjs";
@@ -347,7 +349,8 @@ export function mountRelationshipNetwork({
       if (seq === epoch) $("networkRefresh").setAttribute("aria-busy", "false");
     }
   };
-  const auto = mountAutoRefresh({ document, window, refresh, intervalMs });
+  const liveRefresh = mountLiveRefresh({ document, subscribe: subscribeLive, keys: ["relationships"], refresh });
+  const auto = mountAutoRefresh({ document, window, refresh: liveRefresh.refresh, intervalMs });
   const selectTab = (value) => {
     const refs = value === "referrals";
     for (const id of ["graphTab", "referralsTab"]) {
@@ -463,6 +466,7 @@ export function mountRelationshipNetwork({
       localEvents.abort();
       kindControl.dispose();
       epoch++;
+      liveRefresh.dispose();
       auto.dispose();
       dialog.dispose();
       intro.dispose();
