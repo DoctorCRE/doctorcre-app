@@ -469,6 +469,7 @@ test("Ask Doc opens saved turns, retries the first ask with its original payload
           ? Response.json(malformed ? { conversation } : { conversation, turns: [first()] })
           : Response.json({}, { status: 404 });
       if (path !== "/api/engine/doc/turns") return Response.json({}, { status: 404 });
+      assert.equal(new URL(request.url).searchParams.get("knowledge_draft"), "1");
       assert.equal(request.headers.get("x-carr-csrf"), "joe-test");
       const ask: unknown = await request.json();
       payloads.push(ask);
@@ -1114,6 +1115,7 @@ test("A reopened Doc question keeps its place and lets the partner draft a follo
 });
 
 const detailPath = `/api/engine/doc/conversations/${id}`;
+const optedInDetailPath = `${detailPath}?knowledge_draft=1`;
 const queuedTurn = { ...answeredTurn, idempotency_key: id, state: "queued", answer: null };
 const answered = { ...answeredTurn, idempotency_key: id };
 
@@ -1155,10 +1157,13 @@ test("Back reloads Ask Doc once and a failed session check cannot read the saved
     reloads++;
     return route.continue();
   });
-  await page.route(`**${detailPath}`, (route) => {
-    detailReads++;
-    return route.fulfill({ json: { conversation, turns: [answered] } });
-  });
+  await page.route(
+    (url) => url.pathname === detailPath,
+    (route) => {
+      detailReads++;
+      return route.fulfill({ json: { conversation, turns: [answered] } });
+    },
+  );
   const sessionUrl = "**/auth/session";
   await page.route(sessionUrl, (route) => route.fulfill({ status: 503 }));
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow")));
@@ -1200,7 +1205,7 @@ test("Ask Doc waits for notices and catches up after a socket disconnect", async
   const live = await docSocket(page, { autoHello: false });
   await openWaitingChat(page, origin);
 
-  const initialRead = page.waitForResponse(`${origin}${detailPath}`);
+  const initialRead = page.waitForResponse(`${origin}${optedInDetailPath}`);
   await live.hello();
   await initialRead;
   await live.disconnect();
@@ -1245,7 +1250,7 @@ for (const [failure, wake] of [
     await pausedClock(page, new Date(created_at));
     const live = await docSocket(page, { autoHello: false });
     await openWaitingChat(page, origin);
-    const initialRead = page.waitForResponse(`${origin}${detailPath}`);
+    const initialRead = page.waitForResponse(`${origin}${optedInDetailPath}`);
     await live.hello();
     await initialRead;
 
@@ -1253,7 +1258,7 @@ for (const [failure, wake] of [
     await page.locator('input[type="file"]').setInputFiles(questionPdf);
     await composer.fill("Keep this follow-up");
     const failedRead = page.waitForResponse(
-      (response) => response.url().endsWith(detailPath) && response.status() === (failure === "503" ? 503 : 200),
+      (response) => response.url().endsWith(optedInDetailPath) && response.status() === (failure === "503" ? 503 : 200),
     );
     finished = true;
     await live.notice();
@@ -1339,7 +1344,7 @@ test("Ask Doc retries an exhausted read when the budget refills", async (t) => {
       await Promise.allSettled(Array.from({ length: 600 }, () => session.fetch("/fixture/other-read")));
       return paths;
     },
-    { detailPath, conversation, answered },
+    { detailPath: optedInDetailPath, conversation, answered },
   );
   const paused = page.getByRole("status", { includeHidden: true }).filter({ hasText: /paused/i });
   await live.notice();
@@ -1350,13 +1355,13 @@ test("Ask Doc retries an exhausted read when the budget refills", async (t) => {
   await expect
     .poll(async () => {
       await page.clock.fastForward(5_000);
-      return (await reads.jsonValue()).includes(detailPath);
+      return (await reads.jsonValue()).includes(optedInDetailPath);
     })
     .toBe(true);
   await expect(page.getByText(answered.answer.text)).toBeVisible();
   assert.deepEqual(
     (await reads.jsonValue()).filter((path) => path !== "/api/engine/doc/link"),
-    [detailPath],
+    [optedInDetailPath],
     "the retained notice reads after the budget refills",
   );
   assert.equal(noticesAfterInput, 1, "input does not clear the pause");
@@ -1416,10 +1421,10 @@ test("Session invalidation aborts an in-flight Doc refresh and clears the chat",
   await composer.fill("Any follow-ups?");
 
   let requests = 0;
-  await page.route(`${origin}${detailPath}`, () => {
+  await page.route(`${origin}${optedInDetailPath}`, () => {
     requests++;
   });
-  const started = page.waitForRequest(`${origin}${detailPath}`);
+  const started = page.waitForRequest(`${origin}${optedInDetailPath}`);
   await live.notice();
   const request = await started;
   const aborted = page.waitForEvent("requestfailed", (failed) => failed === request);
@@ -1466,7 +1471,7 @@ test("Unmounting Ask Doc cancels its live read and leaves the tab socket running
       });
     };
     return observed;
-  }, detailPath);
+  }, optedInDetailPath);
   await live.notice();
   await expect.poll(() => requests.evaluate(({ reads }) => reads)).toBe(1);
   await dispose.evaluate((unmount) => unmount());
@@ -1483,6 +1488,307 @@ const confirmationPath = `/api/engine/doc/turns/${answeredTurn.id}/confirmation`
 const deal = { ref: { kind: "deal", id }, label: "Example deal", href: `/deals?deal=${id}` };
 const savedId = "00000000-0000-4000-8000-000000000004";
 const draftHref = `/inbox/card/${encodeURIComponent(`reply_draft:${savedId}`)}`;
+
+const knowledgeHref = `/knowledge?item=${savedId}&version=2`;
+const knowledgeProposal = {
+  kind: "knowledge_draft",
+  knowledge_kind: "company_rule",
+  revision: { title: "Example guidance", notes: "Example notes", amount: 10 },
+  scopes: [{ concept: "example_concept", deal_kind: "example_deal" }],
+  topics: ["example_topic"],
+  sources: [{ locator: "Synthetic source" }],
+  gate_on: ["advisory"],
+  concept_links: [],
+  supersedes_item_ids: [id],
+};
+
+async function knowledgeDraftFixture(
+  t: TestContext,
+  {
+    lesson = false,
+    liveRefresh = false,
+    refuse,
+    settleOnRefusal = false,
+  }: {
+    lesson?: boolean;
+    liveRefresh?: boolean;
+    refuse?: () => Response | Promise<Response>;
+    settleOnRefusal?: boolean;
+  } = {},
+) {
+  const proposal = lesson
+    ? { ...knowledgeProposal, knowledge_kind: "lesson", gate_on: [], supersedes_item_ids: [] }
+    : knowledgeProposal;
+  const turn = {
+    ...answeredTurn,
+    idempotency_key: answeredTurn.id,
+    answer: { ...answeredTurn.answer, proposal },
+  };
+  const writes: { idempotency_key: string; action: string; edits?: unknown }[] = [];
+  const requestBodies: string[] = [];
+  let published = !liveRefresh;
+  let receipt: object | null = null;
+  const { page, origin } = await docChatFixture(t, async (request) => {
+    const url = new URL(request.url);
+    switch (url.pathname) {
+      case "/api/engine/doc/conversations":
+        return Response.json({ conversations: [conversation], next_before: null });
+      case detailPath:
+        return Response.json({
+          conversation,
+          turns: [
+            !published
+              ? { ...turn, state: "queued", answer: null }
+              : url.searchParams.get("knowledge_draft") === "1"
+                ? { ...turn, confirmation: receipt }
+                : { ...turn, answer: { ...turn.answer, proposal: null } },
+          ],
+        });
+      case confirmationPath: {
+        assert.equal(request.method, "POST");
+        const raw = await request.text();
+        requestBodies.push(raw);
+        const body: (typeof writes)[number] = JSON.parse(raw);
+        writes.push(body);
+        const refusal = writes.length === 1 && refuse;
+        if (refusal && !settleOnRefusal) return refusal();
+        receipt ??= {
+          kind: "knowledge_draft",
+          action: body.action,
+          status: body.action === "save_draft" ? "draft" : lesson ? "reference" : "approved",
+          item_id: savedId,
+          version: 2,
+          href: knowledgeHref,
+        };
+        return refusal ? refusal() : Response.json({ result: receipt, ...(writes.length > 1 && { replayed: true }) });
+      }
+      default:
+        return Response.json({}, { status: 404 });
+    }
+  });
+  const live = liveRefresh ? await docSocket(page) : undefined;
+  await page.goto(`${origin}/doc-chats?mode=live&chat=${id}`);
+  return {
+    page,
+    writes,
+    requestBodies,
+    card: page.getByRole("region", { name: "Knowledge draft" }),
+    async refreshDraft() {
+      published = true;
+      await live?.notice();
+    },
+  };
+}
+
+test("Doc live refresh reveals a Knowledge draft and reconciles its frozen save", async (t) => {
+  const { page, card, writes, refreshDraft } = await knowledgeDraftFixture(t, {
+    liveRefresh: true,
+    refuse: () => new Response(null, { status: 504 }),
+    settleOnRefusal: true,
+  });
+  await expect(page.getByText(/^Doc is working · /)).toBeVisible();
+  await refreshDraft();
+  await card.getByRole("button", { name: "Save draft for review" }).click();
+  await expect(card.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+  await expect(card.getByRole("textbox", { name: "Title" })).toBeDisabled();
+  await refreshDraft();
+  await expect(page.getByRole("link", { name: "Open Knowledge revision" })).toHaveAttribute("href", knowledgeHref);
+  await expect(card).toHaveCount(0);
+  assert.equal(writes.length, 1);
+});
+
+test("Doc saves only changed knowledge fields and reloads the exact revision receipt", async (t) => {
+  const { page, card, writes } = await knowledgeDraftFixture(t);
+  await expect(card.getByText("Company rule", { exact: true })).toBeVisible({ timeout: 5000 });
+  await expect(card.getByText(/shared Knowledge/)).toBeVisible();
+  await expect(card.getByRole("textbox", { name: "Source name or link" })).toHaveValue("Synthetic source");
+  await expect(card.getByRole("textbox", { name: "Concept", exact: true })).toHaveValue("example_concept");
+  await expect(card.getByRole("checkbox", { name: "Advisory" })).toBeChecked();
+  await expect(card.getByRole("textbox", { name: /Predecessors/ })).toHaveValue(id);
+  assert.equal(writes.length, 0);
+  await card.getByRole("textbox", { name: "Title" }).fill("Edited example guidance");
+  await card.getByRole("textbox", { name: "Notes" }).fill("");
+  await card.getByRole("textbox", { name: /Topics/ }).fill("another_topic");
+  await card.getByRole("textbox", { name: /Predecessors/ }).fill("");
+  await card.getByRole("textbox", { name: "Source name or link" }).fill("Edited synthetic source");
+  await page.reload();
+  await expect(card.getByRole("textbox", { name: "Title" })).toHaveValue("Edited example guidance");
+  await card.getByRole("button", { name: "Save draft for review" }).click();
+  const receipt = page.getByRole("link", { name: "Open Knowledge revision" });
+  await expect(receipt).toHaveAttribute("href", knowledgeHref);
+  const [write] = writes;
+  assert.ok(write);
+  assert.match(write.idempotency_key, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+  assert.deepEqual(write, {
+    idempotency_key: write.idempotency_key,
+    action: "save_draft",
+    edits: {
+      revision: { title: "Edited example guidance", notes: null },
+      topics: ["another_topic"],
+      supersedes_item_ids: [],
+      sources: [{ locator: "Edited synthetic source" }],
+    },
+  });
+  await page.reload();
+  await expect(page.getByText("Saved as draft", { exact: true })).toBeVisible();
+  await expect(receipt).toHaveAttribute("href", knowledgeHref);
+  await expect(card).toHaveCount(0);
+  assert.equal(writes.length, 1);
+});
+
+for (const lesson of [false, true]) {
+  test(`Doc approves a knowledge draft only on explicit selection (${lesson ? "lesson" : "company rule"})`, async (t) => {
+    const { page, card, writes } = await knowledgeDraftFixture(t, { lesson });
+    await expect(card.getByRole("button", { name: "Approve live now" })).toBeVisible();
+    if (lesson) await expect(card.getByText(/historical reference/)).toBeVisible();
+    assert.equal(writes.length, 0);
+    await card.getByRole("button", { name: "Approve live now" }).click();
+    await expect(
+      page.getByText(lesson ? "Saved as historical reference" : "Approved live", { exact: true }),
+    ).toBeVisible();
+    assert.deepEqual(writes, [{ action: "approve_live", idempotency_key: writes[0]?.idempotency_key }]);
+  });
+}
+
+test("Doc keeps the sign of a Knowledge amount typed one character at a time", async (t) => {
+  const { page, card, writes } = await knowledgeDraftFixture(t);
+  const amount = card.getByRole("textbox", { name: "Amount", exact: true });
+  await amount.fill("");
+  await amount.pressSequentially("-0.25");
+  assert.equal(await amount.inputValue(), "-0.25");
+  await card.getByRole("button", { name: "Approve live now" }).click();
+  await expect(page.getByText("Approved live", { exact: true })).toBeVisible();
+  assert.partialDeepStrictEqual(writes[0], { action: "approve_live", edits: { revision: { amount: -0.25 } } });
+});
+
+test("Doc keeps the Knowledge card editable and sends nothing when session storage is full", async (t) => {
+  const { page, card, writes } = await knowledgeDraftFixture(t);
+  let posts = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === confirmationPath) posts++;
+  });
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (this === window.sessionStorage) throw new DOMException("Storage full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    };
+  });
+  const title = card.getByRole("textbox", { name: "Title" });
+  const approve = card.getByRole("button", { name: "Approve live now" });
+  await title.fill("Example edit with full storage");
+  await approve.click();
+  await expect(card.getByRole("alert")).toContainText(/session storage/i, { timeout: 5000 });
+  await expect(title).toHaveValue("Example edit with full storage");
+  await expect(title).toBeEnabled();
+  await expect(approve).toBeEnabled();
+  assert.equal(posts, 0);
+  assert.equal(writes.length, 0);
+});
+
+test("Doc freezes the exact knowledge confirmation through a lost response and retry", async (t) => {
+  const started = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<Response>();
+  t.after(() => result.resolve(new Response(null, { status: 503 })));
+  const { page, card, writes, requestBodies } = await knowledgeDraftFixture(t, {
+    refuse: () => {
+      started.resolve();
+      return result.promise;
+    },
+  });
+  await card.getByRole("textbox", { name: "Notes" }).fill("Updated synthetic notes");
+  await card.getByRole("textbox", { name: /Topics/ }).fill("example_topic, retry_topic");
+  await card.getByRole("button", { name: "Approve live now" }).click();
+  await started.promise;
+  const title = card.getByRole("textbox", { name: "Title" });
+  await expect(title).toBeDisabled();
+  await expect(card.getByRole("button", { name: "Save draft for review" })).toHaveCount(0);
+  result.resolve(new Response(null, { status: 503 }));
+  const reload = card.getByRole("button", { name: "Reload chat" });
+  const retry = card.getByRole("button", { name: "Retry", exact: true });
+  await expect(retry).toBeEnabled();
+  await reload.click();
+  await expect(title).toBeDisabled();
+  await page.route(
+    (url) => url.pathname === confirmationPath,
+    (route) => route.abort(),
+    { times: 1 },
+  );
+  await retry.click();
+  await expect(retry).toBeEnabled();
+  await expect(title).toBeDisabled();
+  await retry.click();
+  await expect(page.getByText("Approved live", { exact: true })).toBeVisible();
+  assert.deepEqual(writes, [writes[0], writes[0]]);
+  assert.equal(requestBodies[0], requestBodies[1]);
+  assert.partialDeepStrictEqual(writes[0], {
+    action: "approve_live",
+    edits: { revision: { notes: "Updated synthetic notes" }, topics: ["example_topic", "retry_topic"] },
+  });
+});
+
+test("Doc reloads a Knowledge receipt when the write committed before the response was lost", async (t) => {
+  const { page, card, writes } = await knowledgeDraftFixture(t, {
+    refuse: () => new Response(null, { status: 504 }),
+    settleOnRefusal: true,
+  });
+  await card.getByRole("button", { name: "Save draft for review" }).click();
+  await card.getByRole("button", { name: "Reload chat" }).click();
+  await expect(page.getByText("Saved as draft", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open Knowledge revision" })).toHaveAttribute("href", knowledgeHref);
+  await expect(card).toHaveCount(0);
+  assert.equal(writes.length, 1);
+});
+
+for (const status of [400, 422]) {
+  test(`Doc keeps knowledge edits after a ${status} and uses a fresh key for the correction`, async (t) => {
+    const invalidTitle = status === 400 ? "" : "Example title to correct";
+    const { page, card, writes } = await knowledgeDraftFixture(t, {
+      refuse: () =>
+        Response.json(
+          { error: "invalid_field_value", fields: [status === 400 ? "edits" : "revision.title"] },
+          { status },
+        ),
+    });
+    const title = card.getByRole("textbox", { name: "Title" });
+    const save = card.getByRole("button", { name: "Save draft for review" });
+    await title.fill(invalidTitle);
+    await save.click();
+    await expect(card.getByRole("alert")).toContainText("Title", { timeout: 5000 });
+    await expect(title).toBeEnabled();
+    await expect(title).toHaveAttribute("aria-invalid", "true");
+    await expect(title).toHaveValue(invalidTitle);
+    assert.partialDeepStrictEqual(writes[0], { edits: { revision: { title: invalidTitle } } });
+    await title.fill("Corrected example");
+    await save.click();
+    await expect(page.getByText("Saved as draft", { exact: true })).toBeVisible();
+    assert.equal(writes.length, 2);
+    assert.notEqual(writes[0]?.idempotency_key, writes[1]?.idempotency_key);
+    assert.partialDeepStrictEqual(writes[1], {
+      action: "save_draft",
+      edits: { revision: { title: "Corrected example" } },
+    });
+  });
+}
+
+for (const code of ["already_confirmed", "version_conflict", "no_proposal", "key_reuse"]) {
+  test(`Doc reloads to reconcile a knowledge confirmation conflict (${code})`, async (t) => {
+    const settled = code === "already_confirmed";
+    const { page, card, writes } = await knowledgeDraftFixture(t, {
+      refuse: () => Response.json({ error: code }, { status: 409 }),
+      settleOnRefusal: settled,
+    });
+    const save = card.getByRole("button", { name: "Save draft for review" });
+    await save.click();
+    await expect(card.getByRole("alert")).toContainText(/Reload/);
+    await expect(card.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
+    await card.getByRole("button", { name: "Reload chat" }).click();
+    if (settled)
+      await expect(page.getByRole("link", { name: "Open Knowledge revision" })).toHaveAttribute("href", knowledgeHref);
+    else await expect(save).toBeEnabled();
+    assert.equal(writes.length, 1);
+  });
+}
 
 for (const scenario of ["note", "next step", "reply", "unavailable"] as const) {
   test(`Doc confirms an edited proposal for ${scenario}`, async (t) => {
@@ -4733,6 +5039,7 @@ async function docEditFixture(
         const body = await request.json();
         writes.push({ path, body });
         if (path !== editPath) return Response.json({}, { status: 404 });
+        assert.equal(new URL(request.url).searchParams.get("knowledge_draft"), "1");
         if (pending) {
           const review = (error: string, review_token: string, pending_turns: (typeof workingQuestion)[]) =>
             Response.json({ error, review_token, pending_turns }, { status: 409 });
