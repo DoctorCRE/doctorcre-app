@@ -57,6 +57,7 @@ export const UI_ENTRIES = {
   'ui-action': 'action-link',
   'ui-call': 'call-review',
   'ui-board': 'deal-room-board',
+  'ui-deals-board-controls': 'deals-board-controls',
   'ui-automatic-phase-undo': 'automatic-phase-undo',
   'ui-agenda': 'deal-room-agenda',
   'ui-monday-review': 'monday-review',
@@ -96,6 +97,9 @@ export const UI_ENTRIES = {
   'ui-deal-room-forms': 'deal-room-forms',
   'ui-name-match': 'name-match',
   'ui-party-editor': 'party-editor',
+  'ui-date-reminder-settings': 'date-reminder-settings',
+  'ui-since-last-visit': 'since-last-visit',
+  'ui-deal-field-history': 'deal-field-history',
 };
 export const isUiAsset = path => path === 'public-shell/sw.js' || /^js\/ui-[^/]*\.generated\.js$/.test(path);
 

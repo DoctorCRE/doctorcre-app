@@ -229,7 +229,7 @@ export function mountAppLayout(root, host, pathname) {
   win.requestAnimationFrame(showSelectedTab);
   phone.addEventListener('change', showSelectedTab);
   tabs.addEventListener('keydown', event => {
-    if (event.target.closest('[role="tablist"]') || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+    if (event.defaultPrevented || event.target.closest('[role="tablist"]') || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
     const items = [...tabs.querySelectorAll('a,button')].filter(n => !n.disabled && n.getClientRects().length);
     const i = items.indexOf(root.activeElement); if (i < 0) return;
     event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (i + (event.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length;

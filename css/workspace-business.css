@@ -818,3 +818,18 @@ html[data-vendor-territory-tiles] .business-shell:has(.vendor-territories:not([h
 @media (hover: hover) and (pointer: fine) {
   .record-item:not(:hover, :focus-within) > .directory-select:not(:has(:checked)) { opacity: 0; }
 }
+
+.reopen-record { min-height: 32px; padding: 0 var(--space-3); border: var(--hairline-width) solid var(--hairline-strong); border-radius: var(--radius-2); background: var(--surface-2); color: var(--fg); font: inherit; font-size: var(--font-size-1); white-space: nowrap; cursor: pointer; }
+.reopen-record:hover { background: var(--surface-3); }
+.reopen-record:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
+.reopen-record[hidden] { display: none; }
+@media (max-width: 767px), (hover: none) and (pointer: coarse) {
+  .reopen-record { min-height: var(--touch); }
+}
+
+body[data-record-view="page"] :is(.search-dock, #chipBar, #vendorTerritories, .result-column) { display: none; }
+body[data-record-view="page"] .app-layout-main { padding-inline-end: var(--pad); }
+body[data-record-view="page"].has-app-layout aside#recordPanel.record-card,
+body[data-record-view="page"] aside#recordPanel.record-card { position: static; inset: auto; width: 100%; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
+body[data-record-view="page"] .record-card .panel-back { display: inline-flex; grid-row: 1; align-items: center; justify-self: start; min-height: var(--touch); color: var(--fg-muted); font-size: var(--font-size-2); text-decoration: none; }
+body[data-record-view="page"] .record-card .panel-back::before { content: "‹" / ""; margin-inline-end: var(--space-2); font-size: var(--font-size-3); }

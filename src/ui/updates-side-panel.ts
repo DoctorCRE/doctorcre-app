@@ -10,6 +10,7 @@ type RequestJson = (path: string, init?: RequestInit) => Promise<unknown>;
 type Options = {
   partner: string;
   request: RequestJson;
+  visitRequest?: (path: string, init: RequestInit) => Promise<Response>;
   renderHost(url: URL): void;
   refresh(): Promise<void>;
   restoreExtent(extent: number): Promise<void>;
@@ -129,7 +130,15 @@ function askLabel(ask: PartnerAsk) {
         : "Open assigned step";
 }
 
-export function mountUpdatesPanel({ partner, request, renderHost, refresh, restoreExtent, onSessionEnd }: Options) {
+export function mountUpdatesPanel({
+  partner,
+  request,
+  visitRequest,
+  renderHost,
+  refresh,
+  restoreExtent,
+  onSessionEnd,
+}: Options) {
   const main = document.getElementById("main");
   const panel = document.getElementById("updateRecord");
   const reopen = document.getElementById("reopenUpdate");
@@ -151,6 +160,7 @@ export function mountUpdatesPanel({ partner, request, renderHost, refresh, resto
   let saving = false;
   let askDraft: HTMLTextAreaElement | null = null;
   let currentHost = new URL(location.href);
+  let restoring: { href: string; extent: number; done: Promise<void> } | null = null;
   const rowOf = (id: string | null) => (id ? main.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`) : null);
   const extent = () => feedList.querySelectorAll(".update-row[data-row]").length;
 
@@ -392,17 +402,37 @@ export function mountUpdatesPanel({ partner, request, renderHost, refresh, resto
       };
     },
     restorePosition(position) {
+      const current = currentHost.href;
       function restore() {
+        if (currentHost.href !== current) return;
         const host = pageScroller();
         if (host) host.scrollTop = position.scroll.host ?? 0;
         feedList.scrollTop = position.scroll.feed ?? 0;
         activityList.scrollTop = position.scroll.activity ?? 0;
       }
       restore();
-      if (position.loadedExtent > extent()) void restoreExtent(position.loadedExtent).then(restore);
+      if (position.loadedExtent <= extent()) return;
+      if (restoring?.href === current && restoring.extent >= position.loadedExtent) {
+        void restoring.done.then(restore);
+        return;
+      }
+      const done = restoreExtent(position.loadedExtent).then(restore);
+      const active = { href: current, extent: position.loadedExtent, done };
+      restoring = active;
+      void done.finally(() => {
+        if (restoring === active) restoring = null;
+      });
     },
     focusTargets(returnKey) {
       const row = rowOf(returnKey);
+      if (!row && returnKey && restoring?.href === currentHost.href) {
+        const current = currentHost.href;
+        void restoring.done.then(() => {
+          if (currentHost.href === current && document.activeElement === heading) {
+            rowOf(returnKey)?.querySelector<HTMLElement>(".row-toggle")?.focus({ preventScroll: true });
+          }
+        });
+      }
       return { control: row?.querySelector<HTMLElement>(".row-toggle") ?? null, row, heading };
     },
     editor() {
@@ -419,6 +449,7 @@ export function mountUpdatesPanel({ partner, request, renderHost, refresh, resto
         },
       };
     },
+    ...(visitRequest ? { visitRequest } : {}),
     read: readRecord,
   });
 
@@ -441,7 +472,7 @@ export function mountUpdatesPanel({ partner, request, renderHost, refresh, resto
   return {
     canOpen: (kind: string, id: string, href: string) => selectionFor(kind, id, href) !== null,
     visit(url: URL) {
-      return controller.visitHost(url.href);
+      return controller.visitHost(url.pathname + url.search + url.hash);
     },
     open(kind: string, id: string, href: string) {
       const exact = selectionFor(kind, id, href);

@@ -806,3 +806,92 @@ test("Standing job DELETE forwards only the partner route with its version and w
   assert.equal((await remove(path)).status, 204);
   assert.deepEqual(forwarded, [["DELETE", path, { version: 7 }]]);
 });
+
+test("Deal Workbench and Side Panel engine routes forward cleanly with session and CSRF headers", async () => {
+  const dealId = "00000000-0000-4000-8000-000000000011";
+  const docId = "00000000-0000-4000-8000-000000000012";
+  const commentId = "00000000-0000-4000-8000-000000000013";
+  const receiptId = "00000000-0000-4000-8000-000000000014";
+  const cookie = "__Host-doctorcre_session=fixture";
+  const csrf = "fixture-csrf";
+  const routes = [
+    ["GET", "/api/engine/preferences/contract-date-warnings"],
+    ["POST", "/api/engine/preferences/contract-date-warnings"],
+    ["GET", `/api/engine/deals/${dealId}/field-history`],
+    ["POST", `/api/engine/deals/${dealId}/field-restore`],
+    ["POST", `/api/engine/deals/${dealId}/field-restore/${receiptId}/undo`],
+    ["GET", `/api/engine/deals/${dealId}/documents/${docId}/comments`],
+    ["POST", `/api/engine/deals/${dealId}/documents/${docId}/comments`],
+    ["POST", `/api/engine/deals/${dealId}/documents/${docId}/comments/${commentId}/edit`],
+    ["POST", `/api/engine/deals/${dealId}/documents/${docId}/comments/${commentId}/delete`],
+    ["POST", `/api/engine/deals/${dealId}/documents/${docId}/notes`],
+    ["POST", `/api/engine/deals/${dealId}/document-comments/email-draft`],
+    ["GET", "/api/engine/deals/step-owners"],
+    ["GET", `/api/engine/records/deal/${dealId}/visits`],
+    ["POST", `/api/engine/records/deal/${dealId}/visits`],
+    ["GET", `/api/engine/records/lead/${dealId}/visits`],
+    ["GET", `/api/engine/records/client/${dealId}/visits`],
+    ["GET", `/api/engine/records/vendor/${dealId}/visits`],
+  ];
+  const forwarded = [];
+  const env = {
+    ...environment(),
+    PARTNER_SIGN_IN: "engine",
+    PARTNER_APP: {
+      async fetch(req) {
+        forwarded.push([req.method, new URL(req.url).pathname, req.headers.get("cookie"), req.headers.get("x-carr-csrf")]);
+        return Response.json({ ok: true });
+      },
+    },
+  };
+  for (const [method, path] of routes) {
+    const headers = {
+      cookie,
+      ...(method === "POST" ? { "content-type": "application/json", "x-carr-csrf": csrf } : {}),
+    };
+    const response = await handleDoctorcreRequest(request(path, {
+      method,
+      headers,
+      ...(method === "POST" ? { body: "{}" } : {}),
+    }), env);
+    assert.equal(response.status, 200, `${method} ${path}`);
+    assert.deepEqual(await response.json(), { ok: true }, `${method} ${path}`);
+    assert.deepEqual(forwarded.at(-1), [method, path, cookie, method === "POST" ? csrf : null], `${method} ${path}`);
+  }
+  assert.equal(forwarded.length, routes.length);
+});
+
+test("field-restore routes stay gated behind deals-saves-from-engine under legacy sign-in", async () => {
+  const dealId = "00000000-0000-4000-8000-000000000011";
+  const receiptId = "00000000-0000-4000-8000-000000000014";
+  let forwarded = 0;
+  const switches = new Map([["deals-from-engine", "on"], ["deals-saves-from-engine", "off"]]);
+  const env = {
+    ...environment(),
+    ENGINE_ROUTING: { get: async (key) => switches.get(key) ?? null },
+    ENGINE: {
+      async fetch() {
+        forwarded += 1;
+        return Response.json({ ok: true });
+      },
+    },
+  };
+  for (const path of [
+    `/api/engine/deals/${dealId}/field-restore`,
+    `/api/engine/deals/${dealId}/field-restore/${receiptId}/undo`,
+  ]) {
+    const blocked = await handleDoctorcreRequest(request(path, { method: "POST", body: "{}" }), env);
+    assert.equal(blocked.status, 404, `blocked ${path}`);
+  }
+  assert.equal(forwarded, 0);
+
+  switches.set("deals-saves-from-engine", "on");
+  for (const path of [
+    `/api/engine/deals/${dealId}/field-restore`,
+    `/api/engine/deals/${dealId}/field-restore/${receiptId}/undo`,
+  ]) {
+    const allowed = await handleDoctorcreRequest(request(path, { method: "POST", body: "{}" }), env);
+    assert.equal(allowed.status, 200, `allowed ${path}`);
+  }
+  assert.equal(forwarded, 2);
+});

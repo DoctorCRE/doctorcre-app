@@ -412,6 +412,7 @@ for (const width of [390, 1440])
       await page.getByRole("button", { name: "Views", exact: true }).click({ timeout: 5000 });
       await dialog.getByRole("textbox", { name: "View name" }).fill(name);
       await dialog.getByRole("button", { name: "Save current view" }).click();
+      await dialog.getByText("View saved on this device.", { exact: true }).waitFor();
       await dialog.getByRole("button", { name, exact: true }).waitFor();
     }
     await page.goto(`${origin}/clients`);

@@ -1,4 +1,6 @@
 import * as z from "zod";
+import { hasOpenModal, isReopenRecordShortcut } from "./keyboard-shortcuts.ts";
+import { mountSinceLastVisit, type SinceLastVisitHandle } from "./since-last-visit.tsx";
 
 type RecordKind = "deal" | "lead" | "client" | "vendor";
 type Reference<Kind extends string = string> = { kind: Kind; id: string };
@@ -78,6 +80,7 @@ type Options = {
   };
   editor(): Editor;
   escapeOwned?(selection: PanelSelection | null): boolean;
+  visitRequest?(path: string, init: RequestInit): Promise<Response>;
   read(selection: PanelSelection, context: { mode: Mode; partner: string; signal: AbortSignal }): Promise<PanelRead>;
 };
 
@@ -219,7 +222,9 @@ export function mountRecordPanel(options: Options) {
 
   const header = document.createElement("header");
   const title = document.createElement("h1");
+  const visitHost = document.createElement("div");
   const body = document.createElement("div");
+  let sinceLastVisit: SinceLastVisitHandle | null = null;
   const close = button(document, "Close record", () => {
     void closeRecord();
   });
@@ -236,9 +241,18 @@ export function mountRecordPanel(options: Options) {
   title.id = `${panel.id || "record-panel"}-title`;
   panel.setAttribute("aria-labelledby", title.id);
   panel.classList.add("shared-record-panel");
+  visitHost.className = "shared-record-panel-visit";
+  visitHost.hidden = true;
   body.className = "shared-record-panel-body";
   header.append(title, expand, returnButton, close);
-  panel.replaceChildren(header, body);
+  panel.replaceChildren(header, visitHost, body);
+
+  function disposeVisit() {
+    sinceLastVisit?.dispose();
+    sinceLastVisit = null;
+    visitHost.replaceChildren();
+    visitHost.hidden = true;
+  }
 
   function store(next: Entry, method: "pushState" | "replaceState", keepPanelState = true) {
     const other: unknown = history.state;
@@ -250,7 +264,7 @@ export function mountRecordPanel(options: Options) {
   }
 
   const hostKey = (path: string) => options.hostFor(url(path)).key;
-  const modalOpen = () => Boolean(document.querySelector("dialog:modal"));
+  const modalOpen = () => hasOpenModal(document);
 
   function availableSlot() {
     if (!partner || leaving || selection.mode !== "host" || modalOpen()) return null;
@@ -258,12 +272,14 @@ export function mountRecordPanel(options: Options) {
   }
 
   function refreshReopen() {
-    reopenButton.hidden = !availableSlot();
+    const nextHidden = !availableSlot();
+    if (reopenButton.hidden !== nextHidden) reopenButton.hidden = nextHidden;
   }
 
   function renderFrame() {
     host.hidden = selection.mode === "page";
     if (selection.mode === "host") {
+      disposeVisit();
       panel.close();
       return;
     }
@@ -279,6 +295,7 @@ export function mountRecordPanel(options: Options) {
 
   async function loadRecord() {
     read?.abort();
+    disposeVisit();
     expand.hidden = true;
     body.replaceChildren();
     if (selection.mode === "host" || !partner || leaving) return;
@@ -299,6 +316,23 @@ export function mountRecordPanel(options: Options) {
       title.textContent = result.title;
       result.render(body);
       expand.hidden = selection.mode !== "beside" || selection.selection.parent.kind === "home_item";
+      const parent = selection.selection.parent;
+      if (
+        options.visitRequest &&
+        panel.open &&
+        !leaving &&
+        parent.kind !== "home_item" &&
+        z.guid().safeParse(parent.id).success
+      ) {
+        visitHost.hidden = false;
+        sinceLastVisit = mountSinceLastVisit(visitHost, {
+          recordKind: parent.kind,
+          recordId: parent.id,
+          mode: selection.mode === "page" ? "overview" : "beside",
+          visible: panel.open,
+          request: options.visitRequest,
+        });
+      }
     } catch {
       if (current.signal.aborted) return;
       body.replaceChildren(retry);
@@ -601,19 +635,7 @@ export function mountRecordPanel(options: Options) {
       void closeRecord();
       return;
     }
-    if (
-      event.metaKey &&
-      event.shiftKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      event.key.toLowerCase() === "t" &&
-      !(
-        event.target instanceof Element &&
-        event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")
-      ) &&
-      options.editor().kind === "clean" &&
-      availableSlot()
-    ) {
+    if (isReopenRecordShortcut(event, document) && options.editor().kind === "clean" && availableSlot()) {
       event.preventDefault();
       reopen();
     }
@@ -648,6 +670,7 @@ export function mountRecordPanel(options: Options) {
       confirmation = null;
       lastClosed = null;
       read?.abort();
+      disposeVisit();
       refreshReopen();
     },
     subscription,
@@ -662,6 +685,18 @@ export function mountRecordPanel(options: Options) {
     },
     subscription,
   );
+
+  const modalObserver = document.body
+    ? new win.MutationObserver((records) => {
+        if (records.some((record) => record.target !== reopenButton)) refreshReopen();
+      })
+    : null;
+  modalObserver?.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["open", "aria-modal", "hidden"],
+  });
 
   if (entry.path !== initialPath || selection.mode !== "host") store(entry, "replaceState");
   show(entry);
@@ -694,8 +729,10 @@ export function mountRecordPanel(options: Options) {
     },
     dispose() {
       leaving = true;
+      modalObserver?.disconnect();
       subscribe.abort();
       read?.abort();
+      disposeVisit();
       lastClosed = null;
       panel.close();
       host.hidden = false;

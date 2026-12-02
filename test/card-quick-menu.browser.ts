@@ -668,13 +668,14 @@ test("directory row menus copy the exact record link without opening the row", a
       const trigger = row.getByRole("button", { name: "Quick actions" });
       await trigger.tap({ timeout: 5000 });
       const menu = page.getByRole("menu");
-      assert.deepEqual(await menu.getByRole("menuitem").allInnerTexts(), ["Copy link"]);
+      assert.deepEqual(await menu.getByRole("menuitem").allInnerTexts(), ["Open beside", "Open as page", "Copy link"]);
       await page.keyboard.press("Escape");
       assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
       await trigger.press("Shift+F10");
       await menu.getByRole("menuitem", { name: "Copy link" }).click();
       assert.deepEqual(copied, [`${server.origin}/${kind}?record=${id}`]);
       assert.equal(new URL(page.url()).searchParams.has("record"), false);
+      assert.equal(new URL(page.url()).searchParams.has("beside"), false);
       assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
       await row.locator(".row-fact:visible .fact-value").first().click({ button: "right" });
       await menu.waitFor();
@@ -686,10 +687,108 @@ test("directory row menus copy the exact record link without opening the row", a
   }
 });
 
-test("the lead quick menu uses the existing stage review and exact link", async (t) => {
+test("directory row actions open beside and as page while preserving linked-name preview", async (t) => {
+  const server = await startWorkerFixture({
+    assets: await appAssetSnapshot(),
+    env: { APP_ENV: "fixture", CARR: { fetch: async () => new Response("synthetic") } },
+  });
+  t.after(() => server.close());
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+
+  for (const kind of ["clients", "vendors"] as const) {
+    const singular = kind === "clients" ? "client" : "vendor";
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      hasTouch: true,
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    try {
+      await page.route("https://**", (route) => route.abort());
+      await page.route("**/api/v1/business/**", (route) =>
+        route.fulfill({ json: directoryFixture(route.request().url()) }),
+      );
+      await page.goto(`${server.origin}/${kind}?all=true&owner=joe`);
+      const row = page.locator(".record-item").first();
+      const rowLink = row.locator("a.record-row");
+      await rowLink.waitFor();
+      const id = await rowLink.getAttribute("data-record-id");
+      const nameText = (await row.locator(".row-name").textContent())?.trim() ?? "";
+      assert.ok(id && nameText);
+      const trigger = row.getByRole("button", { name: "Quick actions" });
+      const menu = page.getByRole("menu");
+
+      // Linked-name right-click and touch long-press stay out of Quick actions (Q14).
+      const name = row.locator(".row-name");
+      await name.click({ button: "right" });
+      assert.equal(await menu.count(), 0, "right-click on linked name preserves native menu");
+      const nameBox = await name.boundingBox();
+      assert.ok(nameBox);
+      const cdp = await context.newCDPSession(page);
+      const namePoint = { x: Math.round(nameBox.x + nameBox.width / 2), y: Math.round(nameBox.y + nameBox.height / 2) };
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [namePoint] });
+      await page.waitForTimeout(700);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      assert.equal(await menu.count(), 0, "long-press on linked name preserves preview");
+
+      // Keyboard ContextMenu / Shift+F10 on the focused row link itself opens Quick actions.
+      await rowLink.focus();
+      await page.keyboard.press("Shift+F10");
+      await menu.waitFor();
+      assert.deepEqual(await menu.getByRole("menuitem").allInnerTexts(), ["Open beside", "Open as page", "Copy link"]);
+      await page.keyboard.press("Escape");
+      assert.equal(await menu.count(), 0);
+      assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
+
+      // Open beside preserves exact kind/ID and host query, opens panel beside table, and focuses title.
+      await trigger.click();
+      await menu.getByRole("menuitem", { name: "Open beside", exact: true }).click();
+      await page.waitForURL((url) => url.searchParams.get("beside") === `${singular}:${id}`);
+      assert.equal(new URL(page.url()).searchParams.get("owner"), "joe");
+      const title = page.locator("#recordTitle");
+      await title.waitFor();
+      await page.waitForFunction(
+        (expected) => document.querySelector("#recordTitle")?.textContent === expected,
+        nameText,
+      );
+      assert.equal(await title.evaluate((node) => node === document.activeElement), true);
+      assert.equal(await page.locator("body").getAttribute("data-record-view"), null);
+      await page.locator("#recordClose").click();
+      await page.locator("#recordPanel").waitFor({ state: "hidden" });
+      assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
+
+      // Open as page uses the exact full-page route and returns cleanly on Back.
+      await trigger.click();
+      await menu.getByRole("menuitem", { name: "Open as page", exact: true }).click();
+      await page.waitForURL(
+        (url) => url.searchParams.get("record") === id && url.searchParams.get("record-view") === "page",
+      );
+      await page.waitForFunction(
+        (expected) => document.querySelector("#recordTitle")?.textContent === expected,
+        nameText,
+      );
+      assert.equal(await page.locator("body").getAttribute("data-record-view"), "page");
+      assert.equal(await title.evaluate((node) => node === document.activeElement), true);
+      await page.goBack();
+      await page.waitForURL((url) => url.searchParams.get("all") === "true" && !url.searchParams.has("record"));
+      await page.locator("#recordPanel").waitFor({ state: "hidden" });
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("the lead quick menu offers Open beside and Open as page alongside existing actions", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 960 },
+    hasTouch: true,
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  const page = await context.newPage();
   const copied: string[] = [];
   await page.exposeFunction("captureCopiedLink", (value: string) => copied.push(value));
   await page.addInitScript(() =>
@@ -699,12 +798,56 @@ test("the lead quick menu uses the existing stage review and exact link", async 
   await page.goto("http://localhost/leads");
   const card = page.locator(".lead-card").first();
   const id = await card.getAttribute("data-lead-id");
+  assert.ok(id);
   const trigger = card.getByRole("button", { name: "Quick actions" });
-  await trigger.press("Shift+F10", { timeout: 5000 });
   const menu = page.getByRole("menu");
+
+  // Keyboard shortcut on trigger opens menu with Open beside, Open as page, Copy link, Move phase.
+  await trigger.press("Shift+F10", { timeout: 5000 });
+  assert.deepEqual(await menu.getByRole("menuitem").allInnerTexts(), [
+    "Open beside",
+    "Open as page",
+    "Copy link",
+    "Move phase",
+  ]);
+  await page.keyboard.press("Escape");
+  assert.equal(await menu.count(), 0);
+  assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
+
+  // Copy link copies exact URL without opening detail.
+  await trigger.press("Shift+F10");
   await menu.getByRole("menuitem", { name: "Copy link" }).click();
   assert.deepEqual(copied, [`http://localhost/leads?lead=${id}`]);
   assert.equal(await page.locator("#leadDetail").isVisible(), false);
+
+  // Open beside opens the lead beside the board with exact URL and title focus, Escape closes and restores trigger focus.
+  await trigger.tap();
+  await menu.getByRole("menuitem", { name: "Open beside", exact: true }).click();
+  await page.waitForURL((url) => url.searchParams.get("beside") === `lead:${id}`);
+  const detail = page.locator("#leadDetail");
+  await detail.waitFor({ state: "visible" });
+  assert.equal(await detail.getAttribute("data-view"), "beside");
+  assert.equal(await detail.evaluate((node) => node.matches(":modal")), false);
+  await page.locator("#detailStage").waitFor();
+  assert.equal(await page.locator("#detailTitle").evaluate((node) => node === document.activeElement), true);
+  await page.keyboard.press("Escape");
+  await detail.waitFor({ state: "hidden" });
+  assert.equal(new URL(page.url()).searchParams.has("beside"), false);
+  assert.equal(await trigger.evaluate((node) => node === document.activeElement), true);
+
+  // Open as page opens the lead in full-page mode with exact URL and returns to board on Back.
+  await trigger.click();
+  await menu.getByRole("menuitem", { name: "Open as page", exact: true }).click();
+  await page.waitForURL((url) => url.searchParams.get("lead") === id && url.searchParams.get("record-view") === "page");
+  await detail.waitFor({ state: "visible" });
+  assert.equal(await detail.getAttribute("data-view"), "page");
+  assert.equal(await detail.evaluate((node) => node.matches(":modal")), false);
+  assert.equal(await page.locator("#detailTitle").evaluate((node) => node === document.activeElement), true);
+  await page.goBack();
+  await detail.waitFor({ state: "hidden" });
+  assert.equal(new URL(page.url()).searchParams.has("record-view"), false);
+
+  // Move phase still focuses #detailStage and opens the existing stage review.
   await trigger.click();
   await menu.getByRole("menuitem", { name: "Move phase" }).click();
   const stage = page.locator("#detailStage");
@@ -714,12 +857,30 @@ test("the lead quick menu uses the existing stage review and exact link", async 
   await stage.selectOption("qualified");
   await page.locator("#stageDialog").waitFor();
   await page.getByRole("button", { name: "Cancel stage change" }).click();
+  await detail.waitFor({ state: "hidden" });
 
+  // Linked-name right-click and touch long-press stay out of Quick actions (Q14).
   const name = card.locator(".lead-open span");
   await name.click({ button: "right" });
   assert.equal(await menu.count(), 0, "a press on the linked name stays out of Quick actions");
+  const nameBox = await name.boundingBox();
+  assert.ok(nameBox);
+  const cdp = await context.newCDPSession(page);
+  const namePoint = { x: Math.round(nameBox.x + nameBox.width / 2), y: Math.round(nameBox.y + nameBox.height / 2) };
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [namePoint] });
+  await page.waitForTimeout(700);
+  assert.equal(await menu.count(), 0, "a touch long-press on the linked name stays out of Quick actions");
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+
+  // Click-away dismisses menu without opening the lead, and normal card click still opens the lead.
   const meta = await card.locator(".work-card-meta").boundingBox();
   assert.ok(meta);
+  await page.mouse.click(meta.x + meta.width / 2, meta.y + meta.height / 2, { button: "right" });
+  await menu.waitFor();
+  await page.locator("#leadSearch").click();
+  await menu.waitFor({ state: "hidden" });
+  assert.equal(await detail.isVisible(), false);
   await page.mouse.click(meta.x + meta.width / 2, meta.y + meta.height / 2);
-  await page.locator("#leadDetail").waitFor();
+  await detail.waitFor({ state: "visible" });
 });

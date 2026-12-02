@@ -334,7 +334,7 @@ test("a phone vendor card removes the territory and table controls from keyboard
   await expect(first).toBeFocused();
   await quiet.focus();
   await expect(quiet).toBeFocused();
-  await expectVendorScreen(page, expected);
+  await expectVendorScreen(page, screenFor(marketRoster, { view: banking, layout: "phone", reopen: true }));
 });
 
 for (const width of [390, 1440])

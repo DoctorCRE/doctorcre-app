@@ -4,6 +4,7 @@ import { mountEngineDirectorySelection } from "./ui-directory-selection.generate
 import { quickAddParty } from "./ui-quick-add.generated.js";
 import { privateSession, sessionFetch } from "./private-session.js";
 import { mountSavedListViews } from "./ui-saved-list-views.generated.js";
+import { createReopenLastRecord } from "./ui-keyboard-shortcuts.generated.js";
 import { bindCardQuickMenu, dismissCardQuickMenu } from "./ui-card-menu.generated.js";
 import { directoryTilePlaceholderHtml } from "./ui-page-placeholders.generated.js";
 import { BUSINESS_TIME_ZONE } from './business-date.js';
@@ -86,6 +87,7 @@ const dom = {
   panelActions: document.querySelector("#recordActions"),
   panelMore: document.querySelector("#recordMore"),
   panelStatus: document.querySelector("#recordStatus"),
+  panelSinceLastVisit: document.querySelector("#recordSinceLastVisit"),
   panelBody: document.querySelector("#recordBody"),
   panelClose: document.querySelector("#recordClose"),
   navClients: document.querySelector("#navClients"),
@@ -107,11 +109,15 @@ phoneWidth.addEventListener("change", event => {
 
 const directoryViews = [...document.querySelectorAll("[data-directory-view]")];
 let savedViewsTrigger;
+let reopenLastRecord = null;
+let pageOriginHref = null;
+let lastHistoryIndex = window.navigation?.currentEntry?.index ?? null;
 function showDirectoryView(name) {
   document.body.dataset.directoryView = name;
   if (savedViewsTrigger) savedViewsTrigger.hidden = name !== "list";
   if (name === "meetings") renderVendorTerritories();
   for (const button of directoryViews) button.setAttribute("aria-pressed", String(button.dataset.directoryView === name));
+  reopenLastRecord?.refresh();
 }
 
 const scopeButtons = dom.scopeSwitch ? [...dom.scopeSwitch.querySelectorAll("[data-owner]")] : [];
@@ -1233,7 +1239,7 @@ async function loadTiles() {
 
 const FOCUSABLE = 'summary, a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-function panelIsModal() { return Boolean(view.recordId) && phoneWidth.matches; }
+function panelIsModal() { return Boolean(view.recordId) && view.recordView !== "page" && phoneWidth.matches; }
 
 const panelBackground = new Map();
 
@@ -1268,12 +1274,15 @@ function updatePanelBackground(modal, backdrop) {
 
 function applyPanelModality() {
   if (!dom.panel) return;
+  const pageMode = Boolean(view.recordId) && view.recordView === "page";
   const modal = panelIsModal();
-  document.body.toggleAttribute("data-card-open", Boolean(view.recordId) && !modal);
+  if (pageMode) document.body.dataset.recordView = "page";
+  else delete document.body.dataset.recordView;
+  document.body.toggleAttribute("data-card-open", Boolean(view.recordId) && !modal && !pageMode);
   const backdrop = document.querySelector('#recordBackdrop');
   backdrop.hidden = !modal;
   document.body.classList.toggle('record-open', modal);
-  dom.panel.setAttribute("role", modal ? "dialog" : "complementary");
+  dom.panel.setAttribute("role", modal ? "dialog" : pageMode ? "region" : "complementary");
   if (modal) dom.panel.setAttribute("aria-modal", "true");
   else dom.panel.removeAttribute("aria-modal");
   updatePanelBackground(modal, backdrop);
@@ -1435,11 +1444,60 @@ async function loadRole(id, ruling = null) {
 }
 
 let vendorSharedNote;
+let panelSinceLastVisit = null;
+let panelSinceLastVisitGen = 0;
+
+function disposeSinceLastVisit() {
+  ++panelSinceLastVisitGen;
+  panelSinceLastVisit?.handle?.dispose();
+  panelSinceLastVisit = null;
+  if (dom.panelSinceLastVisit) {
+    dom.panelSinceLastVisit.replaceChildren();
+    dom.panelSinceLastVisit.hidden = true;
+  }
+}
+
+function syncSinceLastVisit(recordId) {
+  const host = dom.panelSinceLastVisit;
+  const session = privateSession();
+  if (!host || !session?.engineSignIn || session.revoked || view.signedOut || dom.panel?.hidden || !UUID.test(recordId ?? "")) {
+    disposeSinceLastVisit();
+    return;
+  }
+  const recordKind = view.dataset === "vendors" ? "vendor" : "client";
+  const mode = view.recordView === "page" ? "overview" : "beside";
+  const key = `${recordKind}:${recordId}`;
+  if (panelSinceLastVisit?.key === key) {
+    panelSinceLastVisit.handle?.update({ mode, visible: !dom.panel.hidden });
+    return;
+  }
+  disposeSinceLastVisit();
+  const gen = ++panelSinceLastVisitGen;
+  panelSinceLastVisit = { key, handle: null };
+  void import("./ui-since-last-visit.generated.js").then(({ mountSinceLastVisit }) => {
+    if (gen !== panelSinceLastVisitGen || session.revoked || view.signedOut || dom.panel?.hidden || view.recordId !== recordId) return;
+    host.hidden = false;
+    panelSinceLastVisit = {
+      key,
+      handle: mountSinceLastVisit(host, {
+        recordKind,
+        recordId,
+        mode,
+        visible: !dom.panel.hidden,
+        request: sessionFetch,
+      }),
+    };
+  }).catch(() => {});
+}
+
+window.addEventListener("doctorcre-session-invalidated", disposeSinceLastVisit);
+
 function renderRecordPanel() {
   if (!dom.panel) return;
   const { record, dataset } = view;
   if (!view.signedOut) capturePanelState();
   if (!view.recordId) {
+    disposeSinceLastVisit();
     clearCardSection();
     closePanelMenu();
     dom.panelTitle?.classList.remove("full");
@@ -1460,6 +1518,7 @@ function renderRecordPanel() {
   paintPanelHead();
   // A known sign-out empties the panel before anything else can render from it.
   if (view.signedOut) {
+    disposeSinceLastVisit();
     if (dom.panelTitle) dom.panelTitle.textContent = "Your session has ended";
     if (dom.panelBody) {
       dom.panelBody.innerHTML = `<p class="attention-copy">${escapeHtml(refusalCopy("AUTHENTICATION_REQUIRED"))}</p><a class="action primary-action" href="/auth/login?return_to=${encodeURIComponent(currentHref())}">Sign in</a>`;
@@ -1467,12 +1526,19 @@ function renderRecordPanel() {
     return;
   }
   if (record.status === "loading") {
+    disposeSinceLastVisit();
     if (dom.panelTitle) dom.panelTitle.textContent = "Opening…";
     if (dom.panelBody) dom.panelBody.innerHTML = '<p class="attention-copy">Opening this record.</p><div class="skeleton-line"></div><div class="skeleton-line short"></div>';
     return;
   }
   if (record.status !== "ready" || !record.payload) {
-    if (dom.panelTitle) dom.panelTitle.textContent = record.code === "RECORD_NOT_FOUND" ? "Not here" : "This did not load";
+    disposeSinceLastVisit();
+    const unavailableTitle = record.code === "RECORD_NOT_FOUND"
+      ? "Not here"
+      : record.code === "AUTHORIZATION_REFUSED" || record.code === "TENANT_SCOPE_REFUSED"
+        ? "Record unavailable"
+        : "This did not load";
+    if (dom.panelTitle) dom.panelTitle.textContent = unavailableTitle;
     if (dom.panelBody) dom.panelBody.innerHTML = `<p class="attention-copy">${escapeHtml(refusalCopy(record.code))}</p><button type="button" class="action secondary-action" data-retry="record" aria-label="Refresh" title="Refresh"><span aria-hidden="true">↻</span></button>`;
     return;
   }
@@ -1550,6 +1616,7 @@ function renderRecordPanel() {
     const note = dom.panelBody.querySelector(".client-note > p");
     if (note) note.nextElementSibling.hidden = !note.nextElementSibling.open && note.scrollHeight <= note.clientHeight;
   }
+  syncSinceLastVisit(view.recordId);
 }
 
 function clientActivityList(rows) {
@@ -1628,6 +1695,8 @@ async function loadActivity(id, record) {
  * generations — and repaints as signed out.
  */
 function expireNow() {
+  reopenLastRecord?.clear();
+  pageOriginHref = null;
   vendorSharedNote = null;
   clearVendorMeetings();
   clearCardSection();
@@ -1790,8 +1859,10 @@ async function loadRecord(id, { focusOnOpen = false, relationshipRuling = null }
     if (response.status === 401) return expireNow();
     if (!response.ok) {
       const failure = await response.json().catch(() => ({}));
-      if (isSessionExpiry(response.status, failure.error)) return expireNow();
-      return settle("error", failure.error || "INTERNAL_ERROR");
+      const rawError = typeof failure?.error === "string" ? failure.error : failure?.error?.code;
+      if (isSessionExpiry(response.status, rawError)) return expireNow();
+      const fallbackCode = response.status === 404 ? "RECORD_NOT_FOUND" : response.status === 403 ? "AUTHORIZATION_REFUSED" : "INTERNAL_ERROR";
+      return settle("error", rawError || fallbackCode);
     }
     if (!acceptsResponse(view.record.sequence, sequence) || view.recordId !== id) return;
     const payload = await response.json().catch(() => null);
@@ -1838,7 +1909,7 @@ function applyLocation({ reason = "initial", restoreScroll = null, relationshipR
   const linkedEmail = parsed.dataset === "vendors" && parsed.recordId ? new URLSearchParams(window.location.search).get("email") : null;
   const filedEmail = UUID.test(linkedEmail ?? "") ? linkedEmail.toLowerCase() : null;
   const email = filedEmail ?? linkedEmail;
-  const wanted = new URL(viewHref(parsed.query, parsed.recordId), location.origin);
+  const wanted = new URL(viewHref(parsed.query, parsed.recordId, { recordView: parsed.recordView }), location.origin);
   if (email) wanted.searchParams.set("email", email);
   if (vendorLiveQuery && parsed.dataset === "vendors") wanted.searchParams.set("mode", "live");
   const wantedHref = wanted.pathname + wanted.search;
@@ -1847,9 +1918,17 @@ function applyLocation({ reason = "initial", restoreScroll = null, relationshipR
   }
   if (parsed.dataset !== view.dataset) pageDocContext?.navigate(parsed.dataset);
   if (!parsed.recordId) selectDocRecord(null, null);
+  const previousRecordId = view.recordId;
+  const previousRecordView = view.recordView;
+  const previousHostKey = view.dataset ? `${view.dataset}:${document.body.dataset.directoryView || "list"}` : null;
+  const previousReturnFocusId = view.returnFocusId;
+  const currentHistoryIndex = window.navigation?.currentEntry?.index ?? null;
+  const historyMovedBack = reason !== "history" || currentHistoryIndex === null || lastHistoryIndex === null || currentHistoryIndex < lastHistoryIndex;
+  lastHistoryIndex = currentHistoryIndex;
   const datasetChanged = parsed.dataset !== view.dataset;
   const queryChanged = datasetChanged || !sameQuery(parsed.query, view.query);
   const recordChanged = parsed.recordId !== view.recordId;
+  const viewModeChanged = parsed.recordView !== view.recordView;
   const emailChanged = email !== view.email;
   const hadRecord = Boolean(view.recordId);
   capturePanelState();
@@ -1862,9 +1941,11 @@ function applyLocation({ reason = "initial", restoreScroll = null, relationshipR
   view.dataset = parsed.dataset;
   view.query = parsed.query;
   view.recordId = parsed.recordId;
+  view.recordView = parsed.recordView;
   view.email = email;
   view.filedEmail = filedEmail;
-  if (datasetChanged) { clearVendorMeetings(); showDirectoryView("list"); }
+  if (datasetChanged) { pageOriginHref = null; clearVendorMeetings(); showDirectoryView("list"); }
+  if (parsed.recordView !== "page") pageOriginHref = null;
   document.title = `${DATASET_LABEL[parsed.dataset]} · DoctorCRE`;
   if (dom.footer) dom.footer.textContent = `DoctorCRE · ${DATASET_LABEL[parsed.dataset]}`;
   if (dom.intro) {
@@ -1886,11 +1967,14 @@ function applyLocation({ reason = "initial", restoreScroll = null, relationshipR
 
   if (recordChanged || (parsed.recordId && emailChanged)) {
     if (parsed.recordId) {
-      loadRecord(parsed.recordId, { focusOnOpen: !hadRecord || Boolean(email), relationshipRuling });
+      loadRecord(parsed.recordId, { focusOnOpen: !hadRecord || parsed.recordView === "page" || Boolean(email), relationshipRuling });
     } else {
       view.record = { id: null, status: "idle", payload: null, code: null, sequence: view.record.sequence + 1 };
       renderRecordPanel();
       if (hadRecord) {
+        if (!datasetChanged && previousRecordId && previousRecordView !== "page" && historyMovedBack && previousHostKey) {
+          reopenLastRecord?.remember({ id: previousRecordId, returnFocusId: previousReturnFocusId }, previousHostKey);
+        }
         // Focus returns to the row that opened the panel — the modal case needs
         // this most — and never drags the list somewhere else while doing it.
         const row = view.returnFocusId ? document.querySelector(`#${CSS.escape(view.returnFocusId)}`) : null;
@@ -1900,7 +1984,9 @@ function applyLocation({ reason = "initial", restoreScroll = null, relationshipR
     }
   } else if (parsed.recordId) {
     renderRecordPanel();
+    if (viewModeChanged) focusWithoutScrolling(dom.panelTitle);
   }
+  reopenLastRecord?.refresh();
   // Last, so it corrects any scroll a focus move would otherwise have caused. Instant, because
   // "auto" follows the page's smooth scrolling and a new list would paint near the old bottom.
   if (typeof restoreScroll === "number") pageScroller().scrollTo({ top: restoreScroll, behavior: "instant" });
@@ -1923,6 +2009,12 @@ function clearedQuery() {
 
 function closeRecord() {
   if (!view.recordId) return;
+  if (view.recordView === "page" && pageOriginHref) {
+    const target = pageOriginHref;
+    pageOriginHref = null;
+    navigate(target, { replace: true });
+    return;
+  }
   // Close is deterministic: it rewrites the current entry as the list it came
   // from, so it always lands on the list and never reopens whichever record
   // happened to be behind this one. Back is the other way out, and it closes
@@ -2009,16 +2101,27 @@ function wireControls() {
         const control = row.querySelector("[data-quick-menu]");
         const record = row.querySelector(".record-row");
         const id = record.dataset.recordId;
-        const actions = [{ label: "Copy link", control, run: async () => {
-          status.hidden = false;
-          status.textContent = "";
-          try {
-            await navigator.clipboard.writeText(recordLink(view.dataset, id));
-            status.textContent = COPY_LINK_DONE;
-          } catch {
-            status.textContent = "Could not copy link.";
-          }
-        } }];
+        const actions = [
+          { label: "Open beside", control, run: () => {
+            view.returnFocusId = control.id;
+            navigate(viewHref(view.query, id, { recordView: "beside" }));
+          } },
+          { label: "Open as page", control, run: () => {
+            view.returnFocusId = control.id;
+            pageOriginHref = currentHref();
+            navigate(viewHref(view.query, id, { recordView: "page" }));
+          } },
+          { label: "Copy link", control, run: async () => {
+            status.hidden = false;
+            status.textContent = "";
+            try {
+              await navigator.clipboard.writeText(recordLink(view.dataset, id));
+              status.textContent = COPY_LINK_DONE;
+            } catch {
+              status.textContent = "Could not copy link.";
+            }
+          } },
+        ];
         const relationship = row.querySelector(".row-name").dataset.relationship;
         if (partyEditor && view.dataset === "vendors" && relationship !== "parked") {
           actions.push({ label: "Park", control, run: () => {
@@ -2206,6 +2309,21 @@ function start() {
   tableToolbar.append(dom.tableFilters);
   wireControls();
   const searchDock = document.querySelector('.search-dock');
+  const reopenButton = document.createElement("button");
+  reopenButton.id = "reopenLastRecord";
+  reopenButton.className = "reopen-record";
+  (document.getElementById("appTabsSlot") || searchDock).append(reopenButton);
+  reopenLastRecord = createReopenLastRecord({
+    doc: document,
+    button: reopenButton,
+    hostKey: () => `${view.dataset ?? ""}:${document.body.dataset.directoryView || "list"}`,
+    isOpen: () => Boolean(view.recordId),
+    canReopen: () => !view.signedOut && Boolean(view.dataset),
+    reopen: ({ id, returnFocusId }) => {
+      view.returnFocusId = returnFocusId;
+      navigate(viewHref(view.query, id, { recordView: "beside" }));
+    },
+  });
   savedViewsTrigger = mountSavedListViews(document.getElementById("appTabsSlot") || searchDock, {
     feedbackAfter: dom.notices,
     list: () => view.dataset,
@@ -2259,6 +2377,7 @@ function start() {
   const expiryTimer = watchExpiry();
   const autoRefresh = mountAutoRefresh({ document, window: globalThis.window, refresh: async () => { await loadList("background"); if (view.recordId) await loadRecord(view.recordId); } });
   window.addEventListener('doctorcre-session-invalidated', () => {
+    reopenLastRecord?.dispose();
     searchDockObserver.disconnect();
     autoRefresh.dispose();
     expiryTimer.dispose();

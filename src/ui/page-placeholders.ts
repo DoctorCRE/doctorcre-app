@@ -30,6 +30,7 @@ type WorkspaceTab = (typeof workspaceTabs)[number]["id"];
 export function requestedDealTab(params: URLSearchParams): WorkspaceTab {
   const tab = params.get("tab");
   if (params.has("property") || tab === "tours") return "tours";
+  if (params.has("document") || tab === "documents") return "documents";
   if (tab === "timeline" || tab === "correspondence") return "activity";
   if (tab === "client-view") return "client-portal";
   return tab === "plan" || tab === "activity" || tab === "client-portal" ? tab : "overview";
