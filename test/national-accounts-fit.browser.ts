@@ -141,8 +141,8 @@ test("on a phone each deal keeps Park in reach without hover", async (t) => {
   assert.ok(park && park.height >= 44, "Park is a full touch target");
 });
 
-for (const width of [320, 390]) {
-  test(`an engine-backed account's phone filters fit at ${width}px`, async (t) => {
+for (const width of [320, 390, 820]) {
+  test(`an engine-backed account's filters fit at ${width}px on touch`, async (t) => {
     const server = await ownedFixtureServer();
     t.after(() => server.close());
     const browser = await chromium.launch();
@@ -173,6 +173,10 @@ for (const width of [320, 390]) {
     const closed = slot.getByRole("button", { name: "Closed deals", exact: true });
     await open.waitFor();
     await closed.waitFor();
+    if (width === 820) {
+      const national = slot.getByRole("link", { name: "National Accounts", exact: true });
+      assert.equal(await national.isVisible(), true, "National Accounts stays visible on a tablet");
+    }
     const [barBox, openBox, closedBox] = await Promise.all([
       tabBar.boundingBox(),
       open.boundingBox(),

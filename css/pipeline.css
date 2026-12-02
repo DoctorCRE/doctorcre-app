@@ -497,9 +497,7 @@ button.client-portal-link:disabled { cursor: wait; }
   .deal-crumb h1::before { content: none; }
   #workspaceFacts { order: -1; flex-basis: 100%; padding-block: var(--space-1); }
   .workspace-facts { justify-content: flex-start; }
-  .workspace-facts .workspace-client { flex: 1 1 100%; align-items: flex-start; white-space: normal; }
-  .workspace-client dt { position: static; flex: none; width: auto; height: auto; overflow: visible; clip-path: none; color: var(--fg-quiet); }
-  .workspace-client dt::after { content: ":"; }
+  .workspace-facts .workspace-client { flex: 1 1 100%; white-space: normal; }
   .workspace-client dd { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; }
   .workspace-facts .workspace-client + div::before { content: none; }
   #workspaceTabs { gap: 0; }

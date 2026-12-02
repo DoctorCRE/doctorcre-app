@@ -378,7 +378,7 @@ body.has-app-layout:has(#confirmDock:not([hidden])) .toast { bottom: calc(var(--
 .focus::-webkit-scrollbar, .table-frame::-webkit-scrollbar { height: 8px; background: transparent; }
 .focus::-webkit-scrollbar-thumb, .table-frame::-webkit-scrollbar-thumb { border-radius: 8px; background: var(--hairline-strong); }
 
-@media (max-width: 760px), (hover: none) and (pointer: coarse) and (max-width: 1023px) {
+@media (max-width: 760px) {
   /* All national accounts in the toolbar already takes this account back to the list. */
   #appTabsSlot:has(> #accountDealViews:not([hidden])) > nav.page-views > [aria-current="page"] { display: none; }
   #appTabsSlot:has(> #accountDealViews:not([hidden])) > nav.page-views > a { padding-inline: 0; }
