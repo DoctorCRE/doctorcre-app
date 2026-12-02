@@ -90,3 +90,21 @@ test('deal email review distinguishes unavailable from empty and clears proposal
   await page.waitForFunction(() => !document.querySelector('#panelEmailFollowups article'));
   assert.equal(await page.locator('#recordPanel').getByText('Please send the revised plan by November 3.', { exact: true }).count(), 0);
 });
+
+test('deal email note survives reload and Cancel discards it', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.addInitScript(() => localStorage.setItem('doctorcre.visual-preferences', JSON.stringify({ walkthroughSeen: { joe: true, dell: true } })));
+  await page.request.post(`${origin}/api/test/seed`, { data: { namespace: 'email-note-retention', viewer: 'joe', reset: true } });
+  await page.goto(`${origin}/deals?mode=live&deal=qa-deal-2`);
+  const review = page.locator('#panelEmailFollowups');
+  await review.getByRole('button', { name: 'Not now', exact: true }).click();
+  const note = review.getByLabel('Optional note');
+  await note.fill('A synthetic follow-up note');
+  await page.reload();
+  await review.getByRole('button', { name: 'Not now', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('[data-field="note"]')?.value === 'A synthetic follow-up note');
+  await review.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await review.getByRole('button', { name: 'Not now', exact: true }).click();
+  assert.equal(await note.inputValue(), '');
+});

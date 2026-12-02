@@ -430,9 +430,43 @@ export function ReviewCard<Item extends ReviewItem>({
   const draftId = engineDraftId ?? legacyDraftId;
   const edits = item.engine_marks ? drafts.engine : drafts.legacy;
   const [draftEdits, setDraftEdits] = useState(() => (draftId ? edits.read(draftId) : undefined));
+  const privateReplyDraft = useRef<
+    { read(): string; write(text: string, options?: { evictOnFailure: boolean }): void } | undefined
+  >(undefined);
+  useEffect(() => {
+    if (!engineDraftId) return;
+    let live = true;
+    void import(new URL("./private-session.js", import.meta.url).href).then(({ privateSession }) => {
+      const stored = privateSession()?.textDraft("home-reply", engineDraftId);
+      if (!live || !stored) return;
+      privateReplyDraft.current = stored;
+      const text = stored.read();
+      let restored: DraftEdit | undefined;
+      try {
+        const value: unknown = JSON.parse(text);
+        if (
+          object(value) &&
+          typeof value.subject === "string" &&
+          typeof value.body === "string" &&
+          typeof value.baseVersion === "string"
+        )
+          restored = { subject: value.subject, body: value.body, baseVersion: value.baseVersion };
+      } catch {
+        // An unreadable local draft cannot be restored.
+      }
+      setDraftEdits((current) => {
+        if (current) stored.write(JSON.stringify(current), { evictOnFailure: true });
+        return current ?? restored;
+      });
+    });
+    return () => {
+      live = false;
+    };
+  }, [engineDraftId]);
   function updateDraftEdits(edit: DraftEdit | null) {
     if (!draftId) return;
     edits.write(draftId, edit);
+    privateReplyDraft.current?.write(edit ? JSON.stringify(edit) : "", { evictOnFailure: true });
     setDraftEdits(edit ?? undefined);
   }
 
@@ -552,6 +586,7 @@ export function ReviewCard<Item extends ReviewItem>({
   useEffect(() => {
     if (savedDraft && engineDraftId && !canEditDraft && !evidence) {
       drafts.engine.write(engineDraftId, null);
+      privateReplyDraft.current?.write("", { evictOnFailure: true });
       setDraftEdits(undefined);
     }
   }, [savedDraft, engineDraftId, canEditDraft, evidence, drafts]);
@@ -1472,6 +1507,7 @@ export function ReviewCard<Item extends ReviewItem>({
       {drop && (
         <DropReason
           title={drop.title}
+          draftKey={`${item.item_id}:${drop.title}`}
           category={drop.category}
           {...(drop.heading && { heading: drop.heading })}
           cancel={() => {

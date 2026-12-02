@@ -2831,6 +2831,7 @@ function Inbox({
       {dropping && (
         <DropReason
           title={dropping.item.title}
+          draftKey={dropping.item.item_id}
           category={dropCategoryForItem(dropping.item)}
           cancel={() => {
             dropping.opener.focus();

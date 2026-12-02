@@ -2596,6 +2596,39 @@ test('Home reply draft Discard restores the saved text', async t => {
   assert.equal(await review.getByText('A half-finished local edit.', { exact: true }).count(), 0);
 });
 
+test('Home keeps a drop reason through Back and reload and clears it on Cancel or Drop', async t => {
+  const { page, state, open } = await dashboard(t, 1440, 'light');
+  const draft = draftCard();
+  state.items = [draft];
+  await open('/?mode=live');
+  const title = page.getByRole('region', { name: 'Action Queue', exact: true }).getByRole('link', { name: draft.title });
+  const review = page.getByRole('region', { name: `Details for ${draft.title}` });
+  const dialog = page.getByRole('dialog', { name: 'Drop with a reason' });
+  const reason = dialog.getByRole('textbox', { name: 'Reason for dropping' });
+  const text = 'Already handled in the synthetic fixture.';
+
+  await title.click();
+  await review.getByRole('button', { name: 'Drop', exact: true }).click();
+  await reason.fill(text);
+  await page.goto(new URL('/deals?mode=live', page.url()).href);
+  await page.goBack();
+  await title.click();
+  await review.getByRole('button', { name: 'Drop', exact: true }).click();
+  await page.waitForFunction(value => document.querySelector('[aria-label="Drop with a reason"] textarea')?.value === value, text);
+  await page.reload();
+  await title.click();
+  await review.getByRole('button', { name: 'Drop', exact: true }).click();
+  await page.waitForFunction(value => document.querySelector('[aria-label="Drop with a reason"] textarea')?.value === value, text);
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await review.getByRole('button', { name: 'Drop', exact: true }).click();
+  assert.equal(await reason.inputValue(), '');
+  assert.equal(await sessionHasReplyEdit(page, text), false);
+  await reason.fill(text);
+  await dialog.getByRole('button', { name: 'Drop', exact: true }).click();
+  await title.waitFor({ state: 'detached' });
+  assert.equal(await sessionHasReplyEdit(page, text), false);
+});
+
 test('Home reply draft shows a newer server draft with Use my edits', async t => {
   const { page, state, draft, title, review, subject, message } = await openHomeReplyEditor(t);
   await subject.fill('My kept subject');
