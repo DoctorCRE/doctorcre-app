@@ -334,6 +334,11 @@ const recordLink = (page, key, id) => `/${page}?${new URLSearchParams({ [key]: i
 const isNamedRecord = row => nonEmptyString(row?.id) && nonEmptyString(row?.name);
 const isDealLink = row => isNamedRecord(row) && (row.ref === undefined || nonEmptyString(row.ref));
 
+function displayDealRef(ref) {
+  const text = ref?.trim();
+  return text && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(text) ? text : undefined;
+}
+
 export function validSearchRecords(payload) {
   return payload?.schema_version === "search.v1"
     && Array.isArray(payload.deals) && payload.deals.every(row => isDealLink(row)
@@ -385,11 +390,11 @@ export function displaySearchGroups(payload, kinds = []) {
       meta: [...(row.roles.length ? row.roles.map(role => roleLabels[role]) : [row.kind === "person" ? "Person" : "Company"]), row.city].filter(Boolean),
       link: partyLink(row),
       deals: row.deals.filter(deal => !listedDeals.has(deal.id))
-        .map(deal => ({ name: deal.name, ref: deal.ref, link: recordLink("deals", "deal", deal.id) })),
+        .map(deal => ({ name: deal.name, ref: displayDealRef(deal.ref), link: recordLink("deals", "deal", deal.id) })),
     };
   });
   const deals = payload.deals.map(row => ({
-    ...row, group: "deals", link: recordLink("deals", "deal", row.id),
+    ...row, ref: displayDealRef(row.ref), group: "deals", link: recordLink("deals", "deal", row.id),
   }));
   return SEARCH_GROUPS.flatMap(({ id, label }) => {
     const rows = [...parties, ...deals].filter(row => row.group === id);
