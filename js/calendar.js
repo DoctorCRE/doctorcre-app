@@ -3,7 +3,8 @@ import { createLiveClient } from "./live-client.js";
 import { resolveDealroomBoot } from "./boot-mode.js";
 import { mountNotificationBadge, mountPrefs } from "./shell.js";
 import { formatCalendarDate } from "./visual-system.js";
-import { fetchRead, mountAutoRefresh, updatedLabel } from "./auto-refresh.mjs";
+import { fetchRead, mountAutoRefresh, mountLiveRefresh, updatedLabel } from "./auto-refresh.mjs";
+import { mountLiveRefresh as subscribeLive } from "./ui-live-channel.generated.js";
 import { privateSession } from "./private-session.js";
 import { buildFindArguments, queryIsSendable, validSearchRecords } from "./search-model.js";
 import {
@@ -828,7 +829,7 @@ const arrowStep = (key, shown) => {
   return { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -row, ArrowDown: row }[key];
 };
 
-function wire() {
+function wire(refresh) {
   $("calViewSwitch")?.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-view]");
     if (!button || button.dataset.view === view.state.view) return;
@@ -841,7 +842,7 @@ function wire() {
   $("calUndated")?.addEventListener("click", () => openDay(UNDATED));
   // eslint-disable-next-line no-restricted-syntax -- Moves the now-line once a minute; it reads nothing.
   setInterval(placeNow, 60_000);
-  $("calRefresh")?.addEventListener("click", () => load());
+  $("calRefresh")?.addEventListener("click", () => refresh());
   const sheet = $("dayPanel");
   $("dayPanelClose")?.addEventListener("click", closeDay);
   wireStepActions(sheet);
@@ -865,7 +866,7 @@ function wire() {
     if (lines !== view.monthLines) { view.monthLines = lines; render(); }
   }).observe($("calGrid"));
   $("calNotices")?.addEventListener("click", (event) => {
-    if (event.target.closest("#calRetry")) load();
+    if (event.target.closest("#calRetry")) refresh();
   });
 
   $("calGrid")?.addEventListener("click", (event) => {
@@ -966,15 +967,18 @@ async function boot() {
   view.state = parseCalendarState(location.search, view.today);
   rememberListSearch();
   if (view.state.view !== "list") history.replaceState({ calendar: true }, "", calendarHref(view.state));
-  wire();
+  const liveRefresh = mountLiveRefresh({
+    document, subscribe: subscribeLive, keys: ["calendar"], refresh: () => client && load(),
+  });
+  wire(liveRefresh.refresh);
   render();
   client = resolved.mode === "live" ? createLiveClient() : await (await import("./fixture-client.js")).createFixtureClient(resolved.options);
   mountNotificationBadge(client);
   mountAutoRefresh({
-    document, window: globalThis.window, refresh: load,
+    document, window: globalThis.window, refresh: liveRefresh.refresh,
     shouldRefresh: () => view.state.view !== "list" || view.today !== localToday(),
   });
-  await load();
+  await liveRefresh.refresh();
 }
 
 boot();

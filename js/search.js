@@ -2,7 +2,8 @@ import { withoutRecordCodes } from "./visual-system.js";
 import { privateSession } from './private-session.js';
 import { setDocFilters } from './doc-context.js';
 import { createCurrentRead } from "./current-read.mjs";
-import { mountAutoRefresh } from "./auto-refresh.mjs";
+import { mountAutoRefresh, mountLiveRefresh } from "./auto-refresh.mjs";
+import { mountLiveRefresh as subscribeLive } from "./ui-live-channel.generated.js";
 import { columnBySlug, columnByValue, dealName } from "./pipeline-model.js";
 import { partnerName } from "./visual-system.js";
 import {
@@ -43,10 +44,15 @@ function rowHtml(row, group) {
     ? ["Deal", row.ref, phase === "dead" ? "Lost" : (columnBySlug(phase) || columnByValue(phase))?.label, ["joe", "dell"].includes(String(owner).toLowerCase()) && partnerName(owner)]
     : row.meta || [({ clients: "Client", leads: "Lead", vendors: "Vendor", organizations: "Company", people: "Person" })[group.id],
       ...((row.facts || []).map(fact => fact.value))];
+  const rowKey = row.id
+    ? [isDeal ? "deal" : "party", row.id]
+    : [group.id, row.refs?.[0] ?? row.link];
+  const link = (href, text, key = rowKey) =>
+    `<a href="${escapeHtml(href)}" data-result-key="${escapeHtml(JSON.stringify(key))}">${text}</a>`;
   return `<li class="search-row">
-    <h3>${row.link ? `<a href="${escapeHtml(row.link)}">${title}</a>` : title}</h3>
+    <h3>${row.link ? link(row.link, title) : title}</h3>
     <p class="search-meta">${meta.filter(Boolean).map(escapeHtml).join(" · ")}</p>
-    ${row.deals?.length ? `<ul class="search-deal-links">${row.deals.map(deal => `<li><a href="${escapeHtml(deal.link)}">${escapeHtml([dealName(deal.name), deal.ref].filter(Boolean).join(" · "))}</a></li>`).join("")}</ul>` : ""}
+    ${row.deals?.length ? `<ul class="search-deal-links">${row.deals.map(deal => `<li>${link(deal.link, escapeHtml([dealName(deal.name), deal.ref].filter(Boolean).join(" · ")), [...rowKey, deal.link])}</li>`).join("")}</ul>` : ""}
   </li>`;
 }
 
@@ -119,11 +125,17 @@ function render() {
 
   const results = $("searchResults");
   if (results) {
+    const active = document.activeElement;
+    const focusKey = results.contains(active) ? active.dataset.resultKey : null;
     results.setAttribute("aria-busy", String(phase === "loading"));
     results.innerHTML = shown.map((group) => `<section data-group="${escapeHtml(group.id)}" aria-label="${escapeHtml(group.label)}">
       <h2 class="search-group-title">${escapeHtml(group.label)} <span>${group.count}</span></h2>
       <ul>${group.rows.map(row => rowHtml(row, group)).join("")}</ul>
     </section>`).join("");
+    if (focusKey) {
+      [...results.querySelectorAll("[data-result-key]")].find(node => node.dataset.resultKey === focusKey)
+        ?.focus({ preventScroll: true });
+    }
   }
 
   const total = $("searchCount");
@@ -327,7 +339,13 @@ export function mountSearch({ client: searchClient, storage: storageImpl } = {})
   $("savedViewNote").textContent = SAVED_VIEW_SENTENCE;
   const typedQuery = $("searchQuery")?.value ?? "";
   wire();
-  const address = restoreFromAddress({ reread: true, query: typedQuery || undefined });
-  mountAutoRefresh({ document, window: globalThis.window, refresh: ({ signal }) => view.query ? read({ push: false, signal }) : undefined });
+  const liveRefresh = mountLiveRefresh({
+    document, subscribe: subscribeLive, keys: ["search"],
+    refresh: ({ signal }) => read({ push: false, signal }),
+    shouldRefresh: () => queryIsSendable(view.query),
+  });
+  mountAutoRefresh({ document, window: globalThis.window, refresh: liveRefresh.refresh, shouldRefresh: () => Boolean(view.query) });
+  const address = restoreFromAddress({ reread: false, query: typedQuery || undefined });
+  liveRefresh.refresh();
   return { view, address };
 }

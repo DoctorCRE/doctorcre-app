@@ -384,6 +384,7 @@ export function displaySearchGroups(payload, kinds = []) {
     const scopes = row.roles.map(role => roleGroups[role]);
     if (!scopes.length) scopes.push(row.kind === "company" ? "organizations" : "people");
     return {
+      id: row.id,
       name: row.name,
       scopes: row.deals.length ? [...scopes, "deals_via_link"] : scopes,
       group: roleGroups[row.roles.find(role => role !== "lead") || row.roles[0]] || scopes[0],

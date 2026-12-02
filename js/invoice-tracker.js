@@ -2,7 +2,8 @@ import { BUSINESS_TIME_ZONE } from './business-date.js';
 import {onDialogClosed} from './dialog-lifecycle.js';
 import { createClient } from './client.js';
 import { invoiceReturnPath, resolveDealroomBoot } from './boot-mode.js';
-import { mountAutoRefresh, updatedLabel } from './auto-refresh.mjs';
+import { mountAutoRefresh, mountLiveRefresh, updatedLabel } from './auto-refresh.mjs';
+import { mountLiveRefresh as subscribeLive } from './ui-live-channel.generated.js';
 import { localToday, isCalendarDay } from './calendar-model.js';
 import { partnerName } from './visual-system.js';
 import { uuidv4 } from './uuid.js';
@@ -235,7 +236,8 @@ export function mountInvoiceTracker({ document, window, client, today=localToday
       else if(!rows){$('invoiceRows').innerHTML='<p>Invoices unavailable</p>';$('invoiceRows').setAttribute('aria-busy','false');}
     }
   }
-  const auto=mountAutoRefresh({document,window,refresh,intervalMs});
+  const liveRefresh = mountLiveRefresh({ document, subscribe: subscribeLive, keys: ['invoices'], refresh });
+  const auto = mountAutoRefresh({ document, window, refresh: liveRefresh.refresh, intervalMs });
   $('refreshInvoices').addEventListener('click',()=>auto.refresh());
   $('invoicePayment').addEventListener('submit',async event=>{
     event.preventDefault();const row=rows?.find(row=>row.key===selected);
@@ -315,7 +317,7 @@ export function mountInvoiceTracker({ document, window, client, today=localToday
   const rowWatch=window.ResizeObserver&&new window.ResizeObserver(markWrapped);
   rowWatch?.observe(summary);rowWatch?.observe(totalsBox);
   render();const ready=auto.refresh();
-  return {ready,refresh:()=>auto.refresh(),dispose(){disposed=true;auto.dispose();rowWatch?.disconnect();}};
+  return {ready,refresh:()=>auto.refresh(),dispose(){disposed=true;liveRefresh.dispose();auto.dispose();rowWatch?.disconnect();}};
 }
 if(typeof document!=='undefined'&&document.getElementById('invoiceRows')){
   const boot=resolveDealroomBoot(window.location);
