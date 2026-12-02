@@ -198,7 +198,6 @@ test("a deal's Activity is one filtered history, and an empty one says nothing i
     },
   };
   const browser = await chromium.launch();
-  t.after(() => browser.close());
   await mkdir(shots, { recursive: true });
 
   for (const [width, height] of [
@@ -319,12 +318,11 @@ test("a deal's Activity is one filtered history, and an empty one says nothing i
     }
 
   variant = "saved";
-  const context = await browser.newContext({ viewport: { width: 1440, height: 772 }, colorScheme: "light" });
-  t.after(() => context.close());
-  await context.addInitScript(() => {
+  const { page, close } = await browser.newRoutedPage({ viewport: { width: 1440, height: 772 }, colorScheme: "light" });
+  t.after(close);
+  await page.addInitScript(() => {
     localStorage.setItem("doctorcre.visual-preferences", JSON.stringify({ theme: "light" }));
   });
-  const page = await context.newPage();
   await page.clock.setFixedTime(new Date(now));
   await page.route(/\/(mcp|api\/engine\/.*)$/, async (route) => {
     const request = route.request();
@@ -357,10 +355,9 @@ test("a deal's Activity is one filtered history, and an empty one says nothing i
   assert.equal(await saved.locator(".activity-empty:not([hidden])").count(), 0);
   await page.goto(`${server.origin}/deals?mode=live&deal=${dealId}&activity=${notes[0]?.id}`);
   const exact = page.getByRole("tabpanel", { name: "Activity" });
-  const title = exact.locator("#activityPaneTitle");
+  const title = exact.locator("#activityPaneTitle:focus");
   await title.waitFor();
   assert.equal(await title.textContent(), "Called the example clinic");
-  assert.equal(await title.evaluate((node) => node === document.activeElement), true);
 });
 
 const conversation = {
@@ -1033,10 +1030,9 @@ test("Find in Activity opens exact authorized matches and returns to the same re
 
 test("deep-linking an Activity note focuses its pane title even when the board refresh races the initial paint", async (t) => {
   const noteId = "00000000-0000-4000-8000-00000000d163";
-  const deal = {
-    ...none(),
-    thread: [{ id: noteId, kind: "note", text: "Called the example clinic", actor: "joe", created_at: now }],
-  };
+  const note = { id: noteId, kind: "note", text: "Called the example clinic", actor: "joe", created_at: now };
+  const updatedText = "Called the example clinic again";
+  const deal = { ...none(), thread: [note] };
   let detailCalls = 0;
   let releaseSecondDetail = () => {};
   const secondDetailGate = new Promise<void>((resolve) => {
@@ -1064,6 +1060,7 @@ test("deep-linking an Activity note focuses its pane title even when the board r
           if (detailCalls === 2) {
             secondDetailStarted();
             await secondDetailGate;
+            return Response.json({ ...deal, thread: [{ ...note, text: updatedText }] });
           }
           return Response.json(deal);
         }
@@ -1160,19 +1157,13 @@ test("deep-linking an Activity note focuses its pane title even when the board r
 
   await page.goto(`${server.origin}/deals?mode=live&deal=${dealId}&activity=${noteId}`);
   const exact = page.getByRole("tabpanel", { name: "Activity" });
-  const title = exact.locator("#activityPaneTitle");
+  const title = exact.locator("#activityPaneTitle:focus");
   await title.waitFor();
   await secondDetailPending;
-  assert.equal(await title.textContent(), "Called the example clinic");
-  assert.equal(await title.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await title.textContent(), note.text);
 
   releaseSecondDetail();
-  await exact.getByLabel("Note", { exact: true }).waitFor();
-  await page.waitForFunction(() => {
-    const field = document.querySelector<HTMLTextAreaElement>("#activityNoteForm textarea");
-    return Boolean(field && !field.disabled);
-  });
-  assert.equal(await title.evaluate((node) => node === document.activeElement), true);
+  await title.and(exact.getByRole("heading", { name: updatedText, exact: true })).waitFor();
   assert.equal(detailCalls, 2);
 });
 
