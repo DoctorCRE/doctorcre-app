@@ -44,7 +44,7 @@ import {
   undoAutomaticCompletion,
 } from "./dashboard-read";
 import { DealBreakdown, DealsAttention, useHomeDeals } from "./deals-tile";
-import { createDraftEdits, type DraftEdits, type PrivateReplyDraft } from "./draft-edits.ts";
+import { createDraftEdits, type DraftEdits } from "./draft-edits.ts";
 import { DropReason } from "./drop-reason.tsx";
 import { dropCategoryForItem } from "./drop-reasons.ts";
 import { type MarkUndo, markTarget, restoreMark } from "./engine-marks.ts";
@@ -2831,6 +2831,7 @@ function Inbox({
       {dropping && (
         <DropReason
           title={dropping.item.title}
+          draft={drafts.dropReason(dropping.item.item_id)}
           category={dropCategoryForItem(dropping.item)}
           cancel={() => {
             dropping.opener.focus();
@@ -3128,7 +3129,7 @@ export function mountInbox(
   host: HTMLElement,
   client: InboxClient,
   docLinkRequest?: DocLinkRequest,
-  privateDraft?: PrivateReplyDraft,
+  drafts = createDraftEdits(),
   actor?: InboxProps["actor"],
 ) {
   const query = new QueryClient({
@@ -3148,7 +3149,7 @@ export function mountInbox(
     },
   });
   const root = createRoot(host);
-  const props = { client, docLinkRequest, drafts: createDraftEdits(privateDraft), actor };
+  const props = { client, docLinkRequest, drafts, actor };
   const inbox: ReactNode = <Inbox {...props} />;
   root.render(
     <QueryClientProvider client={query}>

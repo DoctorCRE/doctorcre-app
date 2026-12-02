@@ -441,6 +441,7 @@ export function ReviewCard<Item extends ReviewItem>({
   const newerReply = useRef<HTMLQuoteElement>(null);
   const [reason, setReason] = useState("");
   const [drop, setDrop] = useState<{
+    id: string;
     title: string;
     heading?: string;
     category: DropCategory | null;
@@ -993,6 +994,7 @@ export function ReviewCard<Item extends ReviewItem>({
               <FilingControls
                 proposalId={proposal.id}
                 checkReason={client.checkFilingReason}
+                reasonDraft={(dealId) => drafts.filingReason(proposal.id, dealId)}
                 choices={proposal.filingChoices}
                 askDocHref={
                   editable && docLinkRequest && proposal.filingEmailId
@@ -1009,6 +1011,7 @@ export function ReviewCard<Item extends ReviewItem>({
                 file={(destination, reason) => decideSuggestion(proposal, "accept", reason, destination)}
                 dismiss={(opener) =>
                   setDrop({
+                    id: proposal.id,
                     title: proposal.label.toLowerCase(),
                     heading: "Drop this filing suggestion?",
                     category: dropCategoryForKey(proposal.kind),
@@ -1030,6 +1033,7 @@ export function ReviewCard<Item extends ReviewItem>({
                   onClick={(event) => {
                     if (item.engine_marks && decision === "dismiss" && !proposal.completion) {
                       setDrop({
+                        id: proposal.id,
                         title: proposal.label.toLowerCase(),
                         category: dropCategoryForKey(proposal.kind),
                         opener: event.currentTarget,
@@ -1387,6 +1391,7 @@ export function ReviewCard<Item extends ReviewItem>({
                     if (startDraftEdit && draft) beginDraftEdit(draft);
                     else if (item.engine_marks && op.verb === "dismiss-email-proposal")
                       setDrop({
+                        id: item.item_id,
                         title: "draft",
                         category: dropCategoryForKey("reply_draft"),
                         opener: event.currentTarget,
@@ -1472,6 +1477,7 @@ export function ReviewCard<Item extends ReviewItem>({
       {drop && (
         <DropReason
           title={drop.title}
+          draft={drafts.dropReason(drop.id)}
           category={drop.category}
           {...(drop.heading && { heading: drop.heading })}
           cancel={() => {

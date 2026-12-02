@@ -1,4 +1,5 @@
 import { centralInstant, tomorrowCentral } from "./central-time";
+import type { TextDraft } from "./home/draft-edits.ts";
 
 export { centralInstant, tomorrowCentral } from "./central-time";
 
@@ -87,6 +88,7 @@ export function mountEmailActions(
   model: ActionModel,
   changed: (message?: string) => void,
   denied: () => void,
+  noteDraft?: TextDraft,
   now = () => new Date(),
 ) {
   const retained = client.getPendingEmailAction?.(row.id);
@@ -98,6 +100,7 @@ export function mountEmailActions(
     retired = false,
     enabled = true;
   const current = () => !disposed && !retired;
+  const clearNoteDraft = () => noteDraft?.write("");
   const button = (action: string, label: string) => (
     <button type="button" className="btn home-outline" data-followup={action}>
       {label}
@@ -353,6 +356,7 @@ export function mountEmailActions(
         result,
         method === "confirmEmailFiling" && !client.getPendingEmailAction ? row.source.activity_id : undefined,
       );
+      clearNoteDraft();
       if (!current()) return;
       if (receipt.kind === "deferred") {
         model.state = { kind: "done", message: `Returns ${returnTime(receipt.until)}.` };
@@ -454,6 +458,7 @@ export function mountEmailActions(
       render();
     }
     if (action === "cancel") {
+      clearNoteDraft();
       model.state =
         state.kind === "preview" && state.draft.action === "new"
           ? {
@@ -485,7 +490,7 @@ export function mountEmailActions(
           action,
           deal: row.deal || "",
           dealName: "",
-          note: "",
+          note: noteDraft?.read() ?? "",
           reason: "",
           when: tomorrowCentral(now()),
           name: "",
@@ -513,6 +518,7 @@ export function mountEmailActions(
       draft = model.state.draft;
     if (key === "note" || key === "reason" || key === "when" || key === "name" || key === "client")
       draft[key] = target.value;
+    if (key === "note") noteDraft?.write(target.value, { evictOnFailure: true });
     updateTime(draft);
   };
   const submit = (event: Event) => {

@@ -8,6 +8,7 @@ import { PHASE_BY_SLUG } from './client.js';
 import { uuidv4 } from './uuid.js';
 import { readWithDeadline } from './current-read.mjs';
 import { sourceTime, waitingDays } from './email-source-line.js';
+import { privateSession } from './private-session.js';
 
 const E = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const emailSource = source => `${String(source.sender || '').split('<', 1)[0].replace(/^[\"'\s]+|[\"'\s]+$/g, '') || 'Sender unavailable'} · ${sourceTime(source.occurred_at)} · ${waitingDays(source.occurred_at)}`;
@@ -70,6 +71,7 @@ export async function readEmailProposalPage(client, { deal, cursor = null, signa
 
 export function mountEmailFollowups({ container, client, deal, linkedEmailId, onChange = () => {}, clock = container.ownerDocument.defaultView }) {
   const win = container.ownerDocument.defaultView;
+  const session = privateSession();
   let storage = null;
   try { storage = win.localStorage; } catch { /* The editor still works without device storage. */ }
   const deviceDrafts = () => actionModule.createReplyDeviceDrafts(storage, client.selfActor || '');
@@ -141,7 +143,8 @@ export function mountEmailFollowups({ container, client, deal, linkedEmailId, on
       if (!view) {
         const host = container.ownerDocument.createElement('div');
         host.className = 'email-home-actions';
-        view = { host, ...actionModule.mountEmailActions(host, row, client, actionModule.actionModel(), (message) => { actionNotice = message || ''; onChange(); refresh(); }, retire) };
+        view = { host, ...actionModule.mountEmailActions(host, row, client, actionModule.actionModel(), (message) => { actionNotice = message || ''; onChange(); refresh(); }, retire,
+          session?.deviceTextDraft('home-filing-note', row.id)) };
         actionViews.set(row.id, view);
       }
       placeholder.replaceWith(view.host);

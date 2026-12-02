@@ -1142,7 +1142,7 @@ async function dashboard(t, width, theme, timezone) {
       ...(args.id === id(41) && state.filingChoices && { filing_choices: state.filingChoices }),
       ...state.proposals?.[args.id],
     };
-    if (name === 'deal-room-board') result = { deals: [{ id: id(61), name: 'Sample clinic' }] };
+    if (name === 'deal-room-board') result = { deals: state.filingDeals ?? [{ id: id(61), name: 'Sample clinic' }] };
     if (name === 'decide-engine-home-proposal' && state.filingWrites) {
       state.filingWrites.push(args);
       if (state.filingReasonRequired && !args.reason) return route.fulfill({
@@ -2407,7 +2407,7 @@ test('Home restores reply edits after Back and reload and compares a newer revis
   assert.deepEqual(state.draftWrites, []);
 });
 
-function sessionHasReplyEdit(page, text) {
+function draftTextIsStored(page, text) {
   return page.evaluate(value => [...Object.values(sessionStorage), ...Object.values(localStorage)].some(entry => entry.includes(value)), text);
 }
 
@@ -2433,7 +2433,7 @@ for (const event of ['sign-out', 'partner change', 'drop']) test(`Home clears re
   await title.click();
   await review.getByRole('button', { name: 'Edit', exact: true }).click();
   await review.getByRole('textbox', { name: 'Message', exact: true }).fill(localEdit);
-  assert.equal(await sessionHasReplyEdit(page, localEdit), true);
+  assert.equal(await draftTextIsStored(page, localEdit), true);
 
   if (event === 'drop') {
     await review.getByRole('button', { name: 'Drop', exact: true }).click();
@@ -2453,14 +2453,19 @@ for (const event of ['sign-out', 'partner change', 'drop']) test(`Home clears re
     await review.getByText('First draft.', { exact: true }).waitFor();
     assert.equal(await review.getByRole('textbox', { name: 'Message', exact: true }).count(), 0);
   }
-  assert.equal(await sessionHasReplyEdit(page, localEdit), false);
+  assert.equal(await draftTextIsStored(page, localEdit), false);
 });
 
 test('Home skips edits from a retired session when the same partner signs back in elsewhere', async t => {
   const { page, open, state } = await dashboard(t, 1440, 'light');
   const draft = draftCard();
   const edit = 'Sample edit from the retired session.';
-  state.items = [draft];
+  const filingCard = { ...mailCard, suggestions: [{ id: id(41) }], filing_choices: [dealChoice] };
+  const filingReason = 'Sample reason for filing.';
+  const dropReason = 'Sample reason for dropping.';
+  state.items = [draft, filingCard];
+  state.filingChoices = [dealChoice];
+  state.filingChecks = [];
   let signedIn = true;
   const auth = route => route.fulfill({
     status: signedIn ? 200 : 401,
@@ -2474,6 +2479,15 @@ test('Home skips edits from a retired session when the same partner signs back i
   await page.getByRole('link', { name: draft.title }).click();
   await review.getByRole('button', { name: 'Edit', exact: true }).click();
   await review.getByRole('textbox', { name: 'Message', exact: true }).fill(edit);
+  await review.getByRole('button', { name: closeReview }).click();
+  await page.getByRole('link', { name: filingCard.title }).click();
+  const filing = page.getByRole('region', { name: 'File this email', exact: true });
+  await filing.getByRole('button', { name: 'Choose deal', exact: true }).click();
+  await filing.getByRole('combobox', { name: 'Selected deal', exact: true }).selectOption({ label: 'Sample clinic' });
+  await filing.getByRole('textbox', { name: 'Reason for filing', exact: true }).fill(filingReason);
+  await filing.getByRole('button', { name: 'Drop', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Reason for dropping', exact: true }).fill(dropReason);
+  for (const text of [edit, filingReason, dropReason]) assert.equal(await draftTextIsStored(page, text), true);
   await open('/public-shell/session-ended.html');
 
   const otherTab = await page.context().newPage();
@@ -2492,7 +2506,9 @@ test('Home skips edits from a retired session when the same partner signs back i
     const { privateSession } = await import('/js/private-session.js');
     await privateSession().verify();
   });
-  assert.equal(await sessionHasReplyEdit(page, edit), false, 'Sign-out in the other tab clears the shared device draft');
+  for (const text of [edit, filingReason, dropReason]) {
+    assert.equal(await draftTextIsStored(page, text), false, 'Sign-out in the other tab clears the unsent text');
+  }
 
   await page.goto(home);
   await page.getByRole('link', { name: draft.title }).click();
@@ -2512,7 +2528,7 @@ test('Home evicts the old reply edit when browser storage rejects its replacemen
   await title.click();
   await review.getByRole('button', { name: 'Edit', exact: true }).click();
   await message.fill('First local edit.');
-  assert.equal(await sessionHasReplyEdit(page, 'First local edit.'), true);
+  assert.equal(await draftTextIsStored(page, 'First local edit.'), true);
   await page.evaluate(() => {
     const setItem = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, value) {
@@ -2594,6 +2610,224 @@ test('Home reply draft Discard restores the saved text', async t => {
   assert.equal(await review.getByText('First draft.', { exact: true }).count(), 1);
   assert.equal(await review.getByText('Unsaved edits', { exact: true }).count(), 0);
   assert.equal(await review.getByText('A half-finished local edit.', { exact: true }).count(), 0);
+});
+
+test('Home keeps a filing reason through Back and reload and clears it on Cancel or File email', async t => {
+  const { page, open, state } = await dashboard(t, 390, 'light');
+  const item = { ...mailCard, suggestions: [{ id: id(41) }], filing_choices: [dealChoice] };
+  state.items = [item];
+  state.filingChoices = [dealChoice];
+  state.filingChecks = [];
+  state.filingDeals = [{ id: id(61), name: 'Sample clinic' }, { id: id(62), name: 'Sample dental office' }];
+  state.filingWrites = [];
+  await open('/?mode=live');
+
+  const card = page.getByRole('link', { name: item.title });
+  const review = page.getByRole('region', { name: `Details for ${item.title}` });
+  const filing = review.getByRole('region', { name: 'File this email' });
+  const reason = filing.getByRole('textbox', { name: 'Reason for filing', exact: true });
+  const text = 'The sender confirmed the sample clinic.';
+  const destination = filing.getByRole('combobox', { name: 'Selected deal', exact: true });
+  async function selectDeal() {
+    await card.click();
+    await filing.getByRole('button', { name: 'Choose deal', exact: true }).click();
+    await destination.selectOption({ label: 'Sample clinic' });
+    return reason.inputValue();
+  }
+
+  assert.equal(await selectDeal(), '');
+  await reason.fill(text);
+  await review.getByRole('button', { name: 'Back', exact: true }).click();
+  assert.equal(await selectDeal(), text);
+  await destination.selectOption({ label: 'Sample dental office' });
+  assert.equal(await reason.inputValue(), '');
+  await destination.selectOption({ label: 'Sample clinic' });
+  assert.equal(await reason.inputValue(), text);
+  await page.reload();
+  assert.equal(await selectDeal(), text);
+
+  await filing.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await review.getByRole('button', { name: 'Back', exact: true }).click();
+  assert.equal(await selectDeal(), '');
+  await reason.fill(text);
+  await filing.getByRole('button', { name: 'File email', exact: true }).click();
+  await card.waitFor({ state: 'hidden' });
+  assert.equal(state.filingWrites[0].reason, text);
+  state.items = [item];
+  await page.reload();
+  assert.equal(await selectDeal(), '');
+});
+
+async function homeFilingDrafts(t) {
+  const { page, open, state } = await dashboard(t, 390, 'light');
+  const item = { ...mailCard, suggestions: [{ id: id(41) }], filing_choices: [dealChoice] };
+  state.items = [item];
+  state.filingChoices = [dealChoice];
+  state.filingChecks = [];
+  state.filingDeals = [{ id: id(61), name: 'Sample clinic' }, { id: id(62), name: 'Sample dental office' }];
+  state.filingWrites = [];
+  async function openFiling(card) {
+    await page.getByRole('link', { name: card.title, exact: true }).click();
+    const review = page.getByRole('region', { name: `Details for ${card.title}` });
+    const filing = review.getByRole('region', { name: 'File this email' });
+    await filing.getByRole('button', { name: 'Choose deal', exact: true }).click();
+    return { review, filing, destination: filing.getByRole('combobox', { name: 'Selected deal', exact: true }),
+      reason: filing.getByRole('textbox', { name: 'Reason for filing', exact: true }) };
+  }
+  return { page, open, state, item, openFiling };
+}
+
+function localDraftIsStored(page, text) {
+  return page.evaluate(value => Object.values(localStorage).includes(value), text);
+}
+
+test('Home clears a filing reason after an accepted receipt even when inbox readback returns 503', async t => {
+  const { page, open, state, item, openFiling } = await homeFilingDrafts(t);
+  const text = 'The sample clinic sent this floor plan.';
+  let acceptFiling = false;
+  let storedWhenReadbackStarted;
+  await page.route('**/mcp', async route => {
+    const { name } = route.request().postDataJSON().params;
+    if (name === 'decide-engine-home-proposal' && !acceptFiling) return route.fulfill({
+      status: 503, json: { error: 'unavailable' },
+    });
+    if (name === 'read-home-inbox-v5' && state.filingWrites.length) {
+      storedWhenReadbackStarted ??= await localDraftIsStored(page, text);
+      return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+    }
+    return route.fallback();
+  });
+  await open('/?mode=live');
+
+  const { review, filing, destination, reason } = await openFiling(item);
+  await destination.selectOption({ label: 'Sample clinic' });
+  await reason.fill(text);
+  await filing.getByRole('button', { name: 'File email', exact: true }).click();
+  const retry = review.getByRole('button', { name: 'Retry same review request' });
+  await retry.waitFor();
+  assert.equal(await localDraftIsStored(page, text), true, 'A failed filing write keeps the reason');
+
+  acceptFiling = true;
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/mcp') &&
+      response.request().postDataJSON().params.name === 'read-home-inbox-v5' && response.status() === 503),
+    retry.click(),
+  ]);
+  await retry.waitFor();
+  assert.equal(state.filingWrites[0].reason, text);
+  assert.equal(await localDraftIsStored(page, text), false, 'An accepted filing clears the draft despite the 503');
+  assert.equal(storedWhenReadbackStarted, false, 'The draft is already clear when readback starts');
+});
+
+test('Home clears filing reasons for both deals on the accepted proposal and keeps unrelated drafts', async t => {
+  const { page, open, state, item, openFiling } = await homeFilingDrafts(t);
+  const other = { ...item, title: 'Review the other floor plan', item_id: `suggestion:${id(43)}`,
+    source_id: id(43), card_id: 'conversation:3', suggestions: [{ id: id(43) }] };
+  state.items.push(other);
+  state.proposals = { [id(43)]: { kind: 'possible_new_deal', filing_choices: [dealChoice] } };
+  await open('/?mode=live');
+
+  const otherFiling = await openFiling(other);
+  const otherText = 'This reason belongs to the other proposal.';
+  await otherFiling.destination.selectOption({ label: 'Sample clinic' });
+  await otherFiling.reason.fill(otherText);
+  await otherFiling.review.getByRole('button', { name: 'Back', exact: true }).click();
+
+  const { filing, destination, reason } = await openFiling(item);
+  const alternateText = 'The sample dental office asked for this plan.';
+  const text = 'The sample clinic asked for this plan.';
+  await destination.selectOption({ label: 'Sample dental office' });
+  await reason.fill(alternateText);
+  await destination.selectOption({ label: 'Sample clinic' });
+  await reason.fill(text);
+  for (const draft of [text, alternateText, otherText]) assert.equal(await localDraftIsStored(page, draft), true);
+
+  await filing.getByRole('button', { name: 'File email', exact: true }).click();
+  await page.getByRole('link', { name: item.title, exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(state.filingWrites[0].reason, text);
+  assert.equal(await localDraftIsStored(page, text), false);
+  assert.equal(await localDraftIsStored(page, alternateText), false, 'The alternate deal draft is cleared too');
+  assert.equal(await localDraftIsStored(page, otherText), true);
+});
+
+test('Home keeps a filing reason when the write returns already decided', async t => {
+  const { page, open, state, item, openFiling } = await homeFilingDrafts(t);
+  state.filingConflict = true;
+  await open('/?mode=live');
+  const { filing, destination, reason } = await openFiling(item);
+  const text = 'The sample clinic confirmed this filing.';
+  await destination.selectOption({ label: 'Sample clinic' });
+  await reason.fill(text);
+  assert.equal(await localDraftIsStored(page, text), true);
+
+  await filing.getByRole('button', { name: 'File email', exact: true }).click();
+  await page.getByRole('link', { name: item.title, exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(state.filingWrites[0].reason, text);
+  assert.equal(await localDraftIsStored(page, text), true, 'An already-decided response keeps the reason');
+});
+
+test('Home isolates Drop drafts for same-label suggestions and focuses the reason on open', async t => {
+  const { page, open, state } = await dashboard(t, 390, 'light');
+  const item = { ...mailCard, suggestions: [{ id: id(41) }, { id: id(42) }] };
+  state.items = [item];
+  state.filingChoices = [dealChoice];
+  state.proposals = { [id(42)]: { kind: 'possible_new_deal', filing_choices: [dealChoice] } };
+  await open('/?mode=live');
+
+  const card = page.getByRole('link', { name: item.title });
+  const review = page.getByRole('region', { name: `Details for ${item.title}` });
+  const drops = review.getByRole('region', { name: 'File this email', exact: true }).getByRole('button', { name: 'Drop', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Drop with a reason' });
+  const reason = dialog.getByRole('textbox', { name: 'Reason for dropping' });
+  const text = 'The first suggestion belongs to another email.';
+
+  await card.click();
+  await drops.first().waitFor();
+  assert.equal(await drops.count(), 2);
+  await drops.first().click();
+  // Type before waiting for the field so a disabled textarea cannot steal the first keystroke.
+  await page.keyboard.insertText(text);
+  assert.equal(await reason.inputValue(), text);
+  await page.reload();
+  await card.click();
+  await drops.last().click();
+  assert.equal(await reason.inputValue(), '');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await drops.first().click();
+  assert.equal(await reason.inputValue(), text);
+});
+
+test('Home keeps a drop reason through Back and reload and clears it on Cancel or Drop', async t => {
+  const { page, state, open } = await dashboard(t, 1440, 'light');
+  const draft = draftCard();
+  state.items = [draft];
+  await open('/?mode=live');
+  const title = page.getByRole('region', { name: 'Action Queue', exact: true }).getByRole('link', { name: draft.title });
+  const review = page.getByRole('region', { name: `Details for ${draft.title}` });
+  const dialog = page.getByRole('dialog', { name: 'Drop with a reason' });
+  const reason = dialog.getByRole('textbox', { name: 'Reason for dropping' });
+  const text = 'Already handled in the synthetic fixture.';
+
+  await title.click();
+  await review.getByRole('button', { name: 'Drop', exact: true }).click();
+  await reason.fill(text);
+  await page.goto(new URL('/deals?mode=live', page.url()).href);
+  await page.goBack();
+  await title.click();
+  await review.getByRole('button', { name: 'Drop', exact: true }).click();
+  await page.waitForFunction(value => document.querySelector('[aria-label="Drop with a reason"] textarea')?.value === value, text);
+  await page.reload();
+  await title.click();
+  await review.getByRole('button', { name: 'Drop', exact: true }).click();
+  await page.waitForFunction(value => document.querySelector('[aria-label="Drop with a reason"] textarea')?.value === value, text);
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await review.getByRole('button', { name: 'Drop', exact: true }).click();
+  assert.equal(await reason.inputValue(), '');
+  assert.equal(await draftTextIsStored(page, text), false);
+  await reason.fill(text);
+  await dialog.getByRole('button', { name: 'Drop', exact: true }).click();
+  await title.waitFor({ state: 'detached' });
+  assert.equal(await draftTextIsStored(page, text), false);
 });
 
 test('Home reply draft shows a newer server draft with Use my edits', async t => {
@@ -2731,14 +2965,14 @@ for (const width of [390, 1440]) test(`Home links open exact mailbox reviews wit
   assert.equal(await message.inputValue(), 'Updated sample draft.');
   await page.getByRole('button', { name: 'Save draft', exact: true }).click();
   await page.getByText('Saved as a draft. Nothing was sent.', { exact: true }).waitFor();
-  assert.equal(await sessionHasReplyEdit(page, 'Updated sample draft.'), false);
+  assert.equal(await draftTextIsStored(page, 'Updated sample draft.'), false);
 
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await message.fill('Ready to send.');
-  assert.equal(await sessionHasReplyEdit(page, 'Ready to send.'), true);
+  assert.equal(await draftTextIsStored(page, 'Ready to send.'), true);
   await page.getByRole('button', { name: 'Send reply', exact: true }).click();
   await page.getByText('Pending', { exact: true }).waitFor();
-  assert.equal(await sessionHasReplyEdit(page, 'Ready to send.'), false);
+  assert.equal(await draftTextIsStored(page, 'Ready to send.'), false);
   assert.deepEqual(writes, [
     ['decision', id(41), 'accept'],
     ['decision', id(43), 'accept'],
@@ -2863,14 +3097,14 @@ test('A link to a dropped or replaced Home draft shows its saved outcome', async
     await open(url);
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Unsent sample edit.');
-    assert.equal(await sessionHasReplyEdit(page, 'Unsent sample edit.'), true);
+    assert.equal(await draftTextIsStored(page, 'Unsent sample edit.'), true);
     state.linkedDisposition = { state: disposition, reason };
     await page.reload();
     await page.getByText(label, { exact: true }).waitFor();
     await page.getByText(reason, { exact: true }).waitFor();
     assert.equal(await page.getByText(/A reply needs the sender/).count(), 0);
     assert.equal(await page.getByRole('button', { name: /^(Edit|Drop|Send reply)$/ }).count(), 0);
-    assert.equal(await sessionHasReplyEdit(page, 'Unsent sample edit.'), false);
+    assert.equal(await draftTextIsStored(page, 'Unsent sample edit.'), false);
   }
 });
 

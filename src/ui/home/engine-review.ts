@@ -437,7 +437,12 @@ function parseDraft(value: Record<string, unknown>, itemId: string, id: string):
   };
 }
 
-export async function saveEngineReview(rpc: Rpc, item: ReviewItem, request: ReviewRequest) {
+export async function saveEngineReview(
+  rpc: Rpc,
+  item: ReviewItem,
+  request: ReviewRequest,
+  clearFilingReasons?: (proposalId: string) => void,
+) {
   const { args, verb } = request;
   if (verb === "decide-engine-home-proposal") {
     if (typeof args.id !== "string" || !matchesProposal(item, args.id)) throw unreadable();
@@ -445,6 +450,7 @@ export async function saveEngineReview(rpc: Rpc, item: ReviewItem, request: Revi
     if (result.error === "already_decided") return "already_decided";
     if (result.proposal_id !== args.id || result.status !== (args.decision === "accept" ? "accepted" : "dismissed"))
       throw unreadable();
+    if (args.decision === "accept") clearFilingReasons?.(args.id);
     return undefined;
   }
   const draft = draftReference(item);

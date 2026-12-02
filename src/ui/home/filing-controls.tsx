@@ -1,11 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { DealPicker } from "../deal-picker.tsx";
+import type { TextDraft } from "./draft-edits.ts";
 import type { FilingChoice, FilingReasonRefusal } from "./engine-review.ts";
 import { type InboxClient, object } from "./inbox.tsx";
 
 export type FilingDestination = { deal_id: string } | { vendor_id: string };
 type FileEmail = (destination: FilingDestination, reason?: string) => void;
 type CheckReason = NonNullable<InboxClient["review"]>["checkFilingReason"];
+type ReasonDraft = (dealId: string) => TextDraft | undefined;
 type Selection = { id: string };
 type RecordOption = { id: string; name: string };
 type Targets = { rows: RecordOption[]; pages: number };
@@ -42,13 +44,17 @@ async function readVendors(query: string, page: number, signal: AbortSignal): Pr
 function DealFilingPicker({
   proposalId,
   checkReason,
+  reasonDraft,
   file,
   refusal,
+  cancel,
 }: {
   proposalId: string;
   checkReason: CheckReason;
+  reasonDraft: ReasonDraft;
   file: FileEmail;
   refusal: FilingReasonRefusal | null;
+  cancel(): void;
 }) {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [check, setCheck] = useState<{
@@ -83,7 +89,7 @@ function DealFilingPicker({
         readBoard={readDealBoard}
         onSelect={(deal) => {
           setSelection(deal);
-          setReason("");
+          setReason(deal ? (reasonDraft(deal.id)?.read() ?? "") : "");
         }}
       />
       {selection && preview === undefined && <p role="status">Checking filing requirements…</p>}
@@ -95,13 +101,17 @@ function DealFilingPicker({
           </button>
         </p>
       )}
-      {checked && (
+      {selection && checked && (
         <label>
           Reason for filing
           <input
             ref={reasonInput}
             value={reason}
-            onChange={(event) => setReason(event.currentTarget.value)}
+            onChange={(event) => {
+              const text = event.currentTarget.value;
+              setReason(text);
+              reasonDraft(selection.id)?.write(text, { evictOnFailure: true });
+            }}
             required={needsReason}
             aria-required={needsReason || undefined}
             aria-invalid={(Boolean(refusalHint) && !reason.trim()) || undefined}
@@ -120,6 +130,15 @@ function DealFilingPicker({
         onClick={() => selection && file({ deal_id: selection.id }, reason.trim())}
       >
         File email
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          if (selection) reasonDraft(selection.id)?.write("");
+          cancel();
+        }}
+      >
+        Cancel
       </button>
     </div>
   );
@@ -217,6 +236,7 @@ function VendorPicker({ file }: { file: FileEmail }) {
 export function FilingControls({
   proposalId,
   checkReason,
+  reasonDraft,
   choices,
   askDocHref,
   file,
@@ -225,6 +245,7 @@ export function FilingControls({
 }: {
   proposalId: string;
   checkReason: CheckReason;
+  reasonDraft: ReasonDraft;
   choices: FilingChoice[];
   askDocHref: string | undefined;
   file: FileEmail;
@@ -232,6 +253,7 @@ export function FilingControls({
   refusal: FilingReasonRefusal | null;
 }) {
   const [kind, setKind] = useState<FilingChoice["kind"] | null>(null);
+  const dealButton = useRef<HTMLButtonElement>(null);
   const active = choices.find((choice) => choice.kind === kind);
   return (
     <>
@@ -239,6 +261,7 @@ export function FilingControls({
         {choices.map((choice) => (
           <button
             key={choice.kind}
+            ref={choice.kind === "deal" ? dealButton : undefined}
             type="button"
             aria-expanded={kind === choice.kind}
             onClick={() => setKind(kind === choice.kind ? null : choice.kind)}
@@ -256,7 +279,17 @@ export function FilingControls({
         </button>
       </div>
       {active?.kind === "deal" && (
-        <DealFilingPicker proposalId={proposalId} checkReason={checkReason} file={file} refusal={refusal} />
+        <DealFilingPicker
+          proposalId={proposalId}
+          checkReason={checkReason}
+          reasonDraft={reasonDraft}
+          file={file}
+          refusal={refusal}
+          cancel={() => {
+            setKind(null);
+            dealButton.current?.focus();
+          }}
+        />
       )}
       {active?.kind === "vendor" && <VendorPicker file={file} />}
     </>

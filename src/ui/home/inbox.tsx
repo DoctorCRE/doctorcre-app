@@ -893,6 +893,7 @@ export type InboxClient = {
 };
 export function createInboxClient(
   rpc: (name: string, args: unknown, signal?: AbortSignal) => Promise<unknown>,
+  clearFilingReasons?: (proposalId: string) => void,
 ): InboxClient {
   async function saveMark(args: ReturnType<typeof markArgs>): Promise<MarkUndo> {
     const value = await rpc("save-engine-home-mark", args);
@@ -1093,7 +1094,7 @@ export function createInboxClient(
         load: (item, signal) => loadEngineReview(rpc, item, signal),
         async run(item, request) {
           if (navigator.onLine === false) throw Error("Offline. Nothing was sent.");
-          const outcome = await saveEngineReview(rpc, item, request);
+          const outcome = await saveEngineReview(rpc, item, request, clearFilingReasons);
           if (request.verb === "decide-engine-home-proposal") {
             const resolution = outcome === "already_decided" ? { alreadyResolved: true as const } : {};
             const draft = draftReference(item);
@@ -1142,7 +1143,7 @@ export function createInboxClient(
       async run(item, request) {
         if (navigator.onLine === false) throw Error("Offline. Nothing was sent.");
         if (hasEngineReview(item)) {
-          const outcome = await saveEngineReview(rpc, item, request);
+          const outcome = await saveEngineReview(rpc, item, request, clearFilingReasons);
           const snapshot = await read();
           return {
             item: snapshot.items.find((row) => row.item_id === item.item_id) ?? null,
