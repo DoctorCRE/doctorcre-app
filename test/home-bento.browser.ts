@@ -640,34 +640,39 @@ test("Home live notices refresh matching tiles and preserve an open draft until 
   assert.equal(inboxReads, readsAfterUnmount);
 });
 
-test("Home live day notice reads the new Central day and review week", async (t) => {
-  const { promise: connected, resolve: connect } = Promise.withResolvers<WebSocketRoute>();
-  const page = await openBentoHome(t, {
-    width: 1440,
-    height: 900,
-    prepare: async (page) => {
-      await page.clock.setSystemTime(new Date("2026-11-30T05:55:00Z"));
-      await page.routeWebSocket("**/api/engine/live", connect);
-    },
-  });
-  const socket = await connected;
-  const read = (path: string) =>
-    page.waitForRequest((request) => new URL(request.url()).pathname === path, { timeout: 5000 });
-  const beforeMidnight = read("/api/engine/calendar/meetings");
-  socket.send(JSON.stringify({ type: "hello", epoch: "test", seq: 0 }));
-  const first = await beforeMidnight;
-  assert.equal(new URL(first.url()).searchParams.get("from"), "2026-11-29");
-  await (await first.response())?.finished();
+for (const [event, frame] of [
+  ["day notice", { type: "notice", seq: 1, topic: "day", id: "2026-11-30", version: null }],
+  ["reset", { type: "reset", epoch: "reset", seq: 1 }],
+] as const) {
+  test(`Home live ${event} reads the new Central day and review week`, async (t) => {
+    const { promise: connected, resolve: connect } = Promise.withResolvers<WebSocketRoute>();
+    const page = await openBentoHome(t, {
+      width: 1440,
+      height: 900,
+      prepare: async (page) => {
+        await page.clock.setSystemTime(new Date("2026-11-30T05:55:00Z"));
+        await page.routeWebSocket("**/api/engine/live", connect);
+      },
+    });
+    const socket = await connected;
+    const read = (path: string) =>
+      page.waitForRequest((request) => new URL(request.url()).pathname === path, { timeout: 5000 });
+    const beforeMidnight = read("/api/engine/calendar/meetings");
+    socket.send(JSON.stringify({ type: "hello", epoch: "test", seq: 0 }));
+    const first = await beforeMidnight;
+    assert.equal(new URL(first.url()).searchParams.get("from"), "2026-11-29");
+    await (await first.response())?.finished();
 
-  await page.clock.setSystemTime(new Date("2026-11-30T06:00:00Z"));
-  const afterMidnight = Promise.all([read("/api/engine/calendar/meetings"), read("/api/engine/weekly-reviews")]);
-  socket.send(JSON.stringify({ type: "notice", seq: 1, topic: "day", id: "2026-11-30", version: null }));
-  const [tours, deals] = await afterMidnight;
-  const range = new URL(tours.url()).searchParams;
-  assert.equal(range.get("from"), "2026-11-30");
-  assert.equal(range.get("to"), "2026-11-30");
-  assert.equal(new URL(deals.url()).searchParams.get("week_of"), "2026-11-30");
-});
+    await page.clock.setSystemTime(new Date("2026-11-30T06:00:00Z"));
+    const afterMidnight = Promise.all([read("/api/engine/calendar/meetings"), read("/api/engine/weekly-reviews")]);
+    socket.send(JSON.stringify(frame));
+    const [tours, deals] = await afterMidnight;
+    const range = new URL(tours.url()).searchParams;
+    assert.equal(range.get("from"), "2026-11-30");
+    assert.equal(range.get("to"), "2026-11-30");
+    assert.equal(new URL(deals.url()).searchParams.get("week_of"), "2026-11-30");
+  });
+}
 
 for (const [width, height] of [
   [1440, 900],

@@ -557,7 +557,7 @@ function Inbox({
     const unmount = liveTileKeys.map(([key, keyForDay]) =>
       mountLiveRefresh(document, [key], async (notice) => {
         const today = day(new Date());
-        if (key === "home-tours" && notice?.topic === "day") setMeetingDay(today);
+        if (key === "home-tours" && (!notice || notice.topic === "day")) setMeetingDay(today);
 
         const filters = { queryKey: keyForDay?.(today) ?? [key], exact: true, type: "active" } as const;
         const active = cache.getQueryCache().find(filters);
