@@ -1220,6 +1220,64 @@ test("Ask Doc waits for notices and catches up after a socket disconnect", async
   assert.equal(reads, before + 1, "reset reads the visible turn once");
 });
 
+for (const wake of ["backoff", "focus", "visibility"] as const) {
+  test(`Ask Doc recovers from a final live read 503 on ${wake}`, async (t) => {
+    let finished = false;
+    let finalReads = 0;
+    const { page, origin } = await docChatFixture(t, (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/engine/doc/conversations")
+        return Response.json({ conversations: [conversation], next_before: null });
+      if (path !== detailPath) return Response.json({}, { status: 404 });
+      if (finished && ++finalReads === 1) return Response.json({}, { status: 503 });
+      return Response.json({ conversation, turns: [finished ? answered : queuedTurn] });
+    });
+    await pausedClock(page, new Date(created_at));
+    const live = await docSocket(page, { autoHello: false });
+    await openWaitingChat(page, origin);
+    const initialRead = page.waitForResponse(`${origin}${detailPath}`);
+    await live.hello();
+    await initialRead;
+
+    const composer = page.getByLabel("Question for Doc");
+    await page.locator('input[type="file"]').setInputFiles(questionPdf);
+    await composer.fill("Keep this follow-up");
+    const failedRead = page.waitForResponse(
+      (response) => response.url().endsWith(detailPath) && response.status() === 503,
+    );
+    finished = true;
+    await live.notice();
+    await failedRead;
+    await expect(page.getByText(/^Doc is working · /)).toBeVisible();
+
+    if (wake === "backoff") {
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(1_000);
+          return finalReads;
+        })
+        .toBe(2);
+    } else if (wake === "focus") {
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    } else {
+      const visibility = (hidden: boolean) => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+      await page.evaluate(visibility, true);
+      await page.clock.runFor(5_000);
+      assert.equal(finalReads, 1, "the hidden page has no retry timer");
+      await page.evaluate(visibility, false);
+    }
+    await expect(page.getByText(answered.answer.text)).toBeVisible();
+    await expect(composer).toHaveValue("Keep this follow-up");
+    await expect(composer).toBeFocused();
+    await expect(page.getByRole("button", { name: `Remove ${questionPdf.name}` })).toBeVisible();
+    await page.clock.runFor(5_000);
+    assert.equal(finalReads, 2, "a successful read clears its retry");
+  });
+}
+
 test("An unavailable chat keeps the unsent question and other recent chats for the same account", async (t) => {
   const other = { ...conversation, id: answeredTurn.id, title: "Another example chat" };
   let unavailable = false;
@@ -1249,7 +1307,7 @@ test("An unavailable chat keeps the unsent question and other recent chats for t
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
 });
 
-test("Ask Doc retries an exhausted read on the next notice", async (t) => {
+test("Ask Doc retries an exhausted read when the budget refills", async (t) => {
   const { page, origin } = await waitingChat(t);
   await pausedClock(page, new Date(created_at));
   const live = await docSocket(page);
@@ -1279,13 +1337,17 @@ test("Ask Doc retries an exhausted read on the next notice", async (t) => {
   assert.deepEqual(await reads.jsonValue(), [], "the first chat read is refused");
   await page.keyboard.press("Shift");
   const noticesAfterInput = await paused.count();
-  await page.clock.runFor(5_000);
-  await live.notice();
+  await expect
+    .poll(async () => {
+      await page.clock.fastForward(5_000);
+      return (await reads.jsonValue()).includes(detailPath);
+    })
+    .toBe(true);
   await expect(page.getByText(answered.answer.text)).toBeVisible();
   assert.deepEqual(
     (await reads.jsonValue()).filter((path) => path !== "/api/engine/doc/link"),
     [detailPath],
-    "the next notice reads after the budget refills",
+    "the retained notice reads after the budget refills",
   );
   assert.equal(noticesAfterInput, 1, "input does not clear the pause");
   await expect(paused).toHaveCount(0);

@@ -61,7 +61,7 @@ type Notice = {
 type Cursor = { epoch: string; seq: number };
 type Frame = Notice | (Cursor & { type: "hello" | "reset" });
 type Reader = (notice?: Notice) => void | Promise<void>;
-type View = { keys: readonly QueryKey[]; read: Reader };
+type View = { keys: readonly QueryKey[]; read: Reader; onResume?: () => void | Promise<void> };
 
 const tabs = new WeakMap<Document, { views: Set<View>; mounted: boolean }>();
 
@@ -73,8 +73,13 @@ function tabFor(root: Document) {
   return tab;
 }
 
-export function mountLiveRefresh(root: Document, keys: readonly QueryKey[], read: Reader) {
-  const view = { keys, read };
+export function mountLiveRefresh(
+  root: Document,
+  keys: readonly QueryKey[],
+  read: Reader,
+  { onResume }: Pick<View, "onResume"> = {},
+) {
+  const view: View = { keys, read, ...(onResume && { onResume }) };
   const { views } = tabFor(root);
   views.add(view);
   return () => {
@@ -88,9 +93,14 @@ function isTopic(topic: string): topic is Topic {
 
 function reread(views: Set<View>, notice?: Notice) {
   const keys: readonly QueryKey[] | "all" = notice ? (isTopic(notice.topic) ? topics[notice.topic] : []) : "all";
-  for (const read of new Set(
+  notify(
     [...views].filter((view) => keys === "all" || view.keys.some((key) => keys.includes(key))).map((view) => view.read),
-  )) {
+    notice,
+  );
+}
+
+function notify(readers: readonly Reader[], notice?: Notice) {
+  for (const read of new Set(readers)) {
     try {
       void Promise.resolve(notice ? read(notice) : read()).catch(() => {});
     } catch {
@@ -246,6 +256,7 @@ export function mountLiveChannel(root: Document, topbar: HTMLElement) {
       const refresh = !cursor || frame.type === "reset";
       cursor = { epoch: frame.epoch, seq: frame.seq };
       if (refresh) reread(tab.views);
+      else notify([...tab.views].flatMap(({ onResume }) => (onResume ? [onResume] : [])));
     };
 
     socket.onclose = () => {

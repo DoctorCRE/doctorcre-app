@@ -835,6 +835,15 @@ class DocRequestFailed extends Error {
   }
 }
 
+function transientLiveRead(error: unknown) {
+  if (error instanceof DocRequestFailed) return error.status === 408 || error.status === 429 || error.status >= 500;
+  return (
+    error instanceof TypeError ||
+    (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) ||
+    (error instanceof Error && "code" in error && error.code === "request_budget_exhausted")
+  );
+}
+
 function questionFileRefusal(files: readonly File[]) {
   if (files.some(({ type }) => !questionFileTypes.includes(type))) return "Choose a PDF, JPEG, PNG or WebP file.";
   if (files.length > 4) return "Attach up to four files.";
@@ -4150,8 +4159,11 @@ function DocChat() {
         !signal.aborted &&
         !retired.current &&
         generation === saveGeneration.current
-      )
+      ) {
         showUnavailable();
+        return;
+      }
+      return transientLiveRead(error);
     }
   });
   const readLiveChatMarks = useEffectEvent(async (signal: AbortSignal) => {
@@ -4160,13 +4172,17 @@ function DocChat() {
     for (let offset = 0; offset < ids.length && !signal.aborted; offset += 30) {
       const batch = ids.slice(offset, offset + 30);
       const params = new URLSearchParams({ ids: batch.join(",") });
-      const result = await docFetch(`/conversations?${params}`, conversationList, {
-        signal,
-        boundRead: true,
-      }).catch(() => undefined);
-      if (!result || signal.aborted || retired.current) continue;
-      const updates = new Map(result.conversations.map((chat) => [chat.id, chat]));
-      setRecent((chats) => chats.map((chat) => updates.get(chat.id) ?? chat));
+      try {
+        const { conversations } = await docFetch(`/conversations?${params}`, conversationList, {
+          signal,
+          boundRead: true,
+        });
+        if (signal.aborted || retired.current) return;
+        const updates = new Map(conversations.map((chat) => [chat.id, chat]));
+        setRecent((chats) => chats.map((chat) => updates.get(chat.id) ?? chat));
+      } catch (error) {
+        if (transientLiveRead(error)) return true;
+      }
     }
   });
 
@@ -4175,17 +4191,43 @@ function DocChat() {
     const { signal } = controller;
     let pending = false;
     let reading = false;
+    let readTimer: number | undefined;
+    let delay = 1_000;
+    const canRead = () => !signal.aborted && !document.hidden && navigator.onLine && canReadLive();
+
+    function clearReadTimer() {
+      window.clearTimeout(readTimer);
+      readTimer = undefined;
+    }
+
+    function wake() {
+      clearReadTimer();
+      return read();
+    }
 
     async function read() {
-      if (reading || !pending || signal.aborted || !canReadLive()) return;
+      if (reading || !pending || readTimer !== undefined || !canRead()) return;
       reading = true;
       try {
         // eslint-disable-next-line no-restricted-syntax -- Each pass consumes a pending notice or a snapshot superseded by a local write, until unmount.
-        while (pending && !signal.aborted && canReadLive()) {
+        while (pending && canRead()) {
           pending = false;
           const turnSave = saveGeneration.current;
           const childSave = childGeneration.current;
-          await Promise.all([readLiveConversation(signal), readLiveChatMarks(signal)]);
+          const [turnFailed, marksFailed] = await Promise.all([
+            readLiveConversation(signal),
+            readLiveChatMarks(signal),
+          ]);
+          if (turnFailed || marksFailed) {
+            pending = true;
+            if (canRead()) {
+              // eslint-disable-next-line no-restricted-syntax -- One timer for the failed invalidation only, capped at 30 seconds and cleared when hidden or unmounted.
+              readTimer = window.setTimeout(wake, delay);
+              delay = Math.min(delay * 2, 30_000);
+            }
+            break;
+          }
+          delay = 1_000;
           // A local write may have superseded the snapshot while the read was in flight.
           pending ||= turnSave !== saveGeneration.current || childSave !== childGeneration.current;
         }
@@ -4195,12 +4237,25 @@ function DocChat() {
     }
 
     resumeLiveRead.current = () => void read();
-    const unsubscribe = mountLiveRefresh(document, ["doc-turn"], () => {
-      pending = true;
-      return read();
-    });
+    const unsubscribe = mountLiveRefresh(
+      document,
+      ["doc-turn"],
+      (notice) => {
+        pending = true;
+        return notice ? read() : wake();
+      },
+      { onResume: wake },
+    );
+    // eslint-disable-next-line no-restricted-syntax -- Wake only the pending live read and remove its listeners on unmount.
+    document.addEventListener("visibilitychange", wake, { signal });
+    // eslint-disable-next-line no-restricted-syntax -- Focus wakes only the pending live read and the listener is removed on unmount.
+    window.addEventListener("focus", wake, { signal });
+    // eslint-disable-next-line no-restricted-syntax -- Going online wakes only the pending live read and the listener is removed on unmount.
+    window.addEventListener("online", wake, { signal });
+    window.addEventListener("offline", clearReadTimer, { signal });
     function stop() {
       unsubscribe();
+      clearReadTimer();
       controller.abort();
       resumeLiveRead.current = undefined;
     }
