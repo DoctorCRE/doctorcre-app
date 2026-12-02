@@ -9,7 +9,9 @@ import { chromium } from "./browser-harness.mjs";
 const dealId = "00000000-0000-4000-8000-000000000021";
 const stepId = "00000000-0000-4000-8000-000000000022";
 const dateId = "00000000-0000-4000-8000-000000000023";
+const suggestionId = "00000000-0000-4000-8000-000000000024";
 const name = "Example Dental Relocation";
+const client = "Example Dental";
 const initialStep = "Review the floor plan";
 const nextStep = "Send the revised floor plan";
 const draft = "Keep this unsent edit";
@@ -36,6 +38,8 @@ async function openDeals(t: TestContext, query = "", viewport = { width: 1440, h
     id: dealId,
     deal_id: dealId,
     name,
+    client_id: "00000000-0000-4000-8000-000000000025",
+    client_name: client,
     phase: data.phase,
     owner: "joe",
     seen: 1,
@@ -88,6 +92,7 @@ async function openDeals(t: TestContext, query = "", viewport = { width: 1440, h
               next_actions: [step()],
               critical_dates: data.date ? [{ id: dateId, kind: "lease_end", due_on: data.date, status: "open" }] : [],
               email_follow_ups: [],
+              workflow_suggestions: [{ proposal_id: suggestionId, what: nextStep, due_on: "2027-03-31" }],
             });
           }
           return new Response(null, { status: 404 });
@@ -103,9 +108,21 @@ async function openDeals(t: TestContext, query = "", viewport = { width: 1440, h
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport });
   const connected = Promise.withResolvers<WebSocketRoute>();
-  await page.routeWebSocket("**/api/engine/live", (socket) => {
+  const sockets: WebSocketRoute[] = [];
+  const closed = new Set<WebSocketRoute>();
+  const heartbeat = Promise.withResolvers<void>();
+  await page.routeWebSocket(/\/api\/engine\/live(?:\?|$)/, (socket) => {
+    sockets.push(socket);
+    socket.onClose(async (code = 1000, reason = "") => {
+      if (closed.has(socket)) return;
+      closed.add(socket);
+      await socket.close({ code, reason });
+    });
     socket.onMessage((message) => {
-      if (message === "ping") socket.send("pong");
+      if (message === "ping") {
+        socket.send("pong");
+        heartbeat.resolve();
+      }
     });
     connected.resolve(socket);
   });
@@ -117,6 +134,9 @@ async function openDeals(t: TestContext, query = "", viewport = { width: 1440, h
     page,
     data,
     counts,
+    sockets,
+    closed,
+    heartbeat: heartbeat.promise,
     holdBoard() {
       heldBoard = Promise.withResolvers<void>();
       return () => {
@@ -151,6 +171,113 @@ test("Deals board moves a card and refreshes attention from live notices while a
   await expect(moved.getByRole("button", { name: /needs attention/i })).toHaveCount(0, immediate);
   await expect(input).toBeFocused();
   await expect(input).toHaveValue(draft);
+});
+
+test("a matching saved step leaves the open suggestion draft and keyboard selection intact", async (t) => {
+  const { page, data, notice } = await openDeals(t, `&deal=${dealId}`);
+  const suggestion = page.getByRole("listitem", { name: nextStep });
+  await suggestion.getByRole("button", { name: "Edit" }).click();
+  const date = suggestion.getByLabel("Due date", { exact: true });
+  await date.fill("2027-04-01");
+  const wording = suggestion.getByLabel("Next step");
+  await wording.fill(draft);
+  await wording.evaluate((input: HTMLInputElement) => input.setSelectionRange(2, 8, "backward"));
+
+  data.step = nextStep;
+  notice("next_step", stepId);
+  const saved = page.getByRole("list", { name: "Open steps" });
+  await expect(saved).toContainText(nextStep, immediate);
+  await expect(wording).toHaveValue(draft, immediate);
+  await expect(date).toHaveValue("2027-04-01");
+  await expect(wording).toBeFocused();
+  assert.deepEqual(
+    await wording.evaluate((input: HTMLInputElement) => [
+      input.selectionStart,
+      input.selectionEnd,
+      input.selectionDirection,
+    ]),
+    [2, 8, "backward"],
+  );
+
+  await suggestion.getByRole("button", { name: "Accept" }).click();
+  await expect(page.getByText("This suggestion changed while you were editing.", { exact: true })).toBeVisible();
+  await wording.focus();
+  await page.keyboard.press("Escape");
+  await expect(suggestion).toHaveCount(0, immediate);
+  await expect(saved).toContainText(nextStep);
+});
+
+test("a saved next step keeps keyboard focus on the unchanged client link", async (t) => {
+  const { page, data, notice } = await openDeals(t, `&deal=${dealId}`);
+  const link = page.locator("#workspaceFacts").getByRole("link", { name: client, exact: true });
+  await link.focus();
+  data.step = nextStep;
+  notice("next_step", stepId);
+  await expect(page.getByRole("list", { name: "Open steps" })).toContainText(nextStep, immediate);
+  await expect(link).toBeFocused(immediate);
+});
+
+test("the first live critical date keeps keyboard focus on Add date", async (t) => {
+  const { page, data, notice } = await openDeals(t, `&deal=${dealId}`);
+  const addDate = page.getByRole("button", { name: "Add date" });
+  await addDate.focus();
+  data.date = "2027-03-31";
+  notice("critical_date", dateId);
+  await expect(page.getByRole("button", { name: "Lease expiration" })).toBeVisible(immediate);
+  await expect(addDate).toBeFocused(immediate);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Add critical date" })).toBeVisible();
+});
+
+test("a Deals reconnect resumes the cursor and rereads the board and open deal on reset", async (t) => {
+  const { page, data, sockets, notice } = await openDeals(t, `&deal=${dealId}`);
+  const facts = page.locator("#workspaceFacts");
+  await expect(facts).toContainText("Research");
+  data.phase = "legal";
+  notice("deal", dealId);
+  await expect(facts).toContainText("Legal", immediate);
+  await expect(page.locator(`.kanban-column[data-column="legal"] [data-id="${dealId}"]`)).toHaveCount(1, immediate);
+
+  const first = sockets[0];
+  assert.ok(first);
+  await page.clock.install();
+  await first.close({ code: 4000 });
+  data.phase = "closing";
+  await page.clock.fastForward(1500);
+  await expect.poll(() => sockets.length).toBe(2);
+  const socket = sockets[1];
+  assert.ok(socket);
+  assert.equal(new URL(socket.url()).searchParams.get("after"), "synthetic:1");
+  await expect(facts).toContainText("Legal");
+  socket.send(JSON.stringify({ type: "reset", epoch: "restored", seq: 3 }));
+  await expect(facts).toContainText("Closing", immediate);
+  await expect(page.locator(`.kanban-column[data-column="closing"] [data-id="${dealId}"]`)).toHaveCount(1, immediate);
+});
+
+test("Deals tears down live reads on a non-persisted page exit", async (t) => {
+  const { page, data, counts, sockets, closed, heartbeat, notice } = await openDeals(t, `&deal=${dealId}`);
+  await page.clock.install();
+  data.phase = "legal";
+  notice("deal", dealId);
+  const facts = page.locator("#workspaceFacts");
+  await expect(facts).toContainText("Legal", immediate);
+  await expect(page.locator(`.kanban-column[data-column="legal"] [data-id="${dealId}"]`)).toHaveCount(1, immediate);
+  const { board, detail } = counts;
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+  await expect.poll(() => closed.size).toBe(1);
+
+  // Wake the shared channel in the old document to check that Deals itself unsubscribed.
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow")));
+  await expect.poll(() => sockets.length).toBe(2);
+  const socket = sockets[1];
+  assert.ok(socket);
+  data.phase = "closing";
+  socket.send(JSON.stringify({ type: "reset", epoch: "restored", seq: 3 }));
+  await page.evaluate(() => undefined);
+  await page.clock.fastForward(30_000);
+  await heartbeat;
+  assert.equal(counts.board, board);
+  assert.equal(counts.detail, detail);
 });
 
 test("Deals List refreshes each topic and coalesces notices during a board read", async (t) => {

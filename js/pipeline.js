@@ -1971,12 +1971,18 @@ function workspaceFacts(detail) {
   ].filter(Boolean);
 }
 function renderWorkspaceFacts(detail) {
-  $('workspaceFacts').innerHTML = `<dl class="workspace-facts">${workspaceFacts(detail).map(({ label, value, href, note, slvField }) => {
+  const host = $('workspaceFacts');
+  const markup = `<dl class="workspace-facts">${workspaceFacts(detail).map(({ label, value, href, note, slvField }) => {
     const text = note ? `${value} · ${note}` : value;
     const fieldAttr = slvField ? ` data-slv-field="${esc(slvField)}"` : '';
     const clientClass = label === 'Client' ? ' class="workspace-client"' : '';
-    return `<div${fieldAttr}${clientClass}><dt>${esc(label)}</dt><dd title="${esc(text)}">${href ? `<a href="${esc(href)}">${esc(text)}</a>` : esc(text)}</dd></div>`;
+    return `<div${fieldAttr}${clientClass}><dt>${esc(label)}</dt><dd title="${esc(text)}">${href ? `<a href="${esc(href)}" data-detail-focus="workspace-fact:${esc(label)}">${esc(text)}</a>` : esc(text)}</dd></div>`;
   }).join('')}</dl>`;
+  if (host.innerHTML !== markup) {
+    const focused = host.contains(document.activeElement) ? document.activeElement : null;
+    host.innerHTML = markup;
+    restoreDetailFocus(host, focused);
+  }
   renderPhaseUndo(detail);
   const signing = signingCaption(detail.plan, businessDay());
   if ($('workspaceSigning').textContent !== signing) $('workspaceSigning').innerHTML = signing ? `<button class="btn btn-quiet deal-plan-signing-link" type="button" data-open-deal-plan title="${esc(signing)}">${esc(signing)}</button>` : '';
@@ -2312,6 +2318,7 @@ function loadSuggestionEmails(detail) {
   }
 }
 const suggestionFormMarkup = new WeakMap();
+const deferredSuggestions = new WeakMap();
 
 function sameSuggestionMarkup(current, fresh) {
   const forms = [...current.querySelectorAll('[data-suggestion-decision]')];
@@ -2322,6 +2329,37 @@ function sameSuggestionMarkup(current, fresh) {
     if (markup !== undefined) form.outerHTML = markup;
   });
   return snapshot.innerHTML === fresh.innerHTML;
+}
+
+function suggestionReplacement(form, fresh) {
+  return fresh.querySelector(`[data-suggestion-decision="${CSS.escape(form.dataset.suggestionDecision)}"]`);
+}
+
+function patchSuggestions(current, fresh) {
+  if (current.innerHTML === fresh.innerHTML || sameSuggestionMarkup(current, fresh)) {
+    deferredSuggestions.delete(current);
+    return;
+  }
+  const editors = [...current.querySelectorAll('[data-suggestion-edit]:not([hidden])')].map(edit => {
+    const form = edit.closest('form');
+    return { form, replacement: suggestionReplacement(form, fresh) };
+  });
+  if (editors.some(({ form, replacement }) => suggestionFormMarkup.get(form) !== replacement?.outerHTML)) {
+    deferredSuggestions.set(current, fresh);
+    return;
+  }
+  deferredSuggestions.delete(current);
+  const focused = current.contains(document.activeElement) ? document.activeElement : null;
+  for (const { form, replacement } of editors) replacement.replaceWith(form);
+  current.replaceWith(fresh);
+  restoreDetailFocus(fresh, focused);
+}
+
+function closeSuggestionEdit(form, focus = true) {
+  setSuggestionEdit(form, false, focus);
+  const current = form.closest('[data-detail-read="suggested"]');
+  const fresh = deferredSuggestions.get(current);
+  if (fresh) patchSuggestions(current, fresh);
 }
 
 function setSuggestionEdit(form, editing, focus = true) {
@@ -2920,6 +2958,19 @@ async function registerClientPortal(id, form) {
     $('detailClientPortalStatus').textContent = result?.message || 'Client website not confirmed';
   }
 }
+function restoreDetailFocus(root, focused) {
+  if (!focused) return;
+  if (root.contains(focused)) {
+    focused.focus({ preventScroll: true });
+    return;
+  }
+  const key = focused.dataset.detailFocus;
+  const target = key
+    ? root.querySelector(`[data-detail-focus="${CSS.escape(key)}"]`) ?? $('panelBody').querySelector('.deal-freshness [data-refresh-detail]')
+    : (focused.id ? document.getElementById(focused.id) : null);
+  target?.focus({ preventScroll: true });
+}
+
 function refreshPanel({ changed = false, fresh = false } = {}) {
   const id = state.panelDeal;
   if (!id) return Promise.resolve(false);
@@ -2971,17 +3022,16 @@ async function readPanel(id) {
         const current = $('panelBody').querySelector(`[data-detail-read="${fresh.dataset.detailRead}"]`);
         if (!current) continue;
         if (fresh.dataset.detailRead === 'checklist') { checklistPanel?.update(detail); continue; }
+        if (fresh.dataset.detailRead === 'suggested') { patchSuggestions(current, fresh); continue; }
         if (fresh.dataset.detailRead === 'path' && current.querySelector('.deal-path-ask')) continue;
         if (['board-controls', 'add-critical-date'].includes(fresh.dataset.detailRead) && current.dataset.available === fresh.dataset.available) continue;
         if (fresh.dataset.detailRead === 'overview-note' && current.dataset.canNote === fresh.dataset.canNote) continue;
         if (fresh.dataset.detailRead === 'parking' && fresh.dataset.parked === 'false'
             && current.dataset.parked === 'false' && current.dataset.nextParking === fresh.dataset.nextParking
             && current.dataset.available === fresh.dataset.available) continue;
-        if (current.innerHTML !== fresh.innerHTML
-            && !(fresh.dataset.detailRead === 'suggested' && sameSuggestionMarkup(current, fresh))) {
+        if (current.innerHTML !== fresh.innerHTML) {
           const expanded = new Set([...current.querySelectorAll('.deal-note details[open]')].map(n => n.closest('.deal-note').dataset.id));
           const focused = current.contains(document.activeElement) ? document.activeElement : null;
-          const focusIdentity = focused?.dataset.detailFocus;
           const historyOpen = current.querySelector('.updates-history')?.open;
           const openDate = [...current.querySelectorAll('.date-panel')].find(n => n.matches(':popover-open'))?.id;
           const openMeetings = new Set([...current.querySelectorAll('details[data-meeting-id][open]')].map(n => n.dataset.meetingId));
@@ -2991,19 +3041,6 @@ async function readPanel(id) {
           const pathScroll = current.querySelector('.deal-path')?.scrollLeft;
           const activityScroll = current.querySelector('.activity-list')?.scrollTop ?? null;
           const openTodos = new Set([...current.querySelectorAll('[data-todo] > details[open]')].map(n => n.parentElement.dataset.todo));
-          if (fresh.dataset.detailRead === 'suggested') {
-            for (const edit of current.querySelectorAll('[data-suggestion-decision] [data-suggestion-edit]:not([hidden])')) {
-              const form = edit.closest('form');
-              const replacement = fresh.querySelector(`[data-suggestion-decision="${CSS.escape(form.dataset.suggestionDecision)}"]`);
-              if (!replacement) continue;
-              if (suggestionFormMarkup.get(form) === replacement.outerHTML) replacement.replaceWith(form);
-              else setSuggestionEdit(replacement, true, false);
-            }
-            for (const input of current.querySelectorAll('[data-suggestion-decision] input[data-detail-focus]')) {
-              const replacement = fresh.querySelector(`[data-detail-focus="${CSS.escape(input.dataset.detailFocus)}"]`);
-              if (replacement && replacement.defaultValue === input.defaultValue) setDealDate(replacement, input.value);
-            }
-          }
           if (fresh.dataset.detailRead === 'updates') disposeActivityAttribution();
           if (fresh.dataset.detailRead === 'activity') disposeActivityPane();
           current.replaceWith(fresh);
@@ -3028,13 +3065,7 @@ async function readPanel(id) {
             askDateReason(form, resolution);
             form.elements.reason.value = reason;
           }
-          if (focused && fresh.contains(focused)) focused.focus({preventScroll:true});
-          else if (focusIdentity) {
-            const target = [...fresh.querySelectorAll('[data-detail-focus]')].find(n => n.dataset.detailFocus === focusIdentity);
-            if (target) target.focus({preventScroll:true});
-            else $('panelBody').querySelector('.deal-freshness [data-refresh-detail]')?.focus();
-          }
-          else if (focused?.id) document.getElementById(focused.id)?.focus({preventScroll:true});
+          restoreDetailFocus(fresh, focused);
         }
       }
       mountDealSharedNote(detail);
@@ -3949,7 +3980,11 @@ function wire() {
     const item = event.target.closest('[data-deal-item]');
     if (item) { itemSheet.open(item.dataset.itemDeal,item.dataset.dealItem,item); return; }
     const editSuggestion = event.target.closest('button[data-edit-suggestion], button[data-cancel-edit]');
-    if (editSuggestion) { setSuggestionEdit(editSuggestion.form, editSuggestion.hasAttribute('data-edit-suggestion')); return; }
+    if (editSuggestion) {
+      if (editSuggestion.hasAttribute('data-edit-suggestion')) setSuggestionEdit(editSuggestion.form, true);
+      else closeSuggestionEdit(editSuggestion.form);
+      return;
+    }
     const revive = event.target.closest('button[data-revive]');
     if (revive) { setOperatingState(revive.dataset.revive, {state:'active'}); return; }
     const pathPhase = event.target.closest('button[data-path-phase]');
@@ -4217,7 +4252,7 @@ function wire() {
     if (event.key === 'Escape' && event.target.closest('[data-suggestion-edit]')) {
       event.preventDefault();
       event.stopPropagation();
-      setSuggestionEdit(event.target.form, false);
+      closeSuggestionEdit(event.target.closest('form'));
       return;
     }
     if (event.target.id === 'overviewNote') return submitOnEnter(event, () => event.target.form.requestSubmit());
@@ -4265,6 +4300,12 @@ function wire() {
     const proposal = e.target.dataset.suggestionDecision;
     const choice = e.submitter?.value;
     if (proposal && state.panelDetail?.next_deal_saves && ['accept', 'dismiss'].includes(choice)) {
+      const suggestion = e.target;
+      const fresh = deferredSuggestions.get(suggestion.closest('[data-detail-read="suggested"]'));
+      if (fresh && (suggestionFormMarkup.get(suggestion) ?? suggestion.outerHTML) !== suggestionReplacement(suggestion, fresh)?.outerHTML) {
+        showToast('This suggestion changed while you were editing.', { error: true });
+        return;
+      }
       let edits;
       if (choice === 'accept' && form.has('what')) {
         const what = String(form.get('what')).trim();
@@ -4277,11 +4318,13 @@ function wire() {
         if (dueOn === undefined) { e.target.elements.due_on.reportValidity(); return; }
         edits = { what, due_on: dueOn };
       }
-      await runFollowUp(`deal-email:${id}:${proposal}`, {
+      const result = await runFollowUp(`deal-email:${id}:${proposal}`, {
         verb:'decide-engine-deal-email',
         args:{ deal:id, proposal_id:proposal, decision:choice, ...(edits && { edits }) },
         summary:'Deal suggestion',
       });
+      if (result?.status === 'ok' && suggestion.isConnected && suggestion.elements.what?.value === form.get('what')
+          && suggestion.elements.due_on?.value === form.get('due_on')) closeSuggestionEdit(suggestion, false);
       return;
     }
     if (e.target.id === 'detailAddDateForm') {
