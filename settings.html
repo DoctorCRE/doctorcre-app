@@ -58,6 +58,10 @@
             <label class="sr-only" for="quietEnd">Quiet hours end</label><input id="quietEnd" type="text" autocomplete="off" placeholder="Not set">
           </span>
         </div>
+        <div class="setting-row" id="sweepSchedule" hidden>
+          <span class="setting-text"><label class="setting-name" for="sweepTimes">Sweep times (Central)</label><span class="setting-hint" id="sweepTimesHint">Use one to four times in 24-hour format, separated by commas.</span></span>
+          <input class="sweep-times" id="sweepTimes" type="text" size="24" autocomplete="off" aria-describedby="sweepTimesHint">
+        </div>
         <div class="pref-act">
           <button class="btn btn-primary" type="submit" id="prefSave">Save preferences</button>
           <button class="btn btn-quiet" type="button" id="prefClear" hidden>Clear quiet hours</button>

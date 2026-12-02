@@ -107,6 +107,7 @@ const draftCard = (version: number): Card => ({
 });
 type HomeFixture = {
   cards: Card[];
+  attentionSweep?: { scheduled_at: string; label: string; item_count: number; item_ids: string[] };
   thread?: typeof thread;
   draft?: { version: number; subject: string; body: string } & Record<string, unknown>;
   submit?: (args: Record<string, unknown>) => unknown;
@@ -152,12 +153,17 @@ async function openHome(
         schema_version: "home-inbox.v6",
         home_mark_drop: true,
         home_proposal_drop: true,
+        ...(remote.attentionSweep && { attention_sweep: remote.attentionSweep }),
         reminders: group("reminders"),
         inbox: group("inbox"),
         waiting: group("waiting"),
       },
     }),
   );
+  await page.route("**/api/engine/home/cards/partner_ask*", (route) => {
+    const item = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
+    return route.fulfill({ json: remote.cards.find((card) => card.item_id === item) ?? null });
+  });
   await page.route("**/api/engine/calendar/critical-dates", (route) =>
     route.fulfill({
       json: {
@@ -197,8 +203,16 @@ async function openHome(
       );
       result = { next_step_id: args.id, status: "done", change_id: 2 };
     }
-    if (name === "read-engine-home-card")
-      result = remote.cards.find((card) => card.item_id === args.item_id) ?? { state: "done", item_id: args.item_id };
+    if (name === "read-engine-home-card") {
+      const grouped = remote.cards.find((card) =>
+        card.suggestions?.some(({ id }) => `suggestion:${id}` === args.item_id),
+      );
+      result =
+        remote.cards.find((card) => card.item_id === args.item_id) ??
+        (remote.attentionSweep && grouped
+          ? { ...grouped, requested_item_id: args.item_id }
+          : { state: "done", item_id: args.item_id });
+    }
     if (name === "read-engine-home-draft" && args.id === replyId && remote.draft)
       result = {
         draft_id: replyId,
@@ -764,4 +778,108 @@ test("A live stale-reply refusal keeps the local edit and cannot approve unseen 
   assert.equal(await send.isDisabled(), true);
   assert.equal(submissions.length, 1);
   assert.equal(submissions[0]?.review_activity_id, undefined);
+});
+
+for (const primary of [true, false]) {
+  test(`Home sweep opens only the released ${primary ? "primary" : "secondary"} proposal`, async (t) => {
+    const first = suggestion(51, "First sample proposal");
+    const second = suggestion(52, "Second sample proposal");
+    const selected = primary ? first : second;
+    const cards = [
+      {
+        ...first,
+        suggestions: [{ id: id(51) }, { id: id(52) }],
+        merged_source_ids: [id(51), id(52)],
+      },
+    ];
+    const page = await openHome(t, cards, {
+      cards,
+      attentionSweep: {
+        scheduled_at: "2026-11-25T14:00:00Z",
+        label: "Sweep",
+        item_count: 1,
+        item_ids: [selected.item_id],
+      },
+    });
+    await page.getByText(/Sweep · 8:00 AM Central/).click();
+    const link = page
+      .locator("details")
+      .filter({ hasText: /Sweep · 8:00 AM Central/ })
+      .getByRole("link", { name: primary ? "First sample proposal" : "Open proposal", exact: true });
+    const path = await link.getAttribute("href");
+    assert.ok(path);
+    assert.equal(new URL(path, server.origin).pathname, `/inbox/card/${encodeURIComponent(selected.item_id)}`);
+    const reads: string[] = [];
+    page.on("request", (request) => {
+      if (!request.url().endsWith("/mcp")) return;
+      const { params } = request.postDataJSON();
+      if (params.name === "read-engine-home-proposal") reads.push(params.arguments.id);
+    });
+    const destination = new URL(path, server.origin);
+    await page.route(destination.href, async (route) => {
+      destination.searchParams.set("mode", "live");
+      await route.fulfill({ status: 302, headers: { location: destination.href } });
+    });
+    await link.click();
+    await page.getByRole("button", { name: "Accept", exact: true }).waitFor();
+    assert.deepEqual(reads, [id(primary ? 51 : 52)]);
+  });
+}
+
+test("Home opens the decisions for a deal-targeted call handoff alongside ordinary work", async (t) => {
+  const proposal = id(83);
+  const target = { kind: "deal", id: id(99) };
+  const open_url = `/api/engine/proposals/${proposal}`;
+  const ask = {
+    ...suggestion(82, "Sample proposal handoff"),
+    item_id: `partner_ask:${id(82)}`,
+    card_id: `partner_ask:${id(82)}`,
+    kind: "partner_ask",
+    source_type: "notification",
+    kind_label: "Update",
+    open_url,
+    partner_ask: {
+      id: id(82),
+      author_id: id(6),
+      recipient_id: id(7),
+      target,
+      source: { kind: "proposal", proposal_id: proposal },
+      first_read_at: null,
+      resolution: null,
+      destination: { target, proposal_id: proposal, open_url },
+    },
+  };
+  const page = await openHome(t, [ask, step(81, "Ordinary sample reminder")]);
+  await page.getByText("Ordinary sample reminder", { exact: true }).waitFor();
+  await page.getByRole("link", { name: "Sample proposal handoff" }).click();
+  const exactCard = {
+    ...suggestion(83, "Sample call proposal"),
+    source_type: "capture_session",
+    kind_label: "Call",
+    suggestions: [{ id: proposal, kind: "log_call" }],
+  };
+  await page.route("**/mcp", (route) => {
+    const call = route.request().postDataJSON();
+    let result: unknown;
+    if (call.params.name === "read-engine-home-card" && call.params.arguments.item_id === exactCard.item_id)
+      result = exactCard;
+    else if (call.params.name === "read-engine-home-proposal" && call.params.arguments.id === proposal)
+      result = { proposal_id: proposal, kind: "log_call", deal_id: target.id, evidence: "Sample call notes." };
+    else return route.fallback();
+    return route.fulfill({
+      json: { jsonrpc: "2.0", id: call.id, result: { content: [{ type: "text", text: JSON.stringify(result) }] } },
+    });
+  });
+  const link = page.getByRole("link", { name: "Open proposal" });
+  const exact = `/inbox/card/${encodeURIComponent(exactCard.item_id)}?exact=1`;
+  assert.equal(await link.getAttribute("href"), exact);
+  const destination = new URL(exact, server.origin);
+  await page.route(destination.href, async (route) => {
+    destination.searchParams.set("mode", "live");
+    await route.fulfill({ status: 302, headers: { location: destination.href } });
+  });
+  await link.click();
+  const call = page.getByRole("region", { name: "Log a call", exact: true });
+  await call.getByRole("button", { name: "Accept", exact: true }).waitFor();
+  await call.getByRole("button", { name: "Drop", exact: true }).waitFor();
 });

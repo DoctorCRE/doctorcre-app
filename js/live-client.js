@@ -376,7 +376,7 @@ export function createLiveClient(opts = {}) {
 
     async getDeal(dealId, { signal } = {}) {
       const page = await rpc('get-deal-room', { deal: dealId }, signal);
-      const { thread = [], critical_dates = [], events = [], imported_deal_history, correspondence, email_threads, properties, offers, workflow_suggestions, client_copy, deal_id, ...fields } = page;
+      const { thread = [], critical_dates = [], events = [], imported_deal_history, correspondence, email_threads, properties, offers, workflow_suggestions, proposal_ball_holders, client_copy, deal_id, ...fields } = page;
       // Canonical action fields win over historical notes. The newest note
       // is only a fallback for older producers without an action field.
       // Older next_step rows remain archived; notes pass through.
@@ -425,6 +425,7 @@ export function createLiveClient(opts = {}) {
           email_follow_ups: page.email_follow_ups, next_deal_saves: page.next_deal_saves === true,
           imported_deal_history, correspondence, properties, offers: Array.isArray(offers) ? offers : [],
           workflow_suggestions, invoice: page.invoice ?? null,
+          ...(Array.isArray(proposal_ball_holders) && { proposal_ball_holders }),
           ...(client_copy && { client_copy }),
         } : Object.hasOwn(page, 'email_threads') ? { email_threads } : {}),
         lease: page.lease ?? null,

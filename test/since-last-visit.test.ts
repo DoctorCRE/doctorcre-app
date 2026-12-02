@@ -539,3 +539,30 @@ test("403/404 show unavailable, 500 recovers on reload, and 401 wipes private st
   assert.equal(controller.getState().status, "expired");
   controller.dispose();
 });
+
+test("an expired opaque receipt reloads the visible record and acknowledges only the new snapshot", async () => {
+  const expired = "A".repeat(43);
+  const current = "B".repeat(42) + "Q";
+  let reads = 0;
+  const posted: string[] = [];
+  const controller = createSinceLastVisitController({
+    recordKind: "deal",
+    recordId: DEAL_ID,
+    visible: true,
+    request: async (_path, init) => {
+      if (init.method === "GET") {
+        reads += 1;
+        return Response.json(makeSnapshot({ snapshot_receipt: reads === 1 ? expired : current }));
+      }
+      const { snapshot_receipt } = JSON.parse(String(init.body));
+      posted.push(snapshot_receipt);
+      if (snapshot_receipt === expired)
+        return Response.json({ error: "invalid_field_value", fields: ["snapshot_receipt"] }, { status: 400 });
+      return ackResponse("deal", DEAL_ID, "401");
+    },
+  });
+  await controller.whenSettled();
+  assert.deepEqual(posted, [expired, current]);
+  assert.equal(reads, 2);
+  controller.dispose();
+});
