@@ -666,11 +666,10 @@ export function createCallMode(deps) {
     }
     state.postCall = { ...state.postCall, session, weekly: weekly || state.postCall.weekly,
       ...(newCall ? { readyAt: null, applyTimedOut: false } : {}) };
-    // Hidden-tab polling is allowed only while the recorder is live.
-    // Post-call processing uses the normal visibility and idle boundary.
-    state.pollTimer = mountVisibilityPoll({ document: root, window: root.defaultView, keepAlive: () => callModeActive(),
+    // The companion writes this report after filing the activity, with no engine notice for the local write.
+    state.pollTimer = mountVisibilityPoll({ document: root, window: root.defaultView,
       now, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
-      intervalMs: 1600, poll: () => refreshPostCall({ quiet: true }) });
+      poll: () => refreshPostCall({ quiet: true }) });
     if (immediate) state.pollTimer.refresh();
   }
 
@@ -951,6 +950,6 @@ export function createCallMode(deps) {
   return {
     state, open, close, start, stop, refresh, refreshPostCall, render, handleClick, checkEligibility,
     startPolling, stopPolling, publishWeeklyCallContext,
-    dispose() { disposed = true; state.eligibility = 'unknown'; render(); state.callGeneration = (state.callGeneration || 0) + 1; retireOutcomes(); root.removeEventListener('input', questionInput); stopPolling(); if (state.tickTimer) state.tickTimer.dispose(); state.tickTimer = null; },
+    dispose() { disposed = true; state.eligibility = 'unknown'; state.postCall = idlePostCall(); render(); state.callGeneration = (state.callGeneration || 0) + 1; retireOutcomes(); root.removeEventListener('input', questionInput); stopPolling(); if (state.tickTimer) state.tickTimer.dispose(); state.tickTimer = null; },
   };
 }
