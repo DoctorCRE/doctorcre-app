@@ -2,6 +2,7 @@ import { navigationItems } from "../js/navigation.js";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { ensureBrowserAssets } from "./browser-assets.ts";
 
 const root = new URL("../", import.meta.url);
 const routes = (await import("../js/routes.js")).routeContract.routes;
@@ -45,6 +46,7 @@ test("Deals has one global Deals link and local views are labelled as views", ()
 });
 
 test('navigation has one public module; the app shell exports only app mounting', async () => {
+  await ensureBrowserAssets();
   const shell = await import('../js/app-shell.js');
   assert.deepEqual(Object.keys(shell).sort(), ['mountAppShell', 'partnerIdentity']);
   const navigation = await import('../js/navigation.js');

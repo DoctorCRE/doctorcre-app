@@ -1,16 +1,14 @@
-import test, { afterEach, beforeEach, before, mock } from 'node:test';
-import { uiAssets } from '../scripts/ui-bundle.mjs';
-import { readFile, writeFile } from 'node:fs/promises';
-before(async () => {
-  for (const [path, bytes] of await uiAssets(path => readFile(new URL(`../${path}`, import.meta.url), 'utf8'))) await writeFile(new URL(`../${path}`, import.meta.url), bytes);
-});
+import test, { afterEach, beforeEach, mock } from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { createLiveClient } from '../js/live-client.js';
+import { ensureBrowserAssets } from './browser-assets.ts';
+
+await ensureBrowserAssets();
+const { mountEmailFollowups } = await import('../js/email-followups.js');
 const windows = [];
 beforeEach(() => mock.timers.enable({ apis: ['setInterval'] }));
 afterEach(() => { windows.splice(0).forEach(win => win.close()); mock.timers.reset(); });
-import assert from 'node:assert/strict';
-import { JSDOM } from 'jsdom';
-import { mountEmailFollowups } from '../js/email-followups.js';
-import { createLiveClient } from '../js/live-client.js';
 
 const digest = `sha256:${'a'.repeat(64)}`;
 const proposal = () => ({ id: '10000000-0000-4000-8000-000000000001', version: 3, kind: 'next_step',

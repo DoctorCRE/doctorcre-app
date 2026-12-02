@@ -1,4 +1,3 @@
-import { ensureBrowserAssets } from './browser-assets.ts';
 import { navigationItems } from "../js/navigation.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +8,6 @@ import { chromium, settles, waitForAsync } from './browser-harness.mjs';
 import { createFixtureClient } from '../js/fixture-client.js';
 import { controlFloor } from "./control-floor.ts";
 const root = new URL('../', import.meta.url);
-await ensureBrowserAssets();
 const contract = (await import("../js/routes.js")).routeContract;
 const primary = navigationItems.filter(item => !item.secondary).map(item => item.label);
 const secondary = navigationItems.filter(item => item.secondary).map(item => item.label);

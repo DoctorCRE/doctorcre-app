@@ -1,13 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startFixture } from '../scripts/fixture-http.mjs';
-import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
 import { proofAssetSnapshot } from './proof-asset-snapshot.mjs';
 const snapshot = await proofAssetSnapshot();
-const entry = await readFile('js/ui-answers.generated.js','utf8');
+const entry = snapshot.get('/js/ui-answers.generated.js').body.toString();
 const run = (origin, timeout = '30000') => new Promise((resolve, reject) => {
   const child = spawn(process.execPath,['scripts/prove-answer-source-safe-version.mjs','--origin',origin,'--timeout-ms',timeout]);
   let stdout = '', stderr = '';
@@ -22,7 +21,7 @@ test('proof CLI executes fetched modules and refuses contradictions, unavailable
     const routes = new Map([...snapshot].filter(([path])=>path==='/js/ui-answers.generated.js'||/^\/js\/[a-zA-Z0-9_-]+\.generated\.js$/.test(path)));
     for (const [path, value] of routes) {
       if(scenario==='missing'||scenario==='chunk'&&path!=='/js/ui-answers.generated.js') {routes.set(path,{status:404});continue;}
-      let body = path==='/js/ui-answers.generated.js'?entry:value.body.toString();
+      let body = value.body.toString();
       if(path==='/js/ui-answers.generated.js') {
         if(scenario==='fail')body=body.replace('Number.isSafeInteger','Number.isInteger');
         if(scenario==='external')body+='\nimport "https://example.invalid/evil.js";';

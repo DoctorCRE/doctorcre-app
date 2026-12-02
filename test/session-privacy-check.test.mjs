@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
+import { ensureBrowserAssets } from './browser-assets.ts';
 import { offlineTourSession } from '../js/offline-tour-session.js';
 import { readSavedViews, writeSavedViews, SAVED_VIEWS_KEY } from '../js/search-model.js';
 
@@ -40,6 +41,7 @@ test('F07: signing out in another tab invalidates an offline binding, including 
 });
 
 async function serviceWorker() {
+  await ensureBrowserAssets();
   const handlers = {}, stored = new Map([['/auth/session', new Response('{"actor":"previous"}')]]);
   let online = true;
   const cache = { addAll: async () => {}, put: async (request,response) => stored.set(new URL(request.url).pathname,response), match: async path => stored.get(path) };

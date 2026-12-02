@@ -1,11 +1,9 @@
-import { ensureBrowserAssets } from './browser-assets.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from './browser-harness.mjs';
 
 const root = new URL('../', import.meta.url);
-await ensureBrowserAssets();
 const now = new Date('2026-10-01T15:00:00Z');
 
 test('Deals board badges show the engine reason in both scopes', async t => {

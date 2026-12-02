@@ -1,5 +1,6 @@
 import test from "node:test";
 import { init, parse } from 'es-module-lexer';
+import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { isUiAsset } from "../scripts/ui-bundle.mjs";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
@@ -105,26 +106,31 @@ test('Tour day defers basemap code and styling until a basemap is requested', as
 });
 
 test("offline tour shell caches required local modules without the optional basemap engine", async () => {
-  const root = new URL('../', import.meta.url);
-  const source = await readFile(new URL('tours/day-sw.js', root), 'utf8');
-  const manifest = await readFile(new URL('tours/day-shell.generated.js', root), 'utf8');
+  const assets = await appAssetSnapshot();
+  const readAsset = path => {
+    const asset = assets.get(path);
+    assert.ok(asset, `missing offline shell asset: ${path}`);
+    return asset.body.toString();
+  };
+  const source = readAsset('/tours/day-sw.js');
+  const manifest = readAsset('/tours/day-shell.generated.js');
   const sandbox = { self: { addEventListener() {} }, importScripts() { runInNewContext(manifest, sandbox); } };
   runInNewContext(source + '\nthis.files = FILES;', sandbox);
   const files = new Set(sandbox.files), checked = new Set();
   assert.equal([...files].some(path => path.includes('/maplibre-gl-')), false, 'Tour day has no basemap style and must not install its engine');
   await init;
   const optionalUi = new Set(), required = new Set();
-  const html = new JSDOM(await readFile(new URL('tours/day.html', root), 'utf8'));
+  const html = new JSDOM(readAsset('/tours/day.html'));
   for (const link of html.window.document.querySelectorAll('link[rel="modulepreload"]')) {
     const path = new URL(link.getAttribute('href'), 'https://synthetic.test/tours/day.html').pathname;
     required.add(path);
     assert.ok(files.has(path), `${path} is an explicit offline shell dependency`);
   }
   html.window.close();
-  async function check(path) {
+  function check(path) {
     if (checked.has(path) || !/\.m?js$/.test(path)) return;
     checked.add(path);
-    const source = await readFile(new URL(path.slice(1), root), 'utf8');
+    const source = readAsset(path);
     for (const { n: relative, d: dynamic } of parse(source)[0]) {
       if (!relative) continue;
       if (!relative.startsWith('.') && !relative.startsWith('/')) continue;
@@ -133,10 +139,10 @@ test("offline tour shell caches required local modules without the optional base
       if (dynamic >= 0 && isUiAsset(dependency.slice(1))) { optionalUi.add(dependency); continue; }
       required.add(dependency);
       assert.ok(files.has(dependency), `${path} needs ${dependency} on offline reload`);
-      await check(dependency);
+      check(dependency);
     }
   }
-  for (const path of files) await check(path);
+  for (const path of files) check(path);
   for (const path of optionalUi) {
     if (!required.has(path)) assert.equal(files.has(path), false, `${path} is optional and must stay online-only`);
   }

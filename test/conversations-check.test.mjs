@@ -30,6 +30,7 @@ import { APP_ROUTE_PATHS } from "../js/notifications-model.js";
 import { classifyCommandOutcome, settleCommand } from "../js/command-feedback.mjs";
 import { createFixtureClient } from "../js/fixture-client.js";
 import { carrInterface } from "./carr-contract.mjs";
+import { ensureBrowserAssets } from "./browser-assets.ts";
 
 const root = new URL("..", import.meta.url);
 const read = (file) => readFile(new URL(file, root), "utf8");
@@ -552,6 +553,7 @@ test("the page is the shared shell, carries no composer in the transcript, and h
 
 /* ------------------------------------------------------------------- escaping */
 
+await ensureBrowserAssets();
 const turnRenderer = await build({
   stdin: {
     contents: (await read("js/conversations.js")).replace("\nboot();", "\nexport { renderTurns };"),

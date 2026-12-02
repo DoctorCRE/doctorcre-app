@@ -1,11 +1,9 @@
-import { ensureBrowserAssets } from './browser-assets.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
 import { chromium } from './browser-harness.mjs';
 import { controlFloor } from "./control-floor.ts";
 const root = new URL('../', import.meta.url);
-await ensureBrowserAssets();
 
 for (const width of [390, 1280]) test(`a checklist item opens its own sheet and preserves an unsent instruction at ${width}px`, async t => {
   const browser = await chromium.launch(); t.after(() => browser.close());

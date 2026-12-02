@@ -5,9 +5,6 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from './browser-harness.mjs';
 import { scope, NOW, projection } from './fixtures/assurance-health.mjs';
 import { writeSnapshot } from '../js/status-model.js';
-import { ensureBrowserAssets } from './browser-assets.ts';
-
-await ensureBrowserAssets();
 
 async function openStatus(t, { width = 390, answer = projection(), refused = false, query = true, timezoneId = 'UTC' } = {}) {
   const browser = await chromium.launch({ args: [...CHROMIUM_SAFETY_ARGS] }); t.after(() => browser.close());

@@ -1,10 +1,8 @@
-import { ensureBrowserAssets } from './browser-assets.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium, waitForAsync } from './browser-harness.mjs';
 const root = new URL('../', import.meta.url);
-await ensureBrowserAssets();
 const phases = ['On Deck', 'Research', 'Site selection', 'Negotiation', 'Legal', 'Diligence', 'Closing', 'Closed'];
 async function open(t, { width = 1440, reducedMotion = 'no-preference', many = false, query = '' } = {}) {
   const browser = await chromium.launch(); t.after(() => browser.close());

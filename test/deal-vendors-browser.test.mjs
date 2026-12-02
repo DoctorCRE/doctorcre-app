@@ -1,4 +1,3 @@
-import { ensureBrowserAssets } from './browser-assets.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
@@ -6,7 +5,6 @@ import { chromium, waitForAsync } from './browser-harness.mjs';
 import { controlFloor } from "./control-floor.ts";
 
 const root = new URL('../', import.meta.url);
-await ensureBrowserAssets();
 const assignments = [
   { party_id: 'demo-v1', role: 'lender', company: { id: 'demo-c1', name: 'Demo Bank & Trust' }, contact: { id: 'demo-p1', name: 'Demo Contact <One>', email: 'demo.long.assigned.representative@example.invalid', phone: '+1 (555) 010-0101 <desk>' } },
   { party_id: 'demo-v2', role: 'landlord_rep', company: { id: 'demo-c2', name: 'Demo Property Group' }, contact: { id: 'demo-p2', name: 'Demo Contact Two' } },

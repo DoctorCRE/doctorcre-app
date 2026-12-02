@@ -1,5 +1,3 @@
-import { ensureBrowserAssets } from './browser-assets.ts';
-await ensureBrowserAssets();
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from './browser-harness.mjs';
