@@ -1,13 +1,13 @@
 import { object } from "./inbox";
 
 export type DraftEdit = { subject: string; body: string; baseVersion: string };
-type TextDraft = {
+export type TextDraft = {
   read(): string;
   write(text: string, options?: { evictOnFailure: boolean }): void;
 };
-export type PrivateReplyDraft = (id: string) => TextDraft;
+export type ReviewTextDraft = (kind: string, ...scope: string[]) => TextDraft;
 
-function draftEdits(privateDraft?: PrivateReplyDraft) {
+function draftEdits(privateDraft?: (id: string) => TextDraft) {
   const edits = new Map<string, DraftEdit>();
   return {
     read(id: string): DraftEdit | undefined {
@@ -33,8 +33,13 @@ function draftEdits(privateDraft?: PrivateReplyDraft) {
   };
 }
 
-export function createDraftEdits(privateDraft?: PrivateReplyDraft) {
-  return { engine: draftEdits(privateDraft), legacy: draftEdits() };
+export function createDraftEdits(textDraft?: ReviewTextDraft) {
+  return {
+    engine: draftEdits(textDraft && ((id) => textDraft("home-reply", id))),
+    legacy: draftEdits(),
+    dropReason: (id: string) => textDraft?.("home-drop-reason", id),
+    filingReason: (proposalId: string, dealId: string) => textDraft?.("home-filing-reason", proposalId, dealId),
+  };
 }
 
 export type DraftEdits = ReturnType<typeof createDraftEdits>;

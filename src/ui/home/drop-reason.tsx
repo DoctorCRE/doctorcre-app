@@ -1,50 +1,26 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import type { TextDraft } from "./draft-edits.ts";
 import { type DropCategory, EMPTY_DROP_REASONS, readDropReasons } from "./drop-reasons.ts";
 
 export function DropReason({
   title,
   heading = "Drop this card?",
   category = null,
-  draftKey,
+  draft,
   cancel,
   confirm,
 }: {
   title: string;
   heading?: string;
   category?: DropCategory | null;
-  draftKey?: string;
+  draft: TextDraft | undefined;
   cancel(): void;
   confirm(reason: string): void;
 }) {
-  const [reason, setReason] = useState("");
-  const [ready, setReady] = useState(false);
-  const draft = useRef<
-    { read(): string; write(text: string, options?: { evictOnFailure: boolean }): void } | undefined
-  >(undefined);
-  useEffect(() => {
-    let live = true;
-    void import(new URL("./private-session.js", import.meta.url).href).then(({ privateSession }) => {
-      const stored = privateSession()?.textDraft("home-drop-reason", draftKey ?? title);
-      if (!live) return;
-      setReady(true);
-      if (!stored) return;
-      draft.current = stored;
-      setReason((current) => {
-        if (current) stored.write(current, { evictOnFailure: true });
-        return current || stored.read();
-      });
-    });
-    return () => {
-      live = false;
-    };
-  }, [draftKey, title]);
-  const save = (text: string) => {
-    setReason(text);
-    draft.current?.write(text, { evictOnFailure: true });
-  };
+  const [reason, setReason] = useState(() => draft?.read() ?? "");
   const accept = (text: string) => {
-    draft.current?.write("", { evictOnFailure: true });
+    draft?.write("");
     confirm(text);
   };
   const { data: reasons = EMPTY_DROP_REASONS, isPending } = useQuery({
@@ -65,7 +41,7 @@ export function DropReason({
       onClose={(event) => {
         if (event.currentTarget.returnValue === "drop" && reason.trim()) accept(reason.trim());
         else {
-          draft.current?.write("", { evictOnFailure: true });
+          draft?.write("");
           cancel();
         }
       }}
@@ -89,10 +65,13 @@ export function DropReason({
           Reason for dropping
           <textarea
             autoFocus
-            disabled={!ready}
             maxLength={500}
             value={reason}
-            onChange={(event) => save(event.target.value)}
+            onChange={(event) => {
+              const text = event.currentTarget.value;
+              setReason(text);
+              draft?.write(text, { evictOnFailure: true });
+            }}
           />
         </label>
         <div className="drop-reason-actions">

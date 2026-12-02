@@ -11,19 +11,25 @@ const PRIVATE_DRAFT_PREFIX = 'doctorcre:draft:';
 
 export function privateTextDraft(win, actor, ...scope) {
   const key = actor ? PRIVATE_DRAFT_PREFIX + JSON.stringify([actor, ...scope]) : null;
+  return storedText(win, 'sessionStorage', () => key);
+}
+
+function storedText(win, storage, activeKey) {
   return {
     read() {
-      try { return key ? win.sessionStorage.getItem(key) ?? '' : ''; }
+      const key = activeKey();
+      try { return key ? win[storage].getItem(key) ?? '' : ''; }
       catch { return ''; }
     },
     write(text, { evictOnFailure = false } = {}) {
+      const key = activeKey();
       if (!key) return;
       try {
-        if (text) win.sessionStorage.setItem(key, text);
-        else win.sessionStorage.removeItem(key);
+        if (text) win[storage].setItem(key, text);
+        else win[storage].removeItem(key);
       } catch {
         if (!evictOnFailure) return;
-        try { win.sessionStorage.removeItem(key); }
+        try { win[storage].removeItem(key); }
         catch { /* Storage may be blocked even for deletion. */ }
       }
     },
@@ -171,6 +177,7 @@ export function privateSession() {
   let anonymousDiagnostics = false;
   try { anonymousDiagnostics = win.location.pathname === '/status' && !win.localStorage.getItem('doctorcre-session-binding-v1'); } catch {}
   let draftSession = null;
+  const active = () => !browserBoundary.revoked && initialEpoch !== null && sessionEpoch(win) === initialEpoch;
   browserBoundary = Object.assign(createSessionBoundary({ anonymousDiagnostics, epoch: () => sessionEpoch(win),
     async fetchImpl(path, init, budgetOptions) {
       const response = await browserFetch(path, init, budgetOptions);
@@ -227,8 +234,12 @@ export function privateSession() {
     },
   }), {
     textDraft(...scope) {
-      const active = !browserBoundary.revoked && initialEpoch !== null && sessionEpoch(win) === initialEpoch;
-      return privateTextDraft(win, active ? draftSession?.actor : null, draftSession?.digest, initialEpoch, ...scope);
+      return privateTextDraft(win, active() ? draftSession?.actor : null, draftSession?.digest, initialEpoch, ...scope);
+    },
+    deviceTextDraft(kind, ...scope) {
+      // Shared storage lets sign-out erase drafts even when their originating tab has left the app.
+      const key = draftSession && `doctorcre:${kind}:v1:${JSON.stringify([draftSession.actor, ...scope])}`;
+      return storedText(win, 'localStorage', () => active() ? key : null);
     },
   });
   win.addEventListener('storage', event => {

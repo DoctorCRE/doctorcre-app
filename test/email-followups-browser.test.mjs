@@ -91,20 +91,32 @@ test('deal email review distinguishes unavailable from empty and clears proposal
   assert.equal(await page.locator('#recordPanel').getByText('Please send the revised plan by November 3.', { exact: true }).count(), 0);
 });
 
-test('deal email note survives reload and Cancel discards it', async t => {
+test('deal email note survives Back and reload and clears on Cancel or submit', async t => {
   const page = await browser.newPage();
   t.after(() => page.close());
   await page.addInitScript(() => localStorage.setItem('doctorcre.visual-preferences', JSON.stringify({ walkthroughSeen: { joe: true, dell: true } })));
   await page.request.post(`${origin}/api/test/seed`, { data: { namespace: 'email-note-retention', viewer: 'joe', reset: true } });
   await page.goto(`${origin}/deals?mode=live&deal=qa-deal-2`);
   const review = page.locator('#panelEmailFollowups');
-  await review.getByRole('button', { name: 'Not now', exact: true }).click();
+  const edit = review.getByRole('button', { name: 'Not now', exact: true });
   const note = review.getByLabel('Optional note');
-  await note.fill('A synthetic follow-up note');
+  const text = 'A synthetic follow-up note';
+  await edit.click();
+  await note.fill(text);
+
+  await page.getByRole('button', { name: 'Back to deals', exact: true }).click();
+  await page.locator('.kanban-column [data-id="qa-deal-2"] .card-open').click();
+  await edit.click();
+  assert.equal(await note.inputValue(), text);
   await page.reload();
-  await review.getByRole('button', { name: 'Not now', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('[data-field="note"]')?.value === 'A synthetic follow-up note');
+  await edit.click();
+  assert.equal(await note.inputValue(), text);
+
   await review.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await review.getByRole('button', { name: 'Not now', exact: true }).click();
+  await edit.click();
   assert.equal(await note.inputValue(), '');
+  await note.fill(text);
+  await review.getByRole('button', { name: 'Defer follow-up', exact: true }).click();
+  await review.getByText(/Returns .*\d:\d\d [AP]M/).first().waitFor();
+  assert.equal(await page.evaluate(value => Object.values(localStorage).includes(value), text), false);
 });

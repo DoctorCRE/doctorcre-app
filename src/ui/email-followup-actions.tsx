@@ -1,4 +1,5 @@
 import { centralInstant, tomorrowCentral } from "./central-time";
+import type { TextDraft } from "./home/draft-edits.ts";
 
 export { centralInstant, tomorrowCentral } from "./central-time";
 
@@ -48,7 +49,6 @@ type Draft = {
   name: string;
   client: string;
 };
-type TextDraft = { read(): string; write(text: string, options?: { evictOnFailure: boolean }): void };
 type State =
   | { kind: "idle" }
   | { kind: "editing"; draft: Draft }
@@ -88,6 +88,7 @@ export function mountEmailActions(
   model: ActionModel,
   changed: (message?: string) => void,
   denied: () => void,
+  noteDraft?: TextDraft,
   now = () => new Date(),
 ) {
   const retained = client.getPendingEmailAction?.(row.id);
@@ -99,25 +100,9 @@ export function mountEmailActions(
     retired = false,
     enabled = true;
   const current = () => !disposed && !retired;
-  let noteDraft: TextDraft | undefined;
-  let draftReady = false;
-  void import(new URL("./private-session.js", import.meta.url).href).then(({ privateSession }) => {
-    if (!current()) return;
-    noteDraft = privateSession()?.textDraft("home-filing-note", row.id);
-    draftReady = true;
-    if (model.state.kind !== "editing" || !noteDraft) {
-      render();
-      return;
-    }
-    if (model.state.draft.note) noteDraft.write(model.state.draft.note, { evictOnFailure: true });
-    else {
-      model.state.draft.note = noteDraft.read();
-      render();
-    }
-  });
-  const clearNoteDraft = () => noteDraft?.write("", { evictOnFailure: true });
+  const clearNoteDraft = () => noteDraft?.write("");
   const button = (action: string, label: string) => (
-    <button type="button" className="btn home-outline" data-followup={action} disabled={!draftReady}>
+    <button type="button" className="btn home-outline" data-followup={action}>
       {label}
     </button>
   );
@@ -371,8 +356,8 @@ export function mountEmailActions(
         result,
         method === "confirmEmailFiling" && !client.getPendingEmailAction ? row.source.activity_id : undefined,
       );
-      if (!current()) return;
       clearNoteDraft();
+      if (!current()) return;
       if (receipt.kind === "deferred") {
         model.state = { kind: "done", message: `Returns ${returnTime(receipt.until)}.` };
       } else {

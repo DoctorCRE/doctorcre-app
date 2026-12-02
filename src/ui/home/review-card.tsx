@@ -430,43 +430,9 @@ export function ReviewCard<Item extends ReviewItem>({
   const draftId = engineDraftId ?? legacyDraftId;
   const edits = item.engine_marks ? drafts.engine : drafts.legacy;
   const [draftEdits, setDraftEdits] = useState(() => (draftId ? edits.read(draftId) : undefined));
-  const privateReplyDraft = useRef<
-    { read(): string; write(text: string, options?: { evictOnFailure: boolean }): void } | undefined
-  >(undefined);
-  useEffect(() => {
-    if (!engineDraftId) return;
-    let live = true;
-    void import(new URL("./private-session.js", import.meta.url).href).then(({ privateSession }) => {
-      const stored = privateSession()?.textDraft("home-reply", engineDraftId);
-      if (!live || !stored) return;
-      privateReplyDraft.current = stored;
-      const text = stored.read();
-      let restored: DraftEdit | undefined;
-      try {
-        const value: unknown = JSON.parse(text);
-        if (
-          object(value) &&
-          typeof value.subject === "string" &&
-          typeof value.body === "string" &&
-          typeof value.baseVersion === "string"
-        )
-          restored = { subject: value.subject, body: value.body, baseVersion: value.baseVersion };
-      } catch {
-        // An unreadable local draft cannot be restored.
-      }
-      setDraftEdits((current) => {
-        if (current) stored.write(JSON.stringify(current), { evictOnFailure: true });
-        return current ?? restored;
-      });
-    });
-    return () => {
-      live = false;
-    };
-  }, [engineDraftId]);
   function updateDraftEdits(edit: DraftEdit | null) {
     if (!draftId) return;
     edits.write(draftId, edit);
-    privateReplyDraft.current?.write(edit ? JSON.stringify(edit) : "", { evictOnFailure: true });
     setDraftEdits(edit ?? undefined);
   }
 
@@ -475,6 +441,7 @@ export function ReviewCard<Item extends ReviewItem>({
   const newerReply = useRef<HTMLQuoteElement>(null);
   const [reason, setReason] = useState("");
   const [drop, setDrop] = useState<{
+    id: string;
     title: string;
     heading?: string;
     category: DropCategory | null;
@@ -586,7 +553,6 @@ export function ReviewCard<Item extends ReviewItem>({
   useEffect(() => {
     if (savedDraft && engineDraftId && !canEditDraft && !evidence) {
       drafts.engine.write(engineDraftId, null);
-      privateReplyDraft.current?.write("", { evictOnFailure: true });
       setDraftEdits(undefined);
     }
   }, [savedDraft, engineDraftId, canEditDraft, evidence, drafts]);
@@ -660,6 +626,10 @@ export function ReviewCard<Item extends ReviewItem>({
     setMessage("Waiting for server confirmation…");
     try {
       const result = await client.run(anchor.current, request);
+      if (request.verb === "decide-engine-home-proposal" && request.args.decision === "accept") {
+        const { id, deal_id } = request.args;
+        if (typeof id === "string" && typeof deal_id === "string") drafts.filingReason(id, deal_id)?.write("");
+      }
       if (!alive.current) return;
       if (request.verb === "submit-email-draft" || request.verb === "dismiss-email-proposal") {
         updateDraftEdits(null);
@@ -1028,6 +998,7 @@ export function ReviewCard<Item extends ReviewItem>({
               <FilingControls
                 proposalId={proposal.id}
                 checkReason={client.checkFilingReason}
+                reasonDraft={(dealId) => drafts.filingReason(proposal.id, dealId)}
                 choices={proposal.filingChoices}
                 askDocHref={
                   editable && docLinkRequest && proposal.filingEmailId
@@ -1044,6 +1015,7 @@ export function ReviewCard<Item extends ReviewItem>({
                 file={(destination, reason) => decideSuggestion(proposal, "accept", reason, destination)}
                 dismiss={(opener) =>
                   setDrop({
+                    id: proposal.id,
                     title: proposal.label.toLowerCase(),
                     heading: "Drop this filing suggestion?",
                     category: dropCategoryForKey(proposal.kind),
@@ -1065,6 +1037,7 @@ export function ReviewCard<Item extends ReviewItem>({
                   onClick={(event) => {
                     if (item.engine_marks && decision === "dismiss" && !proposal.completion) {
                       setDrop({
+                        id: proposal.id,
                         title: proposal.label.toLowerCase(),
                         category: dropCategoryForKey(proposal.kind),
                         opener: event.currentTarget,
@@ -1422,6 +1395,7 @@ export function ReviewCard<Item extends ReviewItem>({
                     if (startDraftEdit && draft) beginDraftEdit(draft);
                     else if (item.engine_marks && op.verb === "dismiss-email-proposal")
                       setDrop({
+                        id: item.item_id,
                         title: "draft",
                         category: dropCategoryForKey("reply_draft"),
                         opener: event.currentTarget,
@@ -1507,7 +1481,7 @@ export function ReviewCard<Item extends ReviewItem>({
       {drop && (
         <DropReason
           title={drop.title}
-          draftKey={`${item.item_id}:${drop.title}`}
+          draft={drafts.dropReason(drop.id)}
           category={drop.category}
           {...(drop.heading && { heading: drop.heading })}
           cancel={() => {
