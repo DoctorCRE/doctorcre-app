@@ -29,6 +29,31 @@ test('launches share one Chromium while each test keeps its own storage', async 
   await b.close();
 });
 
+test('browser fixtures provide a live channel handshake and heartbeat on reconnect', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await componentDocument(page, 'http://127.0.0.1:9');
+  const errors = [];
+  page.on('console', message => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  const [hello, pong] = await page.evaluate(() => new Promise((resolve, reject) => {
+    const socket = new WebSocket('ws://127.0.0.1:9/api/engine/live?after=fixture:0');
+    socket.addEventListener('error', () => reject(new Error('Fixture live channel could not connect')));
+    socket.addEventListener('message', ({ data: hello }) => {
+      socket.addEventListener('message', ({ data: pong }) => {
+        socket.close();
+        resolve([hello, pong]);
+      }, { once: true });
+      socket.send('ping');
+    }, { once: true });
+  }));
+  assert.deepEqual(JSON.parse(hello), { type: 'hello', epoch: 'fixture', seq: 0 });
+  assert.equal(pong, 'pong');
+  assert.deepEqual(errors, []);
+});
+
 test('the after-hook closes successful browsers even when a cached launch rejected', async () => {
   const harness = new URL('./browser-harness.mjs', import.meta.url).href;
   const script = `
