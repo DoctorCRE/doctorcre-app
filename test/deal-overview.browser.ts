@@ -1249,7 +1249,7 @@ for (const height of [599, 640])
       "Activity",
       "Tours",
       "Documents",
-      "Client portal",
+      "Client website",
     ]);
     const outer = page.locator("#appMainSlot");
     const fits = () => outer.evaluate((node) => node.scrollHeight <= node.clientHeight && node.scrollTop === 0);
@@ -1736,7 +1736,7 @@ test("Deal Overview launches and reopens all three exact Doc skill sessions", as
 });
 
 for (const [tab, name] of [
-  ["client-portal", "Client portal"],
+  ["client-portal", "Client website"],
   ["tours", "Tours"],
 ] as const) {
   test(`${name} launches and reopens the exact client website skill session`, async (t) => {
@@ -1772,7 +1772,7 @@ for (const [tab, name] of [
 test("a deal with a published website offers the update skill only in Overview", async (t) => {
   const { page } = await openDealWithDocSkills(t, [docSkillFixtures[0]], "https://example.com/portal/cedar");
   await expect(page.getByRole("button", { name: "Update client website", exact: true })).toBeEnabled();
-  for (const name of ["Client portal", "Tours"]) {
+  for (const name of ["Client website", "Tours"]) {
     await page.getByRole("tab", { name, exact: true }).click();
     const panel = page.getByRole("tabpanel", { name });
     await expect(

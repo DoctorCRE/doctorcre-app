@@ -2517,7 +2517,7 @@ for (const [blocked, toast] of [
       return route.fulfill({ status: 404, json: { error: 'not_found' } });
     });
     await page.goto(`${origin}/deals?deal=${deal}&tab=client-portal&mode=live`);
-    await page.getByRole('tabpanel', { name: 'Client portal' }).getByRole('button', { name: /^Open as client/ }).click();
+    await page.getByRole('tabpanel', { name: 'Client website' }).getByRole('button', { name: /^Open as client/ }).click();
     await page.getByText(toast, { exact: true }).waitFor();
     assert.deepEqual(requests, blocked ? [] : ['POST']);
     assert.equal(page.context().pages().length, 1);
@@ -2540,9 +2540,9 @@ for (const [width, readsOn, savesOn] of [
     const grants = () => enginePaths.filter(path => path.endsWith('/client-website/open'));
     assert.deepEqual(grants(), []);
     await card.click();
-    if (readsOn) await page.getByRole('tab', { name: 'Client portal', exact: true }).click();
+    if (readsOn) await page.getByRole('tab', { name: 'Client website', exact: true }).click();
     const open = readsOn
-      ? page.getByRole('tabpanel', { name: 'Client portal' }).getByRole('button', { name: /^Open as client/ })
+      ? page.getByRole('tabpanel', { name: 'Client website' }).getByRole('button', { name: /^Open as client/ })
       : page.getByRole('region', { name: 'Deal snapshot' }).getByRole('link', { name: /Client website/ });
     await open.focus();
     const popupOpened = page.waitForEvent('popup');
@@ -3640,13 +3640,13 @@ for (const width of [1440, 390]) {
     await page.locator('#detailNextStepEditor[open]').getByRole('textbox', { name: /next step/i }).waitFor();
   });
 
-  test(`Client portal opens the other partner's website at ${width}px`, async t => {
+  test(`Client website opens the other partner's website at ${width}px`, async t => {
     const fixture = await startDealFixture(t);
     const { page, deal, website, grant, enginePaths } = await clientWebsitePage(fixture, { width });
     await page.context().route(`${website}/?grant=${grant}`, route =>
       route.fulfill({ body: '<h1>Example client website</h1>', contentType: 'text/html' }));
     await page.goto(`${fixture.origin}/deals?deal=${deal}&tab=client-portal&mode=live`);
-    const view = page.getByRole('tabpanel', { name: 'Client portal' });
+    const view = page.getByRole('tabpanel', { name: 'Client website' });
     const open = view.getByRole('button', { name: /^Open as client/ });
     await open.waitFor();
     assert.deepEqual((await view.getByRole('button').allTextContents()).slice(0, 2), ['Copy client link', 'Open as client (opens in a new tab)']);
@@ -3668,7 +3668,7 @@ for (const width of [1440, 390]) {
   test(`Old tab links open the tab that took over at ${width}px`, async t => {
     const fixture = await startDealFixture(t);
     const { page, deal } = await clientWebsitePage(fixture, { width });
-    for (const [old, name] of [['client-view', 'Client portal'], ['timeline', 'Activity'], ['correspondence', 'Activity'], ['market-terms', 'Overview']]) {
+    for (const [old, name] of [['client-view', 'Client website'], ['timeline', 'Activity'], ['correspondence', 'Activity'], ['market-terms', 'Overview']]) {
       await page.goto(`${fixture.origin}/deals?deal=${deal}&tab=${old}&mode=live`);
       await page.getByRole('tab', { name, exact: true }).and(page.locator('[aria-selected="true"]')).waitFor();
     }
