@@ -170,7 +170,7 @@ test("the first hello reads active views once, notices target matching keys, and
   socket.receive({ ...hello, seq: 9 });
   assert.deepEqual([board.mock.callCount(), home.mock.callCount(), doc.mock.callCount()], [3, 3, 1]);
   socket.closed();
-  page.tick(1000);
+  page.tick(2000);
   socket = page.latest();
   assert.equal(new URL(socket.url).searchParams.get("after"), "first:9");
   socket.open();
@@ -179,7 +179,7 @@ test("the first hello reads active views once, notices target matching keys, and
   socket.receive({ ...deal, seq: 2, topic: "day" });
   assert.deepEqual([board.mock.callCount(), home.mock.callCount(), doc.mock.callCount()], [5, 5, 1]);
   socket.closed();
-  page.tick(1000);
+  page.tick(4000);
   assert.equal(new URL(page.latest().url).searchParams.get("after"), "second:2");
 });
 
@@ -229,6 +229,32 @@ test("tab topics refresh the views that read their records", (t) => {
   }
 });
 
+for (const topic of ["next_step", "critical_date"]) {
+  test(`${topic} notices refresh the Deals board and List`, (t) => {
+    const page = tab(t);
+    page.mount();
+    const socket = page.latest();
+    socket.open();
+    socket.receive(hello);
+
+    const board = t.mock.fn();
+    const list = t.mock.fn();
+    mountLiveRefresh(page.document, ["deals-board"], board);
+    mountLiveRefresh(page.document, ["pipeline"], list);
+
+    const notice = { ...deal, topic, id: `synthetic-${topic}` };
+    socket.receive(notice);
+    assert.deepEqual(
+      board.mock.calls.map((call) => call.arguments),
+      [[notice]],
+    );
+    assert.deepEqual(
+      list.mock.calls.map((call) => call.arguments),
+      [[notice]],
+    );
+  });
+}
+
 test("a missing pong closes the socket after two heartbeat ticks and resumes with its cursor", (t) => {
   const page = tab(t);
   page.mount();
@@ -250,6 +276,62 @@ test("a missing pong closes the socket after two heartbeat ticks and resumes wit
 });
 
 const delays = [1250, 2500, 5000, 10000, 20000, 40000, 54000, 54000];
+
+test("sockets that drop after hello give up after eight retries and reread once", (t) => {
+  const page = tab(t, 0.5);
+  const read = t.mock.fn();
+  mountLiveRefresh(page.document, ["home-inbox"], read);
+  page.mount();
+
+  for (const [index, delay] of [...delays, 60_000].entries()) {
+    const socket = page.latest();
+    socket.open();
+    socket.receive(hello);
+    socket.closed();
+    page.tick(delay - 1);
+    assert.equal(page.sockets.length, index + 1);
+    page.tick(1);
+  }
+
+  assert.equal(page.bar.textContent, "Not live");
+  assert.equal(page.sockets.length, 9);
+  assert.equal(read.mock.callCount(), 2);
+});
+
+test("only a pong to the heartbeat restores all eight retries", (t) => {
+  const page = tab(t, 0.5);
+  page.mount();
+  page.latest().closed();
+  page.tick(1250);
+
+  const unproven = page.latest();
+  unproven.open();
+  unproven.receive({ ...hello, type: "reset" });
+  unproven.receive("pong");
+  unproven.closed();
+  page.tick(1250);
+  assert.equal(page.sockets.length, 2);
+  page.tick(1250);
+  assert.equal(page.sockets.length, 3);
+
+  const healthy = page.latest();
+  healthy.open();
+  healthy.receive(hello);
+  page.tick(30_000);
+  assert.deepEqual(healthy.sent, ["ping"]);
+  healthy.receive("pong");
+
+  for (const [index, delay] of delays.entries()) {
+    page.latest().closed();
+    page.tick(delay - 1);
+    assert.equal(page.sockets.length, index + 3);
+    page.tick(1);
+    assert.equal(page.sockets.length, index + 4);
+  }
+  assert.equal(page.bar.textContent, "");
+  page.latest().closed();
+  assert.equal(page.bar.textContent, "Not live");
+});
 
 for (const recovery of ["focus", "visibilitychange", "online"]) {
   test(`eight jittered retries give up once and ${recovery} starts a fresh budget`, (t) => {

@@ -20,10 +20,10 @@ const topics = {
   party_phone: directory,
   client: ["clients", "deal", "search"],
   activity: ["home-inbox", "deal", "relationships", "contact-reasons", "search"],
-  next_step: ["home-inbox", "calendar", "deal", "contact-reasons", "leads"],
+  next_step: ["home-inbox", "calendar", "deals-board", "deal", "pipeline", "contact-reasons", "leads"],
   email: ["home-inbox", "deal", "search"],
   meeting: ["calendar", "home-meetings", "home-tours", "home-inbox", "deal"],
-  critical_date: ["calendar", "home-coming-up", "deal"],
+  critical_date: ["calendar", "home-coming-up", "deals-board", "deal", "pipeline"],
   invoice: invoiceViews,
   commission: invoiceViews,
   commission_payment: invoiceViews,
@@ -221,6 +221,7 @@ export function mountLiveChannel(root: Document, topbar: HTMLElement) {
     socket.onmessage = (event: MessageEvent<unknown>) => {
       if (!current() || typeof event.data !== "string") return;
       if (event.data === "pong") {
+        if (awaitingPong) failures = 0;
         awaitingPong = false;
         return;
       }
@@ -236,7 +237,6 @@ export function mountLiveChannel(root: Document, topbar: HTMLElement) {
       if (ready && frame.type === "hello") return;
       if (!ready) {
         ready = true;
-        failures = 0;
         win.clearTimeout(socketTimer);
         // eslint-disable-next-line no-restricted-syntax -- One heartbeat starts after the server handshake, cleared on close.
         socketTimer = win.setTimeout(beat, PING_MS);
