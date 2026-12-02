@@ -916,6 +916,7 @@ export type ReviewClient<Item extends ReviewItem> = {
 
 export type LinkedReview =
   | { state: "active"; item: InboxItem }
+  | { state: "deal"; href: string }
   | { state: "done" | "dropped" | "replaced"; reason: string | null };
 
 export type InboxClient = {
@@ -1075,7 +1076,28 @@ export function createInboxClient(
       Object.assign(Error("This review is unavailable."), { payload: { error: "home_review_not_found" } });
     if ((kind !== "reply_draft" && kind !== "suggestion") || !uuid(id) || extra !== undefined) throw unavailable();
     const key = `${kind}:${id}`;
-    const value = await rpc("read-engine-home-card", { item_id: key }, signal);
+    let value: unknown;
+    try {
+      value = await rpc("read-engine-home-card", { item_id: key }, signal);
+    } catch (error) {
+      if (
+        !exact ||
+        kind !== "suggestion" ||
+        !object(error) ||
+        !object(error.payload) ||
+        error.payload.error !== "not_found"
+      )
+        throw error;
+      const proposal = await rpc("read-engine-home-proposal", { id }, signal);
+      if (
+        object(proposal) &&
+        proposal.proposal_id === id &&
+        proposal.kind === "workflow_step" &&
+        uuid(proposal.deal_id)
+      )
+        return { state: "deal", href: proposalReviewHref(id, proposal.deal_id) };
+      throw error;
+    }
     if (!object(value)) throw unavailable();
     if (value.state === "done" || value.state === "dropped" || value.state === "replaced") {
       if (value.item_id !== key) throw unavailable();

@@ -3079,7 +3079,8 @@ function LinkedReview({
   });
 
   useEffect(() => {
-    if (data && data.state !== "active" && itemId.startsWith("reply_draft:"))
+    if (data?.state === "deal") location.replace(data.href);
+    else if (data && data.state !== "active" && itemId.startsWith("reply_draft:"))
       drafts.engine.write(itemId.slice("reply_draft:".length).toLowerCase(), null);
   }, [data, drafts, itemId]);
 
@@ -3090,6 +3091,8 @@ function LinkedReview({
         <a href="/">Back to Home</a>
       </>
     );
+
+  if (data.state === "deal") return <a href={data.href}>Open proposal in Deals</a>;
 
   if (data.state !== "active")
     return (

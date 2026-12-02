@@ -343,6 +343,11 @@ async function openDeal(
           emailReads.push(path);
           await emailHeld;
           return Response.json({
+            ...(path.endsWith(workflow.proposal_id) && {
+              proposal_id: workflow.proposal_id,
+              kind: "workflow_step",
+              deal_id: dealId,
+            }),
             thread: [
               { activity_id: emailId, happened_at: email.happened_at, sender_name: email.sender_name, body, folded },
             ],
@@ -941,4 +946,23 @@ test("Decide now opens the handed-off workflow proposal and selects its decision
   const selected = page.getByRole("listitem", { name: workflow.what });
   await selected.getByRole("button", { name: "Accept" }).waitFor({ timeout: 5000 });
   assert.equal(await page.evaluate(() => document.activeElement?.id), `suggestion-${workflow.proposal_id}`);
+});
+
+test("An exact release link opens an authorized workflow proposal without a Home mail card", async (t) => {
+  const { page } = await openDeal(t, { width: 1440, height: 900 }, "light", {
+    attention: true,
+    handoff: true,
+    workflowWith: "filing",
+  });
+  const destination = new URL(`/deals?deal=${dealId}&proposal=${workflow.proposal_id}`, page.url());
+  await page.route(destination.href, async (route) => {
+    destination.searchParams.set("mode", "live");
+    await route.fulfill({ status: 302, headers: { location: destination.href } });
+  });
+  const exact = `/inbox/card/${encodeURIComponent(`suggestion:${workflow.proposal_id}`)}?exact=1&mode=live`;
+  await page.goto(new URL(exact, page.url()).href);
+  await page
+    .getByRole("listitem", { name: workflow.what })
+    .getByRole("button", { name: "Accept" })
+    .waitFor({ timeout: 5000 });
 });
