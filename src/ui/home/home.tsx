@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { showToast } from "../../../js/toast.js";
 import type { DocLinkRequest } from "../doc-link";
+import { mountLiveRefresh } from "../live-channel";
 import type { mountRecordPanel } from "../record-panel";
 import { SendOutcomeBadge } from "../send-outcome-badge";
 import { HomeWatchDetail } from "../watches/home-detail.tsx";
@@ -43,7 +44,7 @@ import {
   takeCoveredStep,
   undoAutomaticCompletion,
 } from "./dashboard-read";
-import { DealBreakdown, DealsAttention, useHomeDeals } from "./deals-tile";
+import { DealBreakdown, DealsAttention, homeDealsQueryKey, useHomeDeals } from "./deals-tile";
 import { createDraftEdits, type DraftEdits } from "./draft-edits.ts";
 import { DropReason } from "./drop-reason.tsx";
 import { dropCategoryForItem } from "./drop-reasons.ts";
@@ -106,6 +107,7 @@ import { useHomeTabBadge } from "./tab-badge.ts";
 import { ended } from "./today-lines.ts";
 import {
   formatMeetingTime,
+  homeToursQueryKey,
   meetingAttendees,
   meetingDealHref,
   meetingMatches,
@@ -121,7 +123,15 @@ type Undo = { items: readonly InboxItem[] } & (
   | { mark: MarkUndo }
   | { action: Action | "reopen"; until?: string; receipt?: TaskReceipt }
 );
-const queryKey = ["home-inbox"];
+const queryKey = ["home-inbox"] as const;
+const liveTileKeys = [
+  [queryKey[0]],
+  ["home-meetings"],
+  ["home-tours", homeToursQueryKey],
+  ["home-deals", homeDealsQueryKey],
+  ["home-leads"],
+  ["home-coming-up"],
+] as const;
 const EMPTY_ITEMS: readonly InboxItem[] = [];
 const UNDO_MS = 5_000;
 const cardDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", dateStyle: "medium" });
@@ -552,6 +562,39 @@ function Inbox({
   }, []);
   const meetingOutcomes = useMeetingOutcomes(meetings.data, meetingDay, handledMeetings);
   const scheduleModalRows = useMeetingRows(meetings.data, meetingDay);
+  useEffect(() => {
+    if (!redesigned) return;
+    const refreshes = new Map<string, "reading" | "queued">();
+    const unmount = liveTileKeys.map(([key, keyForDay]) =>
+      mountLiveRefresh(document, [key], async (notice) => {
+        const today = day(new Date());
+        if (key === "home-tours" && (!notice || notice.topic === "day")) setMeetingDay(today);
+
+        const filters = { queryKey: keyForDay?.(today) ?? [key], exact: true, type: "active" } as const;
+        const active = cache.getQueryCache().find(filters);
+        if (!active) return;
+
+        const { queryHash } = active;
+        if (refreshes.has(queryHash)) {
+          refreshes.set(queryHash, "queued");
+          return;
+        }
+        try {
+          // eslint-disable-next-line no-restricted-syntax -- Only a new notice queues a follow-up after an active read.
+          do {
+            refreshes.set(queryHash, cache.isFetching(filters) ? "queued" : "reading");
+            await cache.invalidateQueries(filters, { cancelRefetch: false });
+          } while (refreshes.get(queryHash) === "queued");
+        } finally {
+          refreshes.delete(queryHash);
+        }
+      }),
+    );
+    return () => {
+      for (const unsubscribe of unmount) unsubscribe();
+      refreshes.clear();
+    };
+  }, [cache, redesigned]);
   useEffect(() => {
     const host = document.getElementById("homeRoot");
     if (home && !query.isPending && host) markHomeReady(host);
