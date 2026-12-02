@@ -1786,11 +1786,14 @@ test("Overview Communication enforces partner-scoped summaries, deduplication, e
   let actor: "joe" | "dell" = "joe";
   let mode: "many" | "empty" | "missing-correspondence" | "fail-detail" = "many";
   let detailReads = 0;
+  const finishBoard = Promise.withResolvers<void>();
+  let boardReleased = false;
+  t.after(() => finishBoard.resolve());
   const joeEmailId = "00000000-0000-4000-8000-00000000e101";
   const dellEmailId = "00000000-0000-4000-8000-00000000e102";
   const callId = "00000000-0000-4000-8000-00000000c103";
-  const buildDetail = () => {
-    if (mode === "empty") {
+  const buildDetail = (readMode: typeof mode) => {
+    if (readMode === "empty") {
       return {
         id: dealId,
         deal_id: dealId,
@@ -1839,7 +1842,7 @@ test("Overview Communication enforces partner-scoped summaries, deduplication, e
       next_actions: [],
       critical_dates: [],
       email_follow_ups: [],
-      ...(mode === "missing-correspondence" ? {} : { correspondence }),
+      ...(readMode === "missing-correspondence" ? {} : { correspondence }),
       activities: [
         // Overlapping activity/correspondence ID before the cut of 8.
         {
@@ -1859,7 +1862,7 @@ test("Overview Communication enforces partner-scoped summaries, deduplication, e
       thread: Array.from({ length: 6 }, (_, index) => ({
         id: `00000000-0000-4000-8000-0000000e20${String(index).padStart(2, "0")}`,
         kind: "note",
-        text: `Distinct event note ${index}`,
+        text: index === 0 && boardReleased ? "Note from the background refresh" : `Distinct event note ${index}`,
         actor: index % 2 ? "dell" : "joe",
         created_at: `2026-11-${String(24 - index).padStart(2, "0")}T12:00:00Z`,
       })),
@@ -1877,12 +1880,21 @@ test("Overview Communication enforces partner-scoped summaries, deduplication, e
     { engineSignIn: true },
     {
       actor: () => actor,
-      async respond(request) {
+      async respond(request): Promise<Response | undefined> {
         const { pathname } = new URL(request.url);
+        if (pathname === "/api/engine/deals" && mode === "missing-correspondence") {
+          await finishBoard.promise;
+          boardReleased = true;
+        }
         if (pathname === `/api/engine/deals/${dealId}`) {
           detailReads++;
-          if (mode === "fail-detail") return Response.json({ error: "unavailable" }, { status: 503 });
-          return Response.json(buildDetail());
+          const requestedMode = mode;
+          const retryClicked =
+            (requestedMode === "missing-correspondence" || requestedMode === "fail-detail") &&
+            (await page.evaluate(() => document.documentElement.hasAttribute("data-fixture-retry-clicked")));
+          const readMode = retryClicked ? "many" : requestedMode;
+          if (readMode === "fail-detail") return Response.json({ error: "unavailable" }, { status: 503 });
+          return Response.json(buildDetail(readMode));
         }
         if (pathname === `/api/engine/deals/${dealId}/emails/${joeEmailId}`) {
           return Response.json({
@@ -1975,14 +1987,35 @@ test("Overview Communication enforces partner-scoped summaries, deduplication, e
   await comm.getByText("No activity yet", { exact: true }).waitFor();
   assert.equal(await comm.getByRole("button", { name: "Retry", exact: true }).count(), 0);
 
+  // Only an actual Retry click lets the fixture recover.
+  await page.addInitScript(() => {
+    document.addEventListener(
+      "click",
+      ({ target }) => {
+        if (
+          target instanceof HTMLButtonElement &&
+          target.matches("[data-refresh-detail]") &&
+          target.textContent === "Retry"
+        ) {
+          document.documentElement.dataset.fixtureRetryClicked = "";
+        }
+      },
+      { capture: true },
+    );
+  });
+
   // Failed correspondence read differs from empty and Retry performs a real recovery read.
   mode = "missing-correspondence";
   await page.goto(`${origin}/deals?mode=live&deal=${dealId}`);
   await comm.getByText("Communication couldn’t be loaded.", { exact: true }).waitFor();
   assert.equal(await comm.getByText("No activity yet", { exact: true }).count(), 0);
+  const retry = comm.getByRole("button", { name: "Retry", exact: true });
+  // A late startup board response can trigger a second detail read.
+  finishBoard.resolve();
+  await comm.getByText("Note from the background refresh", { exact: true }).waitFor();
+  assert.equal(await retry.count(), 1, "the background read leaves Retry available");
   const readsBeforeRetry = detailReads;
-  mode = "many";
-  await comm.getByRole("button", { name: "Retry", exact: true }).click();
+  await retry.click();
   await comm.getByText("Dell summary: Sam confirmed tour time.", { exact: true }).waitFor();
   assert.ok(detailReads > readsBeforeRetry, "Retry performed a new read");
 
@@ -1992,7 +2025,6 @@ test("Overview Communication enforces partner-scoped summaries, deduplication, e
   const failRetry = page.locator("#panelBody").getByRole("button", { name: "Retry", exact: true });
   await failRetry.waitFor();
   const readsBeforeFailRetry = detailReads;
-  mode = "many";
   await failRetry.click();
   await comm.getByText("Dell summary: Sam confirmed tour time.", { exact: true }).waitFor();
   assert.ok(detailReads > readsBeforeFailRetry, "initial failure Retry performed a new read");
