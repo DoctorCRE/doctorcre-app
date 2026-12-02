@@ -331,13 +331,14 @@ const legacyRelationNames = {
 };
 const isSearchRole = role => typeof role === "string" && Object.hasOwn(roleLabels, role);
 const recordLink = (page, key, id) => `/${page}?${new URLSearchParams({ [key]: id })}`;
-const isDealLink = row => nonEmptyString(row?.id) && nonEmptyString(row?.name);
+const isNamedRecord = row => nonEmptyString(row?.id) && nonEmptyString(row?.name);
+const isDealLink = row => isNamedRecord(row) && (row.ref === undefined || nonEmptyString(row.ref));
 
 export function validSearchRecords(payload) {
   return payload?.schema_version === "search.v1"
     && Array.isArray(payload.deals) && payload.deals.every(row => isDealLink(row)
       && nullableString(row.phase) && nonEmptyString(row.owner))
-    && Array.isArray(payload.parties) && payload.parties.every(row => isDealLink(row)
+    && Array.isArray(payload.parties) && payload.parties.every(row => isNamedRecord(row)
       && ["person", "company"].includes(row.kind) && nullableString(row.city) && nullableString(row.lead_id)
       && Array.isArray(row.roles) && row.roles.every(isSearchRole)
       && Array.isArray(row.deals) && row.deals.every(isDealLink));
@@ -384,7 +385,7 @@ export function displaySearchGroups(payload, kinds = []) {
       meta: [...(row.roles.length ? row.roles.map(role => roleLabels[role]) : [row.kind === "person" ? "Person" : "Company"]), row.city].filter(Boolean),
       link: partyLink(row),
       deals: row.deals.filter(deal => !listedDeals.has(deal.id))
-        .map(deal => ({ name: deal.name, link: recordLink("deals", "deal", deal.id) })),
+        .map(deal => ({ name: deal.name, ref: deal.ref, link: recordLink("deals", "deal", deal.id) })),
     };
   });
   const deals = payload.deals.map(row => ({

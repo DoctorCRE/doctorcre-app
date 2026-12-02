@@ -55,6 +55,32 @@ function environment({ carr, assets } = {}) {
   };
 }
 
+test('older directory references reach only the corresponding engine read', async () => {
+  const forwarded = [];
+  const env = {
+    ...environment(),
+    PARTNER_SIGN_IN: 'engine',
+    PARTNER_APP: { fetch: async value => {
+      forwarded.push(new URL(value.url));
+      return new Response('directory record');
+    } },
+  };
+  const query = '?contract=vendor-directory.v2';
+  const base = '/api/v1/business';
+  for (const record of ['clients/C-013', 'vendors/V-102', 'vendors/V-CPA-006',
+    'clients/00000000-0000-4000-8000-000000000001']) {
+    const response = await handleDoctorcreRequest(request(`${base}/${record}${query}`), env);
+    assert.equal(await response.text(), 'directory record');
+    const actual = forwarded.pop();
+    assert.equal(actual.pathname + actual.search, `/api/engine/${record}${query}`);
+  }
+  for (const record of ['clients/V-102', 'vendors/C-013', 'clients/C-013%2Fextra',
+    'clients/C-013%0A', 'vendors/V-', 'vendors/V-102/extra', 'relationships/V-102']) {
+    assert.equal((await handleDoctorcreRequest(request(`${base}/${record}${query}`), env)).status, 404, record);
+    assert.equal(forwarded.length, 0, record);
+  }
+});
+
 test("vendor email threads follow the Clients and Vendors engine switch", async () => {
   const path = "/api/engine/vendors/00000000-0000-4000-8000-000000000001/emails/00000000-0000-4000-8000-000000000099";
   const cookie = "__Host-dealroom_session=opaque";

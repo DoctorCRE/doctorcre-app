@@ -88,6 +88,15 @@ export const sectionForRoute = {
   "/notifications": "/updates",
 };
 
+const clientRef = /^C-(?:[A-Z]+-)?[0-9]+$/;
+const vendorRef = /^V-(?:[A-Z]+-)?[0-9]+$/;
+
+export function isLegacyDirectoryRef(dataset, value) {
+  if (dataset === "clients") return clientRef.test(value);
+  if (dataset === "vendors") return vendorRef.test(value);
+  return false;
+}
+
 export function docRequestTarget(pathname) {
   const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
   const match = new RegExp(`^/doc/conversations/(${uuid})/turns/(${uuid})$`, 'i').exec(pathname);
