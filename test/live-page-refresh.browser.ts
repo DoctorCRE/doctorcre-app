@@ -8,7 +8,7 @@ import { appAssetSnapshot } from "../scripts/fixture-app-assets.mjs";
 import { startWorkerFixture } from "../scripts/fixture-http.mjs";
 import { chromium } from "./browser-harness.mjs";
 import searchFixture from "./fixtures/search-synthetic.json" with { type: "json" };
-import { emptyQuietFollowUps, workspace } from "./leads-workspace-fixture.mjs";
+import { detail, emptyQuietFollowUps, workspace } from "./leads-workspace-fixture.mjs";
 
 const session = { actor: { slug: "joe" }, csrf_token: "synthetic-session" };
 const oldName = "Example Original Practice";
@@ -324,4 +324,58 @@ test("signed-in pages reread their own records on live notices", async (t) => {
       }
     });
   }
+
+  await t.test("Leads opens a copied UUID while live refresh is requested", async (t) => {
+    const page = await browser.newPage();
+    t.after(() => page.close());
+    await liveTab(page);
+
+    const alias = "44444444-4444-4444-8444-444444444444";
+    const board = workspace();
+    const lead = board.leads[0];
+    assert.ok(lead);
+    const aliasRead = Promise.withResolvers<void>();
+    const liveRead = Promise.withResolvers<void>();
+    let boardReads = 0;
+    let refreshing = false;
+    await page.route("**/auth/session", async (route) => {
+      if (refreshing) await liveRead.promise;
+      return route.continue();
+    });
+    await page.route("**/mcp", async (route) => {
+      const { id, params } = route.request().postDataJSON();
+      if (params.name === "lead-board") {
+        if (params.arguments.lead_id === alias) {
+          await aliasRead.promise;
+          return route.fulfill({ json: mcp(id, { ...board, detail: { ...detail(lead), id: alias } }) });
+        }
+        if (params.arguments.lead_id) {
+          return route.fulfill({ json: mcp(id, { ...board, detail: detail(lead) }) });
+        }
+        if (++boardReads > 1) await liveRead.promise;
+        return route.fulfill({ json: mcp(id, board) });
+      }
+      return route.fulfill({ json: mcp(id, params.name === "quiet-follow-ups" ? emptyQuietFollowUps() : {}) });
+    });
+    try {
+      const requested = page.waitForRequest(
+        (request) =>
+          new URL(request.url()).pathname === "/mcp" && request.postDataJSON()?.params?.arguments?.lead_id === alias,
+      );
+      await page.goto(`${server.origin}/leads?mode=live&lead=${alias}`);
+      await requested;
+      refreshing = true;
+      await frame(page, hello);
+      aliasRead.resolve();
+      await expect(
+        page.locator("#leadDetail").getByText("Planning a dental relocation.", { exact: false }),
+      ).toBeVisible({ timeout: 2_000 });
+    } finally {
+      aliasRead.resolve();
+      liveRead.resolve();
+    }
+    await expect.poll(() => boardReads).toBe(2);
+    await expect(page.locator("#leadBoard")).toHaveAttribute("aria-busy", "false");
+    await expect(page.locator("#leadDetail")).toBeVisible();
+  });
 });

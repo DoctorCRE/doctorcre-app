@@ -642,11 +642,12 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
     state.openedRequestedLead = true;
     const lead = state.board.leads.find(row => row.registry_ref === ref || row.id === ref);
     if (lead) {
-      if (eligibleLead(lead)) return openLinkedLead(lead);
+      if (eligibleLead(lead)) void openLinkedLead(lead);
       return;
     }
     if (initialRoute && (initialRoute.mode === "beside" || initialRoute.mode === "page")) {
-      return readDetail(ref, { viewMode: initialRoute.mode, allowMissing: true });
+      void readDetail(ref, { viewMode: initialRoute.mode, allowMissing: true });
+      return;
     }
     if (!UUID.test(ref)) return;
     const { actor, detailEpoch } = state;
@@ -655,7 +656,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
       if (detailEpoch !== state.detailEpoch || actor !== state.actor || !state.identityReady || !detail?.party_id) return;
       // The engine echoes the requested UUID; party_id identifies the board record.
       const row = state.board?.leads.find(lead => lead.party_id === detail.party_id && eligibleLead(lead));
-      if (row && eligibleLead(detail)) return openLinkedLead(row, { ...detail, id: row.id });
+      if (row && eligibleLead(detail)) void openLinkedLead(row, { ...detail, id: row.id });
     } catch (error) {
       if (detailEpoch === state.detailEpoch && actor === state.actor) authorizationFailure(error);
     }
@@ -733,7 +734,7 @@ export function mountLeadsWorkspace(doc = document, client = createLeadBoardClie
         } else if (leads.some(lead => lead.id === state.detailId)) { state.detail = null; closeDetailSilently(); }
         else { clearGuidance(); state.detail = null; ++state.detailEpoch; $("detailTitle").textContent = "Lead unavailable"; $("detailBody").innerHTML = '<p class="empty">Unavailable</p>'; }
       }
-      openRequestedLead();
+      await openRequestedLead();
       return true;
     } catch (error) {
       if (epoch !== state.epoch) return;
