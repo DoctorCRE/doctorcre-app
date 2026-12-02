@@ -276,7 +276,7 @@ test('switched linked routes serve guidance through their existing auth gates', 
   }
 });
 
-test('the switched client portal takes a signed-in partner with a deal link to Client portal', async () => {
+test('the switched client portal takes a signed-in partner with a deal link to Client website', async () => {
   const path = '/client-portal?deal=example&slug=old-website';
   for (const status of [200, 302]) {
     const env = {

@@ -244,7 +244,7 @@ test("a deal's Activity is one filtered history, and an empty one says nothing i
         "Activity",
         "Tours",
         "Documents",
-        "Client portal",
+        "Client website",
       ]);
       assert.equal(await panel.getByText("Dated events", { exact: true }).count(), 0);
       assert.equal(await panel.getByText("Phase timeline", { exact: true }).count(), 0);

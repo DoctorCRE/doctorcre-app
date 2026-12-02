@@ -46,9 +46,9 @@ test("a deal page puts the deal in the top bar and the full tab row beside its f
           "Activity",
           "Tours",
           "Documents",
-          "Client portal",
+          "Client website",
         ]);
-        await page.getByRole("tab", { name: "Client portal" }).click();
+        await page.getByRole("tab", { name: "Client website" }).click();
         await page.screenshot({ path: `${shots}/deal-header-${width}-${theme}.png` });
 
         const phone = width < 651;

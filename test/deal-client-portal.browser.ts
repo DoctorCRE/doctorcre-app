@@ -215,7 +215,7 @@ async function openPortal(
   const mode = fixture ? "fixture" : "live";
   const id = fixture ? "00000000-0000-4000-8000-000000000101" : dealId;
   await page.goto(`${server.origin}/deals?mode=${mode}&deal=${id}`);
-  await page.getByRole("tab", { name: "Client portal" }).click();
+  await page.getByRole("tab", { name: "Client website" }).click();
   await page.waitForLoadState("networkidle");
   return {
     page,
@@ -230,10 +230,11 @@ async function openPortal(
   };
 }
 
-test("the client portal tab opens the client's site unlocked and copies the client's link", async (t) => {
+test("the client website tab opens the client's site unlocked and copies the client's link", async (t) => {
   const { page, grants } = await openPortal(t);
   const portal = page.getByRole("region", { name: "Website for Example Cedar Dental" });
   await portal.waitFor();
+  assert.equal(await page.getByText(/portal/i).count(), 0, "the partner view uses client website wording");
   const preview = portal.getByRole("button", { name: /share\.example\.test\/example-cedar/ });
   assert.ok(((await preview.boundingBox())?.height ?? 0) >= 200, "the preview link is large");
 
@@ -257,7 +258,7 @@ test("the client portal tab opens the client's site unlocked and copies the clie
 
 test("a deal with no client website says so in one line", async (t) => {
   const { page } = await openPortal(t, { url: null });
-  const panel = page.getByRole("tabpanel", { name: "Client portal" });
+  const panel = page.getByRole("tabpanel", { name: "Client website" });
   assert.equal((await panel.textContent())?.trim(), "No client website yet.");
 });
 
@@ -267,7 +268,7 @@ for (const [width, height] of [
   [500, 900],
 ] as const) {
   for (const theme of ["dark", "light"] as const) {
-    test(`the client portal tab fits at ${width} in the ${theme} theme`, async (t) => {
+    test(`the client website tab fits at ${width} in the ${theme} theme`, async (t) => {
       const { page } = await openPortal(t, { width, height, theme });
       const portal = page.getByRole("region", { name: "Website for Example Cedar Dental" });
       await portal.waitFor();
@@ -365,7 +366,7 @@ test("the synthetic deal can prepare, approve and download without an engine", a
   const download = copy.getByRole("button", { name: "Download" });
   assert.deepEqual(await downloadBytes(page, download), Buffer.from(expected));
   await page.reload();
-  await page.getByRole("tab", { name: "Client portal" }).click();
+  await page.getByRole("tab", { name: "Client website" }).click();
   await download.waitFor({ timeout: 4000 });
   assert.deepEqual(await downloadBytes(page, download), Buffer.from(expected));
 });
@@ -379,7 +380,7 @@ test("a fresh portal downloads the saved copy even without a current workflow", 
   const preview = copy.getByLabel("Client copy preview");
   const reopen = async () => {
     await page.reload();
-    await page.getByRole("tab", { name: "Client portal" }).click();
+    await page.getByRole("tab", { name: "Client website" }).click();
     await download.waitFor({ timeout: 4000 });
   };
 
