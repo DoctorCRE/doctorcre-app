@@ -1220,8 +1220,14 @@ test("Ask Doc waits for notices and catches up after a socket disconnect", async
   assert.equal(reads, before + 1, "reset reads the visible turn once");
 });
 
-for (const wake of ["backoff", "focus", "visibility"] as const) {
-  test(`Ask Doc recovers from a final live read 503 on ${wake}`, async (t) => {
+for (const [failure, wake] of [
+  ["503", "backoff"],
+  ["503", "focus"],
+  ["503", "visibility"],
+  ["invalid JSON", "backoff"],
+  ["invalid schema", "backoff"],
+] as const) {
+  test(`Ask Doc recovers from a final live read with ${failure} on ${wake}`, async (t) => {
     let finished = false;
     let finalReads = 0;
     const { page, origin } = await docChatFixture(t, (request) => {
@@ -1229,7 +1235,11 @@ for (const wake of ["backoff", "focus", "visibility"] as const) {
       if (path === "/api/engine/doc/conversations")
         return Response.json({ conversations: [conversation], next_before: null });
       if (path !== detailPath) return Response.json({}, { status: 404 });
-      if (finished && ++finalReads === 1) return Response.json({}, { status: 503 });
+      if (finished && ++finalReads === 1) {
+        if (failure === "503") return Response.json({}, { status: 503 });
+        if (failure === "invalid JSON") return new Response("{", { headers: { "content-type": "application/json" } });
+        return Response.json({ conversation });
+      }
       return Response.json({ conversation, turns: [finished ? answered : queuedTurn] });
     });
     await pausedClock(page, new Date(created_at));
@@ -1243,7 +1253,7 @@ for (const wake of ["backoff", "focus", "visibility"] as const) {
     await page.locator('input[type="file"]').setInputFiles(questionPdf);
     await composer.fill("Keep this follow-up");
     const failedRead = page.waitForResponse(
-      (response) => response.url().endsWith(detailPath) && response.status() === 503,
+      (response) => response.url().endsWith(detailPath) && response.status() === (failure === "503" ? 503 : 200),
     );
     finished = true;
     await live.notice();
@@ -3913,6 +3923,66 @@ test("One sidebar read refreshes working chats from different pages", async (t) 
     `/api/engine/doc/conversations?before=${first.id}`,
     `/api/engine/doc/conversations?ids=${encodeURIComponent([first.id, second.id].join(","))}`,
   ]);
+});
+
+test("Ask Doc waits to read the next sidebar batch until the tab is visible", async (t) => {
+  const chats = Array.from({ length: 31 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+    title: `Example working chat ${index + 1}`,
+    created_at,
+    state: "working",
+  }));
+  const firstBatch = Promise.withResolvers<void>();
+  t.after(() => firstBatch.resolve());
+  const { page, origin } = await docChatFixture(
+    t,
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname !== "/api/engine/doc/conversations") return new Response(null, { status: 404 });
+      const ids = url.searchParams.get("ids")?.split(",");
+      if (!ids) return Response.json({ conversations: chats, next_before: null });
+      if (ids.length === 30) await firstBatch.promise;
+      const conversations = chats
+        .filter((chat) => ids.includes(chat.id))
+        .map((chat) => ({ ...chat, state: "waiting_ok" }));
+      return Response.json({ conversations, next_before: null });
+    },
+    undefined,
+    { viewport: { width: 1440, height: 900 } },
+  );
+  const setHidden = (hidden: boolean) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+
+  await pausedClock(page, new Date(created_at));
+  const live = await docSocket(page, { autoHello: false });
+  await page.goto(`${origin}/doc-chats?mode=live`);
+  const list = page.getByRole("complementary", { name: "Chats" });
+  const working = list.getByText("Doc is working", { exact: true });
+  const attention = list.getByText("Needs your attention");
+  await expect(working).toHaveCount(31);
+  const reads = await page.evaluateHandle(() => {
+    const original = window.fetch;
+    const hiddenDuringReads: boolean[] = [];
+    window.fetch = (input, init) => {
+      if (String(input).startsWith("/api/engine/doc/conversations?ids=")) hiddenDuringReads.push(document.hidden);
+      return original(input, init);
+    };
+    return hiddenDuringReads;
+  });
+  const started = page.waitForRequest((request) => new URL(request.url()).searchParams.has("ids"));
+  await live.hello();
+  await started;
+
+  await page.evaluate(setHidden, true);
+  firstBatch.resolve();
+  await expect(attention).toHaveCount(30);
+  assert.deepEqual(await reads.jsonValue(), [false]);
+  await page.evaluate(setHidden, false);
+  await expect(attention).toHaveCount(31);
+  assert.deepEqual(await reads.jsonValue(), [false, false]);
+  await reads.dispose();
 });
 
 for (const [width, height, hasTouch] of [

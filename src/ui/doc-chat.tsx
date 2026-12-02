@@ -823,6 +823,7 @@ function recordHref(href: string) {
 }
 
 class ConversationUnavailable extends Error {}
+class InvalidDocResponse extends Error {}
 
 class DocRequestFailed extends Error {
   readonly status: number;
@@ -838,6 +839,8 @@ class DocRequestFailed extends Error {
 function transientLiveRead(error: unknown) {
   if (error instanceof DocRequestFailed) return error.status === 408 || error.status === 429 || error.status >= 500;
   return (
+    error instanceof InvalidDocResponse ||
+    error instanceof SyntaxError ||
     error instanceof TypeError ||
     (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) ||
     (error instanceof Error && "code" in error && error.code === "request_budget_exhausted")
@@ -901,7 +904,7 @@ async function docFetch<T>(
   if (unavailable) throw new ConversationUnavailable();
   if (!response.ok) throw new DocRequestFailed(response.status, await response.json().catch(() => null));
   const result = schema.safeParse(await response.json());
-  if (!result.success) throw Error("Invalid Doc response");
+  if (!result.success) throw new InvalidDocResponse("Invalid Doc response");
   return result.data;
 }
 
@@ -4170,6 +4173,7 @@ function DocChat() {
     const ids = recent.filter((chat) => chat.id !== id && chat.state === "working").map((chat) => chat.id);
     // eslint-disable-next-line no-restricted-syntax -- Reads only loaded chat IDs, up to 30 at a time.
     for (let offset = 0; offset < ids.length && !signal.aborted; offset += 30) {
+      if (document.hidden) return true;
       const batch = ids.slice(offset, offset + 30);
       const params = new URLSearchParams({ ids: batch.join(",") });
       try {
