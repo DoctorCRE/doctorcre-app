@@ -128,6 +128,13 @@ function browserEngine(engine) {
           // load event, and so page.goto, until an outside server answered. A
           // request a test does not route itself and that leaves this machine is refused.
           await context.route(url => !LOOPBACK.has(url.hostname), route => route.abort().catch(() => {}));
+          // Synthetic HTTP fixtures have no live upgrade. Page routes can supply their own notices.
+          await context.routeWebSocket(url => url.pathname === '/api/engine/live', socket => {
+            socket.send(JSON.stringify({ type: 'hello', epoch: 'fixture', seq: 0 }));
+            socket.onMessage(message => {
+              if (message === 'ping') socket.send('pong');
+            });
+          });
           // Nor do they reach the host's microphones. On a Mac the browser's own
           // getUserMedia, fake capture device or not, can wait forever on the
           // host audio stack, and that stuck request starved every later

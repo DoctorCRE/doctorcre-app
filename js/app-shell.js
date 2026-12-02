@@ -9,6 +9,7 @@ import { mountPrefs } from "./shell.js";
 import { dealsSaveToEngine, resolveDealroomBoot } from "./boot-mode.js";
 import { mountAutoRefresh } from "./auto-refresh.mjs";
 import { mountNavigation } from "./navigation.js";
+import { mountLiveChannel } from "./ui-live-channel.generated.js";
 import { mountNewVersionNotice } from "./ui-new-version.generated.js";
 
 function mountShellQuickAdd(root, pathname) {
@@ -206,6 +207,7 @@ export function mountAppShell(root = document, pathname = globalThis.location?.p
   };
   phone.addEventListener("change", arrangeControls);
   arrangeControls();
+  if (engineSignIn && resolveDealroomBoot(location).mode === "live") mountLiveChannel(root, topbar);
 
 }
 
