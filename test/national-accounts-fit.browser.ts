@@ -141,6 +141,71 @@ test("on a phone each deal keeps Park in reach without hover", async (t) => {
   assert.ok(park && park.height >= 44, "Park is a full touch target");
 });
 
+for (const width of [320, 390]) {
+  test(`an engine-backed account's phone filters fit at ${width}px`, async (t) => {
+    const server = await ownedFixtureServer();
+    t.after(() => server.close());
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true });
+    page.setDefaultTimeout(5_000);
+    const account = { account_client_id: "demo-account", account_name: "Demo National Practice", account_owner: "joe" };
+    const board = { actor: "joe", board_from_engine: true, accounts: [account], deals: [], closed_deals: [] };
+    await page.route("https://**", (route) => route.abort());
+    await page.route("**/api/**", (route) => route.fulfill({ json: {} }));
+    await page.route("**/auth/session", (route) =>
+      route.fulfill({ json: { actor: { slug: "joe" }, csrf_token: "synthetic" } }),
+    );
+    await page.route("**/mcp", (route) => {
+      const { name } = route.request().postDataJSON().params;
+      const data = name === "deal-room-board" ? board : {};
+      return route.fulfill({ json: { result: { content: [{ type: "text", text: JSON.stringify(data) }] } } });
+    });
+    await page.goto(`${server.origin}/deals?view=national&mode=live`);
+    await page.getByRole("button", { name: new RegExp(account.account_name) }).click();
+    const header = page.getByRole("region", { name: "App controls" });
+    assert.equal(await header.getByText(account.account_name, { exact: true }).count(), 1);
+    await header.getByRole("heading", { name: account.account_name }).waitFor();
+
+    const tabBar = page.getByRole("navigation", { name: "Page controls" });
+    const slot = tabBar.locator("#appTabsSlot");
+    const open = slot.getByRole("button", { name: "Open deals", exact: true });
+    const closed = slot.getByRole("button", { name: "Closed deals", exact: true });
+    await open.waitFor();
+    await closed.waitFor();
+    const [barBox, openBox, closedBox] = await Promise.all([
+      tabBar.boundingBox(),
+      open.boundingBox(),
+      closed.boundingBox(),
+    ]);
+    assert.ok(barBox && openBox && closedBox, "both filters are visible in the tab bar");
+    for (const box of [openBox, closedBox]) {
+      assert.ok(box.width >= 44 && box.height >= 44, "the filter is a full touch target");
+      assert.ok(
+        box.x >= barBox.x &&
+          box.x + box.width <= barBox.x + barBox.width &&
+          box.y >= barBox.y &&
+          box.y + box.height <= barBox.y + barBox.height,
+        `the complete filter stays inside the tab bar: ${JSON.stringify({ filter: box, bar: barBox })}`,
+      );
+    }
+    assert.ok(openBox.x + openBox.width <= closedBox.x, "the filters sit beside each other without overlap");
+    const { scrollWidth, clientWidth } = await slot.evaluate((element) => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    }));
+    assert.ok(scrollWidth <= clientWidth, `the ${scrollWidth}px of tabs fit in a ${clientWidth}px slot`);
+    assert.equal((await firstScreen(page)).sideways, false, "the page needs no horizontal scroll");
+    assert.ok(await slot.getByRole("link", { name: "Local Deals", exact: true }).isVisible());
+    await closed.click();
+    await page.getByRole("heading", { name: "Closed deals", exact: true }).waitFor();
+    await open.click();
+    assert.equal(await open.getAttribute("aria-pressed"), "true");
+    await page.getByRole("button", { name: "All national accounts" }).click();
+    await page.getByRole("button", { name: new RegExp(account.account_name) }).waitFor();
+  });
+}
+
 test("on a phone every Today card on Invoices stays inside the panel's gutter", async (t) => {
   const server = await ownedFixtureServer();
   t.after(() => server.close());

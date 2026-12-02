@@ -1997,3 +1997,51 @@ test("Overview Communication enforces partner-scoped summaries, deduplication, e
   await comm.getByText("Dell summary: Sam confirmed tour time.", { exact: true }).waitFor();
   assert.ok(detailReads > readsBeforeFailRetry, "initial failure Retry performed a new read");
 });
+
+test("a long client name fits a 360px screen", async (t) => {
+  const client = "Example Exceptionally Long Dental Practice and Medical Group";
+  const { page } = await openDeal(t, 360, 780, [], fourDates(), { client_name: client });
+  const name = page.locator("#workspaceFacts").getByRole("link", { name: client });
+  await name.waitFor();
+  assert.equal(
+    await name.evaluate((element) => {
+      const parent = element.parentElement;
+      return parent !== null && parent.scrollWidth <= parent.clientWidth && parent.scrollHeight <= parent.clientHeight;
+    }),
+    true,
+    "the entire client name is visible",
+  );
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+for (const width of [360, 1280]) {
+  test(`Activity's controls align beside its heading at ${width}px`, async (t) => {
+    const { page } = await openDeal(t, width, 780);
+    await page.getByRole("tab", { name: "Activity" }).click();
+    const activity = page.getByRole("tabpanel", { name: "Activity" });
+    const find = activity.getByRole("button", { name: "Find in Activity" });
+    const refresh = activity.getByRole("button", { name: "Refresh deal" });
+    await refresh.waitFor();
+    const [findBox, refreshBox, titleBox, freshnessBox, headingBox] = await Promise.all([
+      find.boundingBox(),
+      refresh.boundingBox(),
+      activity.getByRole("heading", { name: "Activity", exact: true }).boundingBox(),
+      activity.locator(".deal-freshness").boundingBox(),
+      activity.locator(".workspace-tab-heading").boundingBox(),
+    ]);
+    assert.ok(
+      findBox && refreshBox && titleBox && freshnessBox && headingBox,
+      "the heading, Find and Refresh all show",
+    );
+    assert.ok(titleBox.x + titleBox.width <= findBox.x, "Find stays beside the heading");
+    const gap = freshnessBox.x - (findBox.x + findBox.width);
+    assert.ok(gap >= 0 && gap <= 12, `the refresh controls sit next to Find with a small gap, measured ${gap}px`);
+    assert.ok(
+      Math.abs(findBox.y + findBox.height / 2 - (refreshBox.y + refreshBox.height / 2)) <= 1,
+      "Find and Refresh align vertically",
+    );
+    const refreshRight = refreshBox.x + refreshBox.width;
+    assert.ok(refreshRight <= width, "Refresh stays within the page");
+    assert.ok(Math.abs(refreshRight - (headingBox.x + headingBox.width)) <= 1, "Refresh aligns with the right edge");
+  });
+}

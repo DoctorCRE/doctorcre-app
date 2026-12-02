@@ -1963,7 +1963,8 @@ function renderWorkspaceFacts(detail) {
   $('workspaceFacts').innerHTML = `<dl class="workspace-facts">${workspaceFacts(detail).map(({ label, value, href, note, slvField }) => {
     const text = note ? `${value} · ${note}` : value;
     const fieldAttr = slvField ? ` data-slv-field="${esc(slvField)}"` : '';
-    return `<div${fieldAttr}><dt>${esc(label)}</dt><dd title="${esc(text)}">${href ? `<a href="${esc(href)}">${esc(text)}</a>` : esc(text)}</dd></div>`;
+    const clientClass = label === 'Client' ? ' class="workspace-client"' : '';
+    return `<div${fieldAttr}${clientClass}><dt>${esc(label)}</dt><dd title="${esc(text)}">${href ? `<a href="${esc(href)}">${esc(text)}</a>` : esc(text)}</dd></div>`;
   }).join('')}</dl>`;
   renderPhaseUndo(detail);
   const signing = signingCaption(detail.plan, businessDay());
