@@ -191,7 +191,7 @@ html[data-first-paint] #appShell :is(.app-shell-search, [data-pref="theme"], #co
 .app-section-tabs nav + h1::before { content:"›" / ""; margin-inline-end:var(--space-3); color:var(--fg-muted); }
 /* Beside the Deals pages links a heading that only repeats the current page is for screen readers. */
 .app-section-tabs nav + h1.repeats-page { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); }
-@media (max-width: 480px) { .app-section-tabs .wide-only { display:none; } }
+@media (max-width: 480px) { .app-section-tabs .wide-only, .app-layout-tabs .wide-only { display:none; } }
 .app-layout-topbar :focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
 .app-new-version { display: flex; align-items: center; gap: var(--space-1); margin: 0; padding-inline: var(--space-4); background: var(--surface-2); border-bottom: var(--hairline-width) solid var(--hairline); color: var(--fg-muted); font-size: var(--font-size-1); }
 .app-new-version[hidden] { display: none; }
