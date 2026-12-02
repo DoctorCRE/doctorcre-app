@@ -1,5 +1,5 @@
 import type { DocLinkRequest } from "../doc-link";
-import type { ReviewTextDraft } from "./draft-edits.ts";
+import { createDraftEdits, type ReviewDraftStore } from "./draft-edits.ts";
 import { fixtureInboxRpc } from "./fixture.tsx";
 import { inboxRefusal, markHomeReady, mountInbox } from "./home.tsx";
 import { createInboxClient } from "./inbox.tsx";
@@ -42,7 +42,7 @@ export async function bootInbox(host: HTMLElement) {
   try {
     const { resolveDealroomBoot } = await sibling("./boot-mode.js");
     let rpc: Rpc = fixtureInboxRpc();
-    let reviewDraft: ReviewTextDraft | undefined;
+    let reviewDraftStore: ReviewDraftStore | undefined;
     let docLinkRequest: DocLinkRequest | undefined;
     let badgeClient:
       | {
@@ -64,7 +64,7 @@ export async function bootInbox(host: HTMLElement) {
       isSessionRevoked = () => Boolean(session.revoked);
       const slug: unknown = verified?.actor?.slug;
       actor = slug === "joe" || slug === "dell" ? slug : null;
-      reviewDraft = session.deviceTextDraft;
+      reviewDraftStore = session;
       if (session.engineSignIn) docLinkRequest = session.fetch;
       const request = createMcpRequests();
       rpc = async (name, args, signal) => {
@@ -116,7 +116,8 @@ export async function bootInbox(host: HTMLElement) {
         .then(({ mountNotificationBadge }) => (!isSessionRevoked() ? mountNotificationBadge(badgeClient) : undefined))
         .catch(() => {});
     }
-    mountInbox(host, createInboxClient(rpc), docLinkRequest, reviewDraft, actor);
+    const drafts = createDraftEdits(reviewDraftStore);
+    mountInbox(host, createInboxClient(rpc, drafts.clearFilingReasons), docLinkRequest, drafts, actor);
   } catch {
     host.replaceChildren();
     const notice = document.createElement("p");

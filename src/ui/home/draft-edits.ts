@@ -5,7 +5,11 @@ export type TextDraft = {
   read(): string;
   write(text: string, options?: { evictOnFailure: boolean }): void;
 };
-export type ReviewTextDraft = (kind: string, ...scope: string[]) => TextDraft;
+export type ReviewDraftStore = {
+  deviceTextDraft(kind: string, ...scope: string[]): TextDraft;
+  clearDeviceTextDrafts(kind: string, ...scope: string[]): void;
+};
+const filingReasonKind = "home-filing-reason";
 
 function draftEdits(privateDraft?: (id: string) => TextDraft) {
   const edits = new Map<string, DraftEdit>();
@@ -33,12 +37,13 @@ function draftEdits(privateDraft?: (id: string) => TextDraft) {
   };
 }
 
-export function createDraftEdits(textDraft?: ReviewTextDraft) {
+export function createDraftEdits(store?: ReviewDraftStore) {
   return {
-    engine: draftEdits(textDraft && ((id) => textDraft("home-reply", id))),
+    engine: draftEdits(store && ((id) => store.deviceTextDraft("home-reply", id))),
     legacy: draftEdits(),
-    dropReason: (id: string) => textDraft?.("home-drop-reason", id),
-    filingReason: (proposalId: string, dealId: string) => textDraft?.("home-filing-reason", proposalId, dealId),
+    dropReason: (id: string) => store?.deviceTextDraft("home-drop-reason", id),
+    filingReason: (proposalId: string, dealId: string) => store?.deviceTextDraft(filingReasonKind, proposalId, dealId),
+    clearFilingReasons: (proposalId: string) => store?.clearDeviceTextDrafts(filingReasonKind, proposalId),
   };
 }
 

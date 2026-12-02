@@ -2658,6 +2658,114 @@ test('Home keeps a filing reason through Back and reload and clears it on Cancel
   assert.equal(await selectDeal(), '');
 });
 
+async function homeFilingDrafts(t) {
+  const { page, open, state } = await dashboard(t, 390, 'light');
+  const item = { ...mailCard, suggestions: [{ id: id(41) }], filing_choices: [dealChoice] };
+  state.items = [item];
+  state.filingChoices = [dealChoice];
+  state.filingChecks = [];
+  state.filingDeals = [{ id: id(61), name: 'Sample clinic' }, { id: id(62), name: 'Sample dental office' }];
+  state.filingWrites = [];
+  async function openFiling(card) {
+    await page.getByRole('link', { name: card.title, exact: true }).click();
+    const review = page.getByRole('region', { name: `Details for ${card.title}` });
+    const filing = review.getByRole('region', { name: 'File this email' });
+    await filing.getByRole('button', { name: 'Choose deal', exact: true }).click();
+    return { review, filing, destination: filing.getByRole('combobox', { name: 'Selected deal', exact: true }),
+      reason: filing.getByRole('textbox', { name: 'Reason for filing', exact: true }) };
+  }
+  return { page, open, state, item, openFiling };
+}
+
+function localDraftIsStored(page, text) {
+  return page.evaluate(value => Object.values(localStorage).includes(value), text);
+}
+
+test('Home clears a filing reason after an accepted receipt even when inbox readback returns 503', async t => {
+  const { page, open, state, item, openFiling } = await homeFilingDrafts(t);
+  const text = 'The sample clinic sent this floor plan.';
+  let acceptFiling = false;
+  let storedWhenReadbackStarted;
+  await page.route('**/mcp', async route => {
+    const { name } = route.request().postDataJSON().params;
+    if (name === 'decide-engine-home-proposal' && !acceptFiling) return route.fulfill({
+      status: 503, json: { error: 'unavailable' },
+    });
+    if (name === 'read-home-inbox-v5' && state.filingWrites.length) {
+      storedWhenReadbackStarted ??= await localDraftIsStored(page, text);
+      return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+    }
+    return route.fallback();
+  });
+  await open('/?mode=live');
+
+  const { review, filing, destination, reason } = await openFiling(item);
+  await destination.selectOption({ label: 'Sample clinic' });
+  await reason.fill(text);
+  await filing.getByRole('button', { name: 'File email', exact: true }).click();
+  const retry = review.getByRole('button', { name: 'Retry same review request' });
+  await retry.waitFor();
+  assert.equal(await localDraftIsStored(page, text), true, 'A failed filing write keeps the reason');
+
+  acceptFiling = true;
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/mcp') &&
+      response.request().postDataJSON().params.name === 'read-home-inbox-v5' && response.status() === 503),
+    retry.click(),
+  ]);
+  await retry.waitFor();
+  assert.equal(state.filingWrites[0].reason, text);
+  assert.equal(await localDraftIsStored(page, text), false, 'An accepted filing clears the draft despite the 503');
+  assert.equal(storedWhenReadbackStarted, false, 'The draft is already clear when readback starts');
+});
+
+test('Home clears filing reasons for both deals on the accepted proposal and keeps unrelated drafts', async t => {
+  const { page, open, state, item, openFiling } = await homeFilingDrafts(t);
+  const other = { ...item, title: 'Review the other floor plan', item_id: `suggestion:${id(43)}`,
+    source_id: id(43), card_id: 'conversation:3', suggestions: [{ id: id(43) }] };
+  state.items.push(other);
+  state.proposals = { [id(43)]: { kind: 'possible_new_deal', filing_choices: [dealChoice] } };
+  await open('/?mode=live');
+
+  const otherFiling = await openFiling(other);
+  const otherText = 'This reason belongs to the other proposal.';
+  await otherFiling.destination.selectOption({ label: 'Sample clinic' });
+  await otherFiling.reason.fill(otherText);
+  await otherFiling.review.getByRole('button', { name: 'Back', exact: true }).click();
+
+  const { filing, destination, reason } = await openFiling(item);
+  const alternateText = 'The sample dental office asked for this plan.';
+  const text = 'The sample clinic asked for this plan.';
+  await destination.selectOption({ label: 'Sample dental office' });
+  await reason.fill(alternateText);
+  await destination.selectOption({ label: 'Sample clinic' });
+  await reason.fill(text);
+  for (const draft of [text, alternateText, otherText]) assert.equal(await localDraftIsStored(page, draft), true);
+
+  await filing.getByRole('button', { name: 'File email', exact: true }).click();
+  await page.getByRole('link', { name: item.title, exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(state.filingWrites[0].reason, text);
+  assert.equal(await localDraftIsStored(page, text), false);
+  assert.equal(await localDraftIsStored(page, alternateText), false, 'The alternate deal draft is cleared too');
+  assert.equal(await localDraftIsStored(page, otherText), true);
+});
+
+test('Home keeps a filing reason when the write returns already decided', async t => {
+  const { page, open, state, item, openFiling } = await homeFilingDrafts(t);
+  state.filingConflict = true;
+  await open('/?mode=live');
+  const { filing, destination, reason } = await openFiling(item);
+  const text = 'The sample clinic confirmed this filing.';
+  await destination.selectOption({ label: 'Sample clinic' });
+  await reason.fill(text);
+  assert.equal(await localDraftIsStored(page, text), true);
+
+  await filing.getByRole('button', { name: 'File email', exact: true }).click();
+  await page.getByRole('link', { name: item.title, exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(state.filingWrites[0].reason, text);
+  assert.equal(await localDraftIsStored(page, text), true, 'An already-decided response keeps the reason');
+});
+
 test('Home isolates Drop drafts for same-label suggestions and focuses the reason on open', async t => {
   const { page, open, state } = await dashboard(t, 390, 'light');
   const item = { ...mailCard, suggestions: [{ id: id(41) }, { id: id(42) }] };

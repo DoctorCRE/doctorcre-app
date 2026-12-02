@@ -38,12 +38,15 @@ function storedText(win, storage, activeKey) {
 
 export function clearPrivateTextDrafts(win, actor) {
   if (!actor) return;
-  const actorKey = PRIVATE_DRAFT_PREFIX + JSON.stringify([actor]);
-  const prefix = actorKey.slice(0, -1) + ',';
+  clearTextDrafts(win, 'sessionStorage', PRIVATE_DRAFT_PREFIX + JSON.stringify([actor]));
+}
+
+function clearTextDrafts(win, storageName, scopeKey) {
+  const prefix = scopeKey.slice(0, -1) + ',';
   try {
-    const storage = win.sessionStorage;
+    const storage = win[storageName];
     for (const key of Object.keys(storage)) {
-      if (key === actorKey || key.startsWith(prefix)) storage.removeItem(key);
+      if (key === scopeKey || key.startsWith(prefix)) storage.removeItem(key);
     }
   } catch { /* Private storage may be blocked. */ }
 }
@@ -178,6 +181,7 @@ export function privateSession() {
   try { anonymousDiagnostics = win.location.pathname === '/status' && !win.localStorage.getItem('doctorcre-session-binding-v1'); } catch {}
   let draftSession = null;
   const active = () => !browserBoundary.revoked && initialEpoch !== null && sessionEpoch(win) === initialEpoch;
+  const deviceDraftKey = (kind, scope) => draftSession && `doctorcre:${kind}:v1:${JSON.stringify([draftSession.actor, ...scope])}`;
   browserBoundary = Object.assign(createSessionBoundary({ anonymousDiagnostics, epoch: () => sessionEpoch(win),
     async fetchImpl(path, init, budgetOptions) {
       const response = await browserFetch(path, init, budgetOptions);
@@ -238,8 +242,12 @@ export function privateSession() {
     },
     deviceTextDraft(kind, ...scope) {
       // Shared storage lets sign-out erase drafts even when their originating tab has left the app.
-      const key = draftSession && `doctorcre:${kind}:v1:${JSON.stringify([draftSession.actor, ...scope])}`;
+      const key = deviceDraftKey(kind, scope);
       return storedText(win, 'localStorage', () => active() ? key : null);
+    },
+    clearDeviceTextDrafts(kind, ...scope) {
+      const key = deviceDraftKey(kind, scope);
+      if (key && active()) clearTextDrafts(win, 'localStorage', key);
     },
   });
   win.addEventListener('storage', event => {

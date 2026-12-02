@@ -626,10 +626,6 @@ export function ReviewCard<Item extends ReviewItem>({
     setMessage("Waiting for server confirmation…");
     try {
       const result = await client.run(anchor.current, request);
-      if (request.verb === "decide-engine-home-proposal" && request.args.decision === "accept") {
-        const { id, deal_id } = request.args;
-        if (typeof id === "string" && typeof deal_id === "string") drafts.filingReason(id, deal_id)?.write("");
-      }
       if (!alive.current) return;
       if (request.verb === "submit-email-draft" || request.verb === "dismiss-email-proposal") {
         updateDraftEdits(null);
