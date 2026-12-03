@@ -1,5 +1,9 @@
 # DoctorCRE
 
+This repository is archived. The DoctorCRE application has moved to `app/` in
+[DoctorCRE/doctorcre-engine](https://github.com/DoctorCRE/doctorcre-engine), where
+the App and Engine now live and deploy together.
+
 DoctorCRE is the independently built human application for CARR. CARR remains
 the authority for business records, domain behavior, control, and assurance.
 
